@@ -175,3 +175,8 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   skeleton until NS-4a), and `fuzz/` (three targets). `app.toml` makes this folder an app, so the
   note above about pinning no longer holds for this branch. No outside crate yet: `third_party/` and
   its `deny.toml` come with the first vendored crate (MVP.6).
+* 2026-12-11, the MVP's second piece (d11f, same branch): `lib/bundle`, `lib/ring` (fgring),
+  `lib/proto` (the control messages, the TLS boundary's included), `proc/heap`, `proc/files`,
+  `proc/http`, and `fg-super`'s self-test; `app.toml`'s `[[test]] start` runs it under `max`
+  (Ferrix's NS-10a `test-app`): a bundle built in memory and checked by its digest, nine checks
+  through `fg-http`'s and `fg-files`' code. No network yet: NS-4a and NS-6a.

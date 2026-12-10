@@ -48,6 +48,10 @@ name = "ferrgate-pathrules"
 version = "0.1.0"
 
 [[package]]
+name = "ferrgate-proto"
+version = "0.1.0"
+
+[[package]]
 name = "ferrgate-ring"
 version = "0.1.0"
 

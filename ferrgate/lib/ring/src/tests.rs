@@ -28,7 +28,7 @@ fn records_go_through_in_order_across_the_wrap() {
             .unwrap()
         {
             sent += 1;
-            if sent % 3 == 0 {
+            if sent.is_multiple_of(3) {
                 break;
             }
         }

@@ -12,7 +12,13 @@ WebTransport, as a native Ferrix program in isolated processes. Start with
 | `app.toml` | the manifest, its `[package]` part; the `[service]` and `[[test]]` tables of [docs/MANIFEST.md](docs/MANIFEST.md) §1a follow once Ferrix's manifest reader takes them (its NS-5a and NS-10a) |
 | `lib/pathrules` | the path rules (`docs/PROTOCOLS.md` §2.4): a path decoded once into checked segments, encoded back one way |
 | `lib/http1` | HTTP/1.1 (`docs/PROTOCOLS.md` §1, §2, §7): the strict sans-IO request parser with its limits, chunked bodies, the upstream serialisation, responses with the secure headers of `docs/SECURITY.md` §2 and ferrgate's own error pages, and the parser's properties (`check`) |
-| `proc/super` | `fg-super`'s decisions (start order, restart with back-off, quarantine, its children's log lines and their budget) and its native program, a skeleton until Ferrix's NS-4a starts service rows |
+| `lib/bundle` | the sealed site bundle (`docs/ROUTING.md` §3.6): its format, its builder, its reader that checks the digest and every entry once |
+| `lib/ring` | `fgring` (`docs/PROCESSES.md` §4.3): byte rings between processes, copy before check, credits |
+| `lib/proto` | `ferrgate-proto`: the control messages, the TLS boundary's among them |
+| `proc/heap` | the native processes' allocator: size classes over a static arena, then VMOs, bounded |
+| `proc/files` | `fg-files`' answers from the bundle, every segment checked again |
+| `proc/http` | `fg-http`'s turn on a connection: the static route, secure headers, refusals |
+| `proc/super` | `fg-super`'s decisions (start order, restart with back-off, quarantine, its children's log lines and their budget), its self-test, and its native program; started from a shell it runs the self-test (the app test `start`), as a service row it is a skeleton until Ferrix's NS-4a |
 | `fuzz/` | fuzz targets: the parser under any cutting, the upstream round trip, the path rules |
 
 `cargo xtask check-apps` (Ferrix's) runs the host tests of every crate here. Ferrix's main
