@@ -104,6 +104,10 @@ pub enum Why {
 
 /// A control message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a message is a fixed-size value with no allocation: Opened carries its server name inline"
+)]
 pub enum Message {
     /// A child to `fg-super`: started and ready for its work.
     Ready,
