@@ -73,7 +73,10 @@ mod tests {
                 rustls::PeerIncompatible::NoSignatureSchemesInCommon
             )))
         );
-        assert_eq!(alert, Some(HANDSHAKE_FAILURE));
+        // rustls picks the signature after its ServerHello, so this alert
+        // goes out encrypted under the handshake keys: no plaintext alert.
+        // The client below reads it.
+        assert_eq!(alert, None);
 
         // And rustls on provider A told to accept only RSA-PSS.
         let mut config = client_config(provider());
