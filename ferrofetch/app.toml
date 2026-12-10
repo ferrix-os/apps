@@ -64,7 +64,7 @@ memory = "2048"
 # through the gateway: the host-script path of a row.
 [[test]]
 name = "version-over-tcp"
-guest = "ip link set eth0 up; udhcpc -i eth0 -n -q -t 5 -T 2; mkdir -p /tmp/www; ferrofetch --version > /tmp/www/version && { nc -lk -p 8080 -e cat /tmp/www/version & }"
+guest = "ip link set eth0 up; udhcpc -i eth0 -n -q -t 5 -T 2; mkdir -p /tmp/www; ferrofetch --version > /tmp/www/version; nc -lk -p 8080 -e cat /tmp/www/version &"
 expect = ["host: ferrofetch 0.1.0"]
 profiles = ["present"]
 arches = ["x86_64"]
