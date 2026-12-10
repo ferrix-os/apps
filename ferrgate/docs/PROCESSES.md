@@ -104,9 +104,11 @@ channel's root and `NARROW`. ferrgate asks for: `content` (read-only, the site r
 (read-write, `services/ferrgate/state`) for `super`, and `store` (read-write,
 `services/ferrgate/keys`) for `keys`. `super` narrows `state` into `config/` (read-only for
 `fg-config`, with `config/last-good/` read-write) and `acme/` (read-write for `fg-acme`); `keys`'s
-store never passes through `super`. Until NS-7 exists, ferrgate's phase 1 serves sealed site
-bundles (`ROUTING.md` §3.6) and keeps keys in memory only: enough for a QEMU row, not for a
-deployment.
+store never passes through `super`. **The MVP** has only `keys`'s `store` (Ferrix's NS-13, the first
+slice of NS-7: one read-write grant on a volume `linuxd` does not mount, since the initramfs, which
+`linuxd` holds whole, may hold no secret, BA.7). Its configuration, certificate chain and content
+come in a sealed data image handed to `super` (`ROUTING.md` §3.6; 11576 M2): nothing in it is secret.
+`content` and `state` grants come with NS-7b, after the MVP.
 
 ## 3. The network path
 

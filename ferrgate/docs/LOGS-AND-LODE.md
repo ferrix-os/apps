@@ -4,6 +4,17 @@ Part of the ferrgate design ([DESIGN.md](DESIGN.md)). Design only. §6 summarise
 `lode` runs under `max`, a generic platform item of Ferrix's (NS-1) that the customer asked to solve
 first.
 
+## 0. In the MVP
+
+Until Ferrix's NS-1 brings `lode` under a user kernel (after the MVP), ferrgate's processes send
+their records to `fg-super` on their control channels, and `fg-super` alone writes them as
+structured lines (`key=value`, the fields of §2) through the kernel debug log's `WRITE` handle, under
+the per-service bound Ferrix's NS-12 puts on it (ledger 11576 M1: one service cannot push the kernel's
+own lines out of the 128 KiB ring). At that bound (proposed 2 KiB a second) the MVP writes every
+security event (§4's per-reason summaries) and a sampled access summary, never anything of §3. The
+lines are read where the kernel's console goes (QEMU's serial capture; the N150's serial line). The
+record schema is the same as with `lode`, so the switch in step A1 is a transport change.
+
 ## 1. What ferrgate writes
 
 Every ferrgate process writes records to `lode` on its own channel (§6), in `lode`'s native

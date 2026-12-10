@@ -147,6 +147,17 @@ timeout = "600"
 # each as VERIFICATION.md §3 describes, with its [[test.control]] patches.
 ```
 
+## 1a. The MVP's subset
+
+The MVP (PHASES.md §2.1) uses only what Ferrix's MVP items give (NATIVE-SERVICES.md §11.1): the two
+units, the eleven handed images cut to the MVP's six (`config`, `net`, `tls`, `http`, `files`,
+`proxy`), a **data image** `site` (the sealed bundle with the configuration, the certificate
+chain and the content, handed to `super`), the `super`-`keys` link, ports TCP 80 and 443 and a
+**fixed outbound range** declared instead of `ephemeral` (`ports = "61000-61999"`, which the generator
+checks against `linuxd`'s range), one grant (`keys`'s `store`, NS-13), the promises, the restart rule,
+and the tests `start`, `static`, `tls`, `proxy`, `limits`, `isolation`. No `level` or `window` (the
+manager's default for service rows), no `content` or `state` grant, no UDP 443, no metrics port.
+
 ## 2. What the platform should refuse in it, and does not need to
 
 The draft asks for nothing NATIVE-SERVICES §3.2 forbids: no device, no job but its own, no link

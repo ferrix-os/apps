@@ -113,7 +113,8 @@ tools by name from Ferrix's registry (curl, Pebble, h2spec, browsers):
 | `restart` | each child killed in turn: the documented cost and nothing more (`PROCESSES.md` §5.2); quarantine after five crashes |
 
 Each test's negative controls (§4) are `[[test.control]]` patches in this folder, run through
-`gate.sh control` (NS-10's `--app-patch`). `lode` under `max` is Ferrix's own rows' business
+`gate.sh control` (NS-10b's `--app-patch`; in the MVP, a control is a patch on a branch of this
+repository run through `test-app` and cited by its tag, NS-10a). `lode` under `max` is Ferrix's own rows' business
 (`docs/microkernel/LODE-USER-KERNEL.md` §10), not ferrgate's.
 
 ## 4. Controls

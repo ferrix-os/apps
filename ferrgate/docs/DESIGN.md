@@ -94,11 +94,15 @@ doors from `linuxd`, `devmgr` and the manager's rows, held across its restarts; 
 `lode-relay` for the Linux side; and `lode` gains a native front and store, since as built it makes
 Linux calls.
 
-**Phases** (PHASES.md). Ferrix's generic platform items first (NS-1 to NS-11, 132 points, Ferrix's
-work for any native app); then ferrgate's: P0.6 outside code 8; P1 skeleton serving files 40; P2 TLS
-40; P3 proxy 30; P4 HTTP/2 30; P5 ACME 20; P6 auth and limits 30; P7 compression and caching 20; P8
-WebSockets 12; P9 QUIC and HTTP/3 55; P10 WebTransport 30; P11 hardening 30: **345 points**, all
-guesses. Our own TLS state machine, later: 60.
+**Phases** (PHASES.md). **An MVP first** (the customer, 2026-12-11): static files and a simple
+reverse proxy over HTTP/1.1 with TLS 1.3 and a supplied certificate, eight processes, strict parsing,
+hard limits and secure headers from the start, configuration validated at start, logs through the
+kernel debug log under a per-service bound; under `max` on x86-64, QEMU then the N150. **150 points**
+(Ferrix's generic MVP items 53, ferrgate's 97), about one week of the fleet's calendar if the MVP's
+decisions are answered at once, two if a design needs a second round. After it, in order: operable
+(`lode`, metrics, hot reload, provider B, AArch64), the proxy for real, HTTP/2, access control,
+ACME, compression and caching, WebSockets, QUIC and HTTP/3, WebTransport, hardening: ferrgate 277
+more, the platform 86 more. All guesses. Our own TLS state machine, later: 60.
 
 ## 2. The documents
 
@@ -118,19 +122,14 @@ guesses. Our own TLS state machine, later: 60.
 
 ## 3. The decisions only the customer can make
 
-All 34 of ferrgate's are in PHASES.md §3, with the options and a proposal; Ferrix's generic ones
-(ND-1 to ND-9) are in NATIVE-SERVICES.md §12. The ones that shape ferrgate most:
+**Before the MVP's code** (PHASES.md §3.0): ferrgate's D-2 (rustls's state machine), D-4
+(X25519MLKEM768 required), D-5 (no RSA server keys: the supplied certificate is ECDSA P-256); Ferrix's
+ND-1 (steered ports), ND-1b (a static address), ND-2 (`app.toml`), ND-7 (vendored crates in an app),
+ND-10 (the key store grant). The consultant has ruled ND-3, ND-4, ND-5 and ND-9 (ledger 11563).
 
-* **D-1** ferrgate's network: Ferrix's generic steering (ND-1) plus ferrgate's port declaration.
-* **D-2** the TLS state machine (rustls now, proposed; our own now; our own later as a second).
-* **D-3** QUIC: our own `no_std` transport (proposed) or `quinn-proto` behind a `std` shim.
-* **D-4** post-quantum key exchange required (proposed) or preferred.
-* **D-12** which WebTransport draft.
-* **D-13** ACME and certificate checks wait for Ferrix's clock under `max` (ND-6, NS-11).
-* **D-15** declare a window of ferrgate's own as soon as Ferrix's ND-5 allows it; under fixed
-  priority a busy ferrgate starves the Linux programs of partition 1 meanwhile.
-* **D-17** outside crates vendored in `ferrgate/third_party/` under Ferrix's generic rule (ND-7).
-* **D-21** ferrgate as QM, with no certification claim (ND-9).
+**Later**, each before the step that needs it: D-3 (our own QUIC), D-12 (the WebTransport draft),
+D-13 with ND-6 (the clock), D-15 (a window of ferrgate's own, which the generator refuses until the
+frame can be split), and the rest of PHASES.md §3.1.
 
 ## 4. What lives where
 
@@ -140,30 +139,30 @@ All 34 of ferrgate's are in PHASES.md §3, with the options and a proposal; Ferr
 
 ## 5. Ferrix's generic items ferrgate relies on
 
-None names ferrgate; each is any native app's. NATIVE-SERVICES.md §11 has the detail and estimates.
+None names ferrgate; each is any native app's. NATIVE-SERVICES.md §11 has the detail, the
+estimates and the consultant's conditions (ledger 11563, 11576).
 
-| NS | What | ferrgate needs it for |
-|---|---|---|
-| NS-1 | `lode` under a user kernel | every log record (LOGS-AND-LODE.md) |
-| NS-2 | the kernel log's reader | (none directly; `lode`'s) |
-| NS-3 | the random generator's seeded state, readable | `fg-keys` refusing an unseeded machine (`TLS.md` §5.4) |
-| NS-4 | description version 2: service rows, links, the manager | its two units and their link |
-| NS-5 | the manifest schema, the generator, the policy, the checker | MANIFEST.md becoming rows |
-| NS-6 | steering declared ports through `netd` | every listener and outbound connection |
-| NS-7 | `btrfsd` by grant | content, state, the key store |
-| NS-8 | a level by manifest; a window later | its level; D-15 |
-| NS-9 | the apps rules for native-service apps | path dependencies, `third_party/`, workspace host tests |
-| NS-10 | app tests through the gate; apps' fuzz targets | VERIFICATION.md §2-§4 |
-| NS-11 | a clock under `max` | certificate validity, ACME (D-13) |
+| For the MVP | ferrgate needs it for | After the MVP | ferrgate needs it for |
+|---|---|---|---|
+| NS-4a service rows, whole-service restarts | its two units and their link | NS-1, NS-2 `lode` and its kernel-log reader | full logs (A1) |
+| NS-5a manifest subset, data images, generator, checker | MANIFEST.md becoming rows; the content bundle | NS-3 the seeded flag | key generation (A5) |
+| NS-6a steered ports and fixed ranges | listeners; the proxy's outbound range | NS-7b grants: read-only, `NARROW` | hot reload's configuration, content from `btrfsd`, ACME state (A1, A2, A5) |
+| NS-12 the debug log bounded per service | the MVP's logs | NS-4b, NS-5b, NS-6b kept ends, grants and ranges in the manifest | one unit's restart without the other's; assigned ranges |
+| NS-13 a key store by grant | the supplied private key | NS-8 a level by manifest | its level |
+| NS-9a apps rules | path dependencies, `third_party/` | NS-9b SOUP section | the register |
+| NS-10a app tests by name | the MVP's tests | NS-10b controls by patch, host tools, the generic row, fuzz discovery | A1, A10 |
+| | | NS-11 a clock | upstream TLS, mTLS, ACME (A2, A4, A5) |
 
 ## 6. Where it stands
 
-* 2026-12-10, second version: this design on apps branch `wip/d11a-ferrgate-design-2`; Ferrix's
-  generic design on Ferrix branch `wip/d11a-native-services`. It supersedes
-  `wip/d11a-ferrgate-design` in both repositories, which are left in place. Not reviewed; not
-  approved.
+* 2026-12-11, third version: this design on apps branch `wip/d11a-ferrgate-design-3`, cut into an MVP
+  and the rest; Ferrix's generic design on Ferrix branch `wip/d11a-native-services-2`. Earlier
+  branches (`wip/d11a-ferrgate-design`, `-2`, `wip/d11a-native-services`) are left in place.
+  Ferrix's generic items were reviewed as a design (ledger 11563, with conditions; 11576 on the MVP
+  cut); ferrgate's own design is QM and not the consultant's to review (ND-9). Not approved by the
+  customer.
 * **This folder has no `app.toml` yet** (MANIFEST.md is its draft, in a document so no tool reads
   it), so in a checkout of this branch `cargo xtask apps` refuses ("every folder ... is an app"). P1
   adds it with the first code. This branch is not to be pinned as it is.
-* Owed before code: Ferrix's platform items reviewed and built (their review is Ferrix's, not
-  ferrgate's); the customer's answers to PHASES.md §3; P0.6's crate checks.
+* Owed before the MVP's code: the customer's answers of PHASES.md §3.0; Ferrix's MVP items built
+  under their conditions; MVP.1's crate checks.
