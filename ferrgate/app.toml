@@ -52,4 +52,5 @@ name = "tls"
 guest = "/usr/lib/ferrgate/test/fg-tls-selftest"
 expect = ["fg-tls-selftest: provider A known answers ok", "fg-tls-selftest: handshake ok X25519MLKEM768 TLS13_CHACHA20_POLY1305_SHA256 ferrgate.test http/1.1", "fg-tls-selftest: data ok both ways", "fg-tls-selftest: classical X25519 refused", "fg-tls-selftest: passed"]
 profiles = ["max"]
+memory = "2048"
 timeout = "600"
