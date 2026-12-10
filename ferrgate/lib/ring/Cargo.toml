@@ -1,0 +1,10 @@
+[package]
+name = "ferrgate-ring"
+description = "fgring: single-producer single-consumer byte rings between ferrgate's processes, connection-tagged records, each side holding the other hostile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

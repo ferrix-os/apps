@@ -3,6 +3,40 @@
 version = 4
 
 [[package]]
+name = "ferrgate-bundle"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-pathrules",
+ "ferrix-sha256",
+]
+
+[[package]]
+name = "ferrgate-files"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-pathrules",
+ "ferrix-sha256",
+]
+
+[[package]]
+name = "ferrgate-heap"
+version = "0.1.0"
+dependencies = [
+ "ferrix-rt",
+]
+
+[[package]]
+name = "ferrgate-http"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-files",
+ "ferrgate-http1",
+ "ferrix-sha256",
+]
+
+[[package]]
 name = "ferrgate-http1"
 version = "0.1.0"
 dependencies = [
@@ -14,11 +48,20 @@ name = "ferrgate-pathrules"
 version = "0.1.0"
 
 [[package]]
+name = "ferrgate-ring"
+version = "0.1.0"
+
+[[package]]
 name = "ferrgate-super"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-heap",
+ "ferrgate-http",
+ "ferrgate-http1",
  "ferrix-restart",
  "ferrix-rt",
+ "ferrix-sha256",
 ]
 
 [[package]]
@@ -59,3 +102,7 @@ dependencies = [
  "ferrix-native",
  "ferrix-native-abi",
 ]
+
+[[package]]
+name = "ferrix-sha256"
+version = "0.1.0"
