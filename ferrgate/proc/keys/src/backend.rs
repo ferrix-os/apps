@@ -79,10 +79,10 @@ impl SoftwareP256 {
         let private = libcrux_ecdsa::p256::PrivateKey::try_from(&*parsed.scalar)
             .map_err(|_| KeyError::BadScalar)?;
         let public = private.public_key().map_err(|_| KeyError::BadScalar)?;
-        if let Some(stated) = parsed.public {
-            if stated.get(1..) != Some(public.0.as_slice()) {
-                return Err(KeyError::PublicKeyMismatch);
-            }
+        if let Some(stated) = parsed.public
+            && stated.get(1..) != Some(public.0.as_slice())
+        {
+            return Err(KeyError::PublicKeyMismatch);
         }
         Ok(Self {
             private,

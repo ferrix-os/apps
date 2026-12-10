@@ -38,12 +38,9 @@ fn unhex(hex: &str, out: &mut [u8]) -> Result<(), SelfTestFailed> {
         b'a'..=b'f' => Ok(digit - b'a' + 10),
         _ => Err(SelfTestFailed("a known answer's digits")),
     };
-    for (byte, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let (high, low) = match pair {
-            [high, low] => (nibble(*high)?, nibble(*low)?),
-            _ => return Err(SelfTestFailed("a known answer's digits")),
-        };
-        *byte = (high << 4) | low;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (byte, [high, low]) in out.iter_mut().zip(pairs) {
+        *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
     Ok(())
 }

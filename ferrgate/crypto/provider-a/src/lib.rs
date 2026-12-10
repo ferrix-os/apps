@@ -20,7 +20,7 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use aes_gcm::{AeadInOut as _, KeyInit as _};
+use aes_gcm::KeyInit as _;
 use ferrgate_crypto::{
     Aead, AeadError, BadSignature, Hash, HashState, Hmac, KeyExchangeError, MLKEM768_CT_LEN,
     MLKEM768_DK_LEN, MLKEM768_EK_LEN, MlKem768, NONCE_LEN, Provider, TAG_LEN, VerifyP256, X25519,
