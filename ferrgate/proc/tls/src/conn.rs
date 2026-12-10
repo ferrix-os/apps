@@ -19,9 +19,10 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use rustls::server::UnbufferedServerConnection;
+use rustls::server::{ServerConnectionData, UnbufferedServerConnection};
 use rustls::unbuffered::{
-    ConnectionState, EncodeError, EncryptError, InsufficientSizeError, UnbufferedStatus,
+    ConnectionState, EncodeError, EncryptError, InsufficientSizeError, ReadTraffic,
+    UnbufferedStatus, WriteTraffic,
 };
 use rustls::{NamedGroup, ServerConfig};
 
@@ -234,7 +235,7 @@ impl TlsConnection {
                 close_sent,
                 phase,
                 ..
-            } = self;
+            } = &mut *self;
             let UnbufferedStatus { mut discard, state } = conn.process_tls_records(incoming);
             let mut again = true;
             match state {
@@ -247,22 +248,17 @@ impl TlsConnection {
                 }
                 Ok(ConnectionState::BlockedHandshake) => again = false,
                 Ok(ConnectionState::ReadTraffic(mut read)) => {
-                    while let Some(record) = read.next_record() {
-                        match record {
-                            Ok(record) => {
-                                discard += record.discard;
-                                if plaintext.len() + record.payload.len() > MAX_PLAINTEXT {
-                                    *phase = Phase::Failed(Failure::Overflow);
-                                    again = false;
-                                    break;
-                                }
-                                plaintext.extend_from_slice(record.payload);
-                            }
-                            Err(error) => {
-                                *phase = Phase::Failed(Failure::Tls(error));
-                                flushing = true;
-                                break;
-                            }
+                    match read_records(&mut read, plaintext) {
+                        Ok(read_discard) => discard += read_discard,
+                        Err((read_discard, Failure::Overflow)) => {
+                            discard += read_discard;
+                            *phase = Phase::Failed(Failure::Overflow);
+                            again = false;
+                        }
+                        Err((read_discard, failure)) => {
+                            discard += read_discard;
+                            *phase = Phase::Failed(failure);
+                            flushing = true;
                         }
                     }
                 }
@@ -270,19 +266,10 @@ impl TlsConnection {
                     if *phase == Phase::Handshaking {
                         *phase = Phase::Open;
                     }
-                    if !send_queue.is_empty() {
-                        let data = core::mem::take(send_queue);
-                        for chunk in data.chunks(hello::MAX_RECORD) {
-                            encode_into(outgoing, |buffer| {
-                                write.encrypt(chunk, buffer).map_err(encrypt_to_encode)
-                            });
-                        }
-                    }
+                    write_pending(&mut write, send_queue, outgoing);
                     if *close_wanted && !*close_sent {
                         *close_sent = true;
-                        encode_into(outgoing, |buffer| {
-                            write.queue_close_notify(buffer).map_err(encrypt_to_encode)
-                        });
+                        write_close(&mut write, outgoing);
                     }
                     again = false;
                 }
@@ -315,6 +302,46 @@ impl TlsConnection {
             }
         }
     }
+}
+
+/// Every application data record `read` holds into `plaintext`: the bytes
+/// to discard, and on failure why.
+fn read_records(
+    read: &mut ReadTraffic<'_, '_, ServerConnectionData>,
+    plaintext: &mut Vec<u8>,
+) -> Result<usize, (usize, Failure)> {
+    let mut discard = 0;
+    while let Some(record) = read.next_record() {
+        let record = record.map_err(|error| (discard, Failure::Tls(error)))?;
+        discard += record.discard;
+        if plaintext.len() + record.payload.len() > MAX_PLAINTEXT {
+            return Err((discard, Failure::Overflow));
+        }
+        plaintext.extend_from_slice(record.payload);
+    }
+    Ok(discard)
+}
+
+/// Encrypt the queued plaintext into `outgoing`, a record at most per
+/// 2^14 bytes.
+fn write_pending(
+    write: &mut WriteTraffic<'_, ServerConnectionData>,
+    send_queue: &mut Vec<u8>,
+    outgoing: &mut Vec<u8>,
+) {
+    let data = core::mem::take(send_queue);
+    for chunk in data.chunks(hello::MAX_RECORD) {
+        encode_into(outgoing, |buffer| {
+            write.encrypt(chunk, buffer).map_err(encrypt_to_encode)
+        });
+    }
+}
+
+/// Our close_notify into `outgoing`.
+fn write_close(write: &mut WriteTraffic<'_, ServerConnectionData>, outgoing: &mut Vec<u8>) {
+    encode_into(outgoing, |buffer| {
+        write.queue_close_notify(buffer).map_err(encrypt_to_encode)
+    });
 }
 
 /// The send queue is full, or the connection is over.

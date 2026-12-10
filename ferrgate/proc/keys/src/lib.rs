@@ -236,19 +236,11 @@ impl<'r> Holder<'r> {
     pub fn serve(&mut self, client: ClientId, now_ms: u64, request: &[u8]) -> Vec<u8> {
         let answer = self.answer(client, now_ms, request);
         if let Some(found) = self.clients.get_mut(client.0) {
-            match &answer {
-                Ok(Answer::Signed(_)) => found.counts.signed += 1,
-                Ok(Answer::Public(_)) => found.counts.public += 1,
-                Err(refusal) => {
-                    if let Some(count) = found.counts.refused.get_mut(usize::from(*refusal as u8)) {
-                        *count += 1;
-                    }
-                }
-            }
+            found.counts.record(&answer);
         }
         match &answer {
             Ok(Answer::Signed(body) | Answer::Public(body)) => {
-                ferrgate_keyproto::encode_response(Ok(body))
+                ferrgate_keyproto::encode_response(Ok(body.as_slice()))
             }
             Err(refusal) => ferrgate_keyproto::encode_response(Err(*refusal)),
         }
@@ -296,6 +288,21 @@ impl<'r> Holder<'r> {
                     .sign(&content, self.random)
                     .map_err(|_| Refusal::SigningFailed)?;
                 Ok(Answer::Signed(signature))
+            }
+        }
+    }
+}
+
+impl Counts {
+    /// Count one answer.
+    fn record(&mut self, answer: &Result<Answer, Refusal>) {
+        match answer {
+            Ok(Answer::Signed(_)) => self.signed += 1,
+            Ok(Answer::Public(_)) => self.public += 1,
+            Err(refusal) => {
+                if let Some(count) = self.refused.get_mut(usize::from(*refusal as u8)) {
+                    *count += 1;
+                }
             }
         }
     }
