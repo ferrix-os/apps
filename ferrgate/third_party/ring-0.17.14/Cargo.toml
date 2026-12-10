@@ -1,0 +1,24 @@
+# ferrgate vendoring stub: no ferrgate build compiles ring (tools/vendor.py)
+[package]
+name = "ring"
+version = "0.17.14"
+edition = "2021"
+build = false
+license = "Apache-2.0 AND ISC"
+
+[lib]
+path = "src/lib.rs"
+name = "ring"
+
+[features]
+"alloc" = []
+"default" = ["alloc", "dev_urandom_fallback"]
+"dev_urandom_fallback" = []
+"less-safe-getrandom-custom-or-rdrand" = []
+"less-safe-getrandom-espidf" = []
+"slow_tests" = []
+"std" = ["alloc"]
+"test_logging" = []
+"unstable-testing-arm-no-hw" = []
+"unstable-testing-arm-no-neon" = []
+"wasm32_unknown_unknown_js" = []

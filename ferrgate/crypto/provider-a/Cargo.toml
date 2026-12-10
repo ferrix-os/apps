@@ -1,0 +1,18 @@
+[package]
+name = "ferrgate-provider-a"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libcrux-curve25519.workspace = true
+libcrux-ml-kem.workspace = true
+libcrux-chacha20poly1305.workspace = true
+libcrux-sha2.workspace = true
+libcrux-hmac.workspace = true
+libcrux-ecdsa.workspace = true
+aes-gcm.workspace = true
+zeroize.workspace = true
+ferrgate-crypto.workspace = true

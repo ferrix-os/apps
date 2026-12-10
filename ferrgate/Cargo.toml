@@ -7,15 +7,28 @@
 #        forbid(unsafe_code), host-tested.
 # proc/  the processes (docs/PROCESSES.md §4.1): each a lib target with its
 #        logic, host-tested, and a native program for the kernel's targets.
+# crypto/ the crypto interface, provider A and rustls's glue (docs/TLS.md
+#        §3): the only crates that link outside code.
 # fuzz/  the fuzz targets (docs/VERIFICATION.md §2.1), a cargo-fuzz
 #        workspace of its own, not a member here.
+#
+# Outside crates are pinned exactly and vendored in third_party/
+# (DEPENDENCIES.md §5, Ferrix's ND-7): the build reads them from there and
+# never from the network (.cargo/config.toml); tools/vendor.py fills it.
 
 [workspace]
 resolver = "3"
 members = [
     "lib/pathrules",
     "lib/http1",
+    "lib/keyproto",
+    "crypto/crypto",
+    "crypto/provider-a",
+    "crypto/tlsglue",
     "proc/super",
+    "proc/keys",
+    "proc/tls",
+    "tests/guest-tls",
 ]
 
 [workspace.package]
@@ -28,6 +41,32 @@ publish = false
 [workspace.dependencies]
 ferrgate-pathrules = { path = "lib/pathrules" }
 ferrgate-http1 = { path = "lib/http1" }
+ferrgate-keyproto = { path = "lib/keyproto" }
+ferrgate-crypto = { path = "crypto/crypto" }
+ferrgate-provider-a = { path = "crypto/provider-a" }
+ferrgate-tlsglue = { path = "crypto/tlsglue" }
+ferrgate-keys = { path = "proc/keys" }
+ferrgate-tls = { path = "proc/tls" }
+
+# TLS 1.3's state machine and record layer (TLS.md §4, decision D-2). No
+# default features: no tls12, no ring or aws-lc, no std in the libraries.
+rustls = { version = "=0.23.48", default-features = false }
+# Provider A's primitives (TLS.md §3.2, decision D-2): libcrux's verified
+# X25519, ML-KEM-768, ChaCha20-Poly1305, SHA-2, HMAC and P-256 ECDSA. HKDF is
+# rustls's own over libcrux's HMAC.
+libcrux-curve25519 = { version = "=0.0.11", default-features = false }
+# ML-KEM-768 alone, its portable (verified) code (.cargo/config.toml).
+libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["mlkem768"] }
+libcrux-chacha20poly1305 = { version = "=0.0.12", default-features = false }
+libcrux-sha2 = { version = "=0.0.11", default-features = false }
+libcrux-hmac = { version = "=0.0.11", default-features = false }
+# ECDSA P-256; `rand` is the only way it takes a nonce, from our generator.
+libcrux-ecdsa = { version = "=0.0.11", default-features = false, features = ["rand"] }
+# The generator trait libcrux-ecdsa takes, implemented over ours.
+rand_core = { version = "=0.10.1", default-features = false }
+# AES-GCM, which libcrux has only unverified: RustCrypto's (TLS.md §3.2).
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [profile.dev]
 panic = "abort"

@@ -1,0 +1,51 @@
+# ferrgate's own cargo-deny policy (docs/DEPENDENCIES.md §5): its outside
+# crates are vendored in third_party/ and held here, apart from the Ferrix
+# tree's root policy, which they never enter.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-none",
+    "aarch64-unknown-none-softfloat",
+]
+all-features = false
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # C and assembly behind a C build, and no post-quantum (TLS.md §3.4).
+    { name = "ring" },
+    { name = "aws-lc-rs" },
+    { name = "aws-lc-sys" },
+    # RSA private-key operations: ferrgate holds no RSA key (D-5).
+    { name = "rsa" },
+    # Randomness is the kernel's alone (TLS.md §3.1).
+    { name = "getrandom" },
+]
+# rustls with TLS 1.2, a C provider, compression or logging is not ours
+# (TLS.md §2.1, §2.4).
+features = [
+    { crate = "rustls", deny = ["tls12", "aws_lc_rs", "aws-lc-rs", "ring", "brotli", "zlib", "logging", "fips"] },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

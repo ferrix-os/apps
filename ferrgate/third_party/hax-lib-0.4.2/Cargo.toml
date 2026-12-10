@@ -1,0 +1,15 @@
+# ferrgate vendoring stub: no ferrgate build compiles hax-lib (tools/vendor.py)
+[package]
+name = "hax-lib"
+version = "0.4.2"
+edition = "2021"
+build = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+name = "hax_lib"
+
+[features]
+"default" = ["macros"]
+"macros" = []
