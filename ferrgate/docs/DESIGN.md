@@ -97,8 +97,8 @@ Linux calls.
 **Phases** (PHASES.md). **An MVP first** (the customer, 2026-12-11): static files and a simple
 reverse proxy over HTTP/1.1 with TLS 1.3 and a supplied certificate, eight processes, strict parsing,
 hard limits and secure headers from the start, configuration validated at start, logs through the
-kernel debug log under a per-service bound; under `max` on x86-64, QEMU then the N150. **150 points**
-(Ferrix's generic MVP items 53, ferrgate's 97), about one week of the fleet's calendar if the MVP's
+kernel debug log under a per-service bound; under `max` on x86-64, QEMU then the N150, the address
+by DHCP. **155 points** (Ferrix's generic MVP items 58, ferrgate's 97), about one week of the fleet's calendar if the MVP's
 decisions are answered at once, two if a design needs a second round. After it, in order: operable
 (`lode`, metrics, hot reload, provider B, AArch64), the proxy for real, HTTP/2, access control,
 ACME, compression and caching, WebSockets, QUIC and HTTP/3, WebTransport, hardening: ferrgate 277
@@ -122,10 +122,11 @@ more, the platform 86 more. All guesses. Our own TLS state machine, later: 60.
 
 ## 3. The decisions only the customer can make
 
-**Before the MVP's code** (PHASES.md §3.0): ferrgate's D-2 (rustls's state machine), D-4
-(X25519MLKEM768 required), D-5 (no RSA server keys: the supplied certificate is ECDSA P-256); Ferrix's
-ND-1 (steered ports), ND-1b (a static address), ND-2 (`app.toml`), ND-7 (vendored crates in an app),
-ND-10 (the key store grant). The consultant has ruled ND-3, ND-4, ND-5 and ND-9 (ledger 11563).
+**Decided by the customer, 2026-12-11, and the MVP started** (PHASES.md §3.0): D-2 (rustls on
+provider A), D-4 (X25519MLKEM768 required), D-5 (ECDSA P-256 only); Ferrix's ND-1 (steered ports),
+ND-1b (DHCP, not a static address), ND-2 (`app.toml`), ND-7 (vendored, no network fetch at build),
+ND-10 ((a) the key store now, (e) firmware or TPM sealing later). The consultant has ruled ND-3, ND-4,
+ND-5 and ND-9 (ledger 11563).
 
 **Later**, each before the step that needs it: D-3 (our own QUIC), D-12 (the WebTransport draft),
 D-13 with ND-6 (the clock), D-15 (a window of ferrgate's own, which the generator refuses until the

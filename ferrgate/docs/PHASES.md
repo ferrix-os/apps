@@ -49,9 +49,10 @@ limits from the start (security is not a later phase), and secure headers by def
 
 **Ferrix's platform items the MVP needs** (NATIVE-SERVICES.md §11.1, generic, none names an app):
 NS-4a (service rows, 10), NS-5a (manifest subset, data images, generator, checker, 8), NS-6a (steered
-ports and fixed ranges, 12; its kernel half a design of its own to the consultant first, 11576
-M3), NS-12 (the debug log's per-service bound, 4), NS-13 (the key store grant, 10), NS-9a (apps
-rules, 4), NS-10a (app tests, 5): **53 points**, with the consultant's conditions 11563 D1-D5, T1-T4,
+ports and fixed ranges, the machine's address by DHCP as the customer decided, 17; its kernel half a
+design of its own to the consultant first, 11576 M3, Ferrix's `NATIVE-SERVICES-NET.md`), NS-12 (the
+debug log's per-service bound, 4), NS-13 (the key store grant, 10), NS-9a (apps rules, 4), NS-10a
+(app tests, 5): **58 points**, with the consultant's conditions 11563 D1-D5, T1-T4,
 B1-B4 (as far as NS-13 reaches) and 11576 M1-M3 owed before their code.
 
 **ferrgate's MVP work**:
@@ -68,12 +69,12 @@ B1-B4 (as far as NS-13 reaches) and 11576 M1-M3 owed before their code.
 | MVP.8 | the app tests and their controls; the manifest (`app.toml` from MANIFEST.md's MVP subset) | 8 |
 | | **MVP, ferrgate** | **97** |
 
-**The MVP: 150 points** (53 platform, 97 ferrgate).
+**The MVP: 155 points** (58 platform, 97 ferrgate).
 
 **Calendar, roughly.** The fleet's own record is the yardstick: CONVENTIONS records six landings of
 22 points in about two hours by five agents (about two points an agent-hour, for work already
 designed). Reviews, gate queues and rebases have cost two to three times that on item work since.
-At about 0.7 points an agent-hour, two agents on the platform track and two on ferrgate's, 150
+At about 0.7 points an agent-hour, two agents on the platform track and two on ferrgate's, 155
 points is about 55 hours of the fleet's time: **about one week** of calendar time if the customer
 answers the MVP's decisions (§3.0) on the first day and the consultant turns each design round in a
 day, **two weeks** if NS-6a's kernel half or NS-13 needs a second round. ferrgate's work can run on
@@ -120,13 +121,17 @@ the image-only configuration, the interim test controls, and the rework when `lo
 
 ## 3. Decisions for the customer
 
-### 3.0 Needed before the MVP's code
+### 3.0 Decided for the MVP (the customer, 2026-12-11), and the MVP started
 
-Kept as short as is honest: ferrgate's **D-2** (rustls's state machine), **D-4** (X25519MLKEM768
-required), **D-5** (no RSA server keys: the operator supplies an ECDSA P-256 certificate); and
-Ferrix's **ND-1** (steered ports), **ND-1b** (a static address), **ND-2** (`app.toml`), **ND-7**
-(vendored crates in an app) and **ND-10** (the key store grant, NS-13). Everything else waits for the
-step that needs it. One MVP choice is not put to the customer: provider A first, B in A1, since A's
+ferrgate's **D-2**: rustls's TLS 1.3 state machine on provider A (libcrux), yes. **D-4**: the
+post-quantum hybrid (X25519 with ML-KEM-768, X25519MLKEM768) required, yes. **D-5**: ECDSA P-256
+only, no RSA, yes: the operator supplies an ECDSA P-256 certificate. Ferrix's **ND-1**: steered
+ports, `linuxd` cannot bind them, yes. **ND-1b**: **DHCP in the MVP, not a static address** (changed
+from the proposal): ferrgate's `fg-net` takes the address `netd` learns from the Linux side's one
+lease and follows it when it changes (Ferrix's `NATIVE-SERVICES-NET.md`). **ND-2**: `app.toml`, yes.
+**ND-7**: vendored crates, no network fetch at build, yes. **ND-10**: (a), the NS-13 key store, for the
+MVP, the key unencrypted at rest; (e), sealing by firmware or a TPM, a later design item (Ferrix's
+NS-14). Everything else waits for the step that needs it. One MVP choice is not put to the customer: provider A first, B in A1, since A's
 ML-KEM, X25519, ChaCha20-Poly1305, SHA-2 and P-256 are the verified ones and the MVP needs one.
 
 ### 3.1 All decisions
@@ -134,11 +139,11 @@ ML-KEM, X25519, ChaCha20-Poly1305, SHA-2 and P-256 are the verified ones and the
 | # | Question | Options | Proposed |
 |---|---|---|---|
 | D-1 | ferrgate's network | **Ferrix's generic mechanism** (ND-1: `netd` steers any declared port, one MAC and address; or a service owns `eth0`; or a second MAC), **plus ferrgate's declaration** in its manifest: TCP 80, 443, 9100, UDP 443, 4,096 ephemeral ports (`PROCESSES.md` §3, MANIFEST.md) | ND-1's steered ports, with this declaration |
-| D-1b | Where ferrgate learns the machine's address | Ferrix's ND-1b (static in the image's build input; learnt by `netd`) | as ND-1b |
-| D-2 | The TLS 1.3 state machine | rustls, pinned and narrowed (`TLS.md` §4); our own from the start; rustls now and our own later as a second implementation | **rustls now**; our own later only if wanted |
+| D-1b | Where ferrgate learns the machine's address | **decided 2026-12-11 (ND-1b): by DHCP**, the Linux side's lease as `netd` learns it; `fg-net` binds its listeners to the address it is given and rebinds when it changes | — |
+| D-2 | The TLS 1.3 state machine | **decided 2026-12-11: rustls on provider A (libcrux)**; our own later as a second implementation only if wanted | — |
 | D-3 | QUIC | our own sans-IO `no_std` transport; port `quinn-proto` to a `std` shim | **our own** |
-| D-4 | Post-quantum key exchange | X25519MLKEM768 required; preferred with X25519 fallback | **required** |
-| D-5 | RSA server keys | refused; allowed for imported certificates | **refused** |
+| D-4 | Post-quantum key exchange | **decided 2026-12-11: X25519MLKEM768 required** | — |
+| D-5 | Server keys | **decided 2026-12-11: ECDSA P-256 only, no RSA** | — |
 | D-6 | Session resumption | none; stateful (no ticket key) later | **none** until measured |
 | D-7 | Static content on `max` | `btrfsd` read-only mounts; sealed bundles; both | **both**, bundles recommended for `max` |
 | D-8 | Keys at rest | unencrypted on `fg-keys`'s own volume, isolated; wait for a TPM or secure element in the native ABI | **isolated now**, encrypted when a platform key exists |
