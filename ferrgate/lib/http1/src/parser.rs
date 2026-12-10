@@ -127,26 +127,28 @@ impl RequestParser {
             match scanner.byte(byte) {
                 Scan::More => {}
                 Scan::Refused(refusal) => return self.refuse(taken, refusal),
-                Scan::Complete => {
-                    let parsed = parse_head(&self.head, &self.options);
-                    self.head.clear();
-                    return match parsed {
-                        Ok(head) => {
-                            self.state = match head.framing {
-                                Framing::None => State::Fixed(0),
-                                Framing::Length(length) => State::Fixed(length),
-                                Framing::Chunked => {
-                                    State::Chunked(Chunked::new(&self.options.limits))
-                                }
-                            };
-                            (taken, Event::Head(Box::new(head)))
-                        }
-                        Err(refusal) => self.refuse(taken, refusal),
-                    };
-                }
+                Scan::Complete => return self.complete(taken),
             }
         }
         (taken, Event::NeedMore)
+    }
+
+    /// The head ended after `taken` bytes of this input: read it, and go on to
+    /// its body.
+    fn complete<'a>(&mut self, taken: usize) -> (usize, Event<'a>) {
+        let parsed = parse_head(&self.head, &self.options);
+        self.head.clear();
+        match parsed {
+            Ok(head) => {
+                self.state = match head.framing {
+                    Framing::None => State::Fixed(0),
+                    Framing::Length(length) => State::Fixed(length),
+                    Framing::Chunked => State::Chunked(Chunked::new(&self.options.limits)),
+                };
+                (taken, Event::Head(Box::new(head)))
+            }
+            Err(refusal) => self.refuse(taken, refusal),
+        }
     }
 
     /// Ready for the next request on the connection.
