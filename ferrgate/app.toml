@@ -1,0 +1,31 @@
+# ferrgate, an app (docs/APPS.md): Ferrix's web server for max, a native
+# service (docs/microkernel/NATIVE-SERVICES.md). Design: docs/DESIGN.md.
+#
+# The first code (MVP.6's TLS and key holder libraries) has no program yet:
+# the package installs this folder's README only, and no image carries it.
+# The units, handed images and service tables of docs/MANIFEST.md come with
+# the process skeleton (MVP.2) and the manifest (MVP.8).
+
+[package]
+name = "ferrgate"
+version = "0.1.0"
+description = "ferrgate: static files, reverse proxy, rule-based routing and TLS termination, as a native service"
+license = "MIT OR Apache-2.0"            # what it installs today: its README; the vendored crates' licences join with its first program
+abi = "native"
+arches = ["x86_64"]
+depends = []
+
+[[package.files]]
+from = "README.md"
+source = "folder"
+to = "usr/share/doc/ferrgate/README.md"
+mode = "644"
+
+[build]
+kind = "cargo"
+
+[image]
+default = false
+
+[check]
+host-tests = true

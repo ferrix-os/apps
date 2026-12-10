@@ -1,0 +1,19 @@
+# ferrgate builds from its vendored crates alone (docs/DEPENDENCIES.md §5,
+# Ferrix's ND-7): crates.io is replaced by third_party/, and cargo never goes
+# to the network. tools/vendor.py fills third_party/ when Cargo.lock changes.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "third_party"
+
+[net]
+offline = true
+
+# libcrux's build scripts turn on its SIMD code by architecture: AVX2 on
+# x86-64, Neon on AArch64, whose ML-KEM path is not verified (TLS.md §3.2).
+# Provider A runs the portable code everywhere: verified on both, and free of
+# vector instructions the native targets (soft float) do not enable.
+[env]
+LIBCRUX_DISABLE_SIMD128 = "1"
+LIBCRUX_DISABLE_SIMD256 = "1"

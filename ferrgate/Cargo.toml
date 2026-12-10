@@ -1,0 +1,50 @@
+# ferrgate's workspace (docs/DEPENDENCIES.md §4.2): an app of its own (Ferrix's
+# docs/APPS.md), with its own Cargo.lock. Outside crates are pinned exactly
+# and vendored in third_party/ (DEPENDENCIES.md §5, Ferrix's ND-7): the build
+# reads them from there and never from the network (.cargo/config.toml).
+[workspace]
+resolver = "3"
+members = [
+    "crypto/crypto",
+    "crypto/provider-a",
+    "crypto/tlsglue",
+    "lib/keyproto",
+    "proc/keys",
+    "proc/tls",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# TLS 1.3's state machine and record layer (TLS.md §4, decision D-2). No
+# default features: no tls12, no ring or aws-lc, no std in the libraries.
+rustls = { version = "=0.23.48", default-features = false }
+# Provider A's primitives (TLS.md §3.2, decision D-2): libcrux's verified
+# X25519, ML-KEM-768, ChaCha20-Poly1305, SHA-2, HMAC and P-256 ECDSA. HKDF is
+# rustls's own over libcrux's HMAC.
+libcrux-curve25519 = { version = "=0.0.11", default-features = false }
+# ML-KEM-768 alone, its portable (verified) arithmetic: no SIMD features,
+# so AArch64's unverified Neon path is never built (TLS.md §3.2).
+libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["mlkem768"] }
+libcrux-chacha20poly1305 = { version = "=0.0.12", default-features = false }
+libcrux-sha2 = { version = "=0.0.11", default-features = false }
+libcrux-hmac = { version = "=0.0.11", default-features = false }
+# ECDSA P-256; `rand` is the only way it takes a nonce, from our generator.
+libcrux-ecdsa = { version = "=0.0.11", default-features = false, features = ["rand"] }
+# The generator trait libcrux-ecdsa takes, implemented over ours.
+rand_core = { version = "=0.10.1", default-features = false }
+# AES-GCM, which libcrux has only unverified: RustCrypto's (TLS.md §3.2).
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+ferrgate-crypto = { path = "crypto/crypto" }
+ferrgate-provider-a = { path = "crypto/provider-a" }
+ferrgate-tlsglue = { path = "crypto/tlsglue" }
+ferrgate-keyproto = { path = "lib/keyproto" }
+ferrgate-keys = { path = "proc/keys" }
+ferrgate-tls = { path = "proc/tls" }

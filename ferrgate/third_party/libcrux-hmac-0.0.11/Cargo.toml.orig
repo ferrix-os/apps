@@ -1,0 +1,28 @@
+[package]
+name = "libcrux-hmac"
+version = "0.0.11"
+description = "Libcrux HMAC implementation"
+readme = "Readme.md"
+
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version = "1.88.0"
+repository.workspace = true
+
+[lib]
+path = "src/hmac.rs"
+
+[features]
+expose-hacl = []
+
+[dependencies]
+libcrux-hacl-rs.workspace = true
+libcrux-sha2 = { workspace = true, features = ["expose-hacl"] }
+libcrux-sha3.workspace = true
+libcrux-traits.workspace = true
+libcrux-macros.workspace = true
+libcrux-secrets.workspace = true
+
+[dev-dependencies]
+libcrux-kats = { path = "../../testing/kats", features = ["hmac"] }
