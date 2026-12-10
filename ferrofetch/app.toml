@@ -50,3 +50,23 @@ expect = "Processes: "
 [[smoke]]
 run = "ferrofetch --version"
 expect = "ferrofetch 0.1.0"
+
+# Its own QEMU rows (docs/APPS.md section 3.3), run by name:
+# `cargo xtask test-app --app ferrofetch --test version`.
+[[test]]
+name = "version"
+guest = "ferrofetch --version"
+expect = ["ferrofetch 0.1.0"]
+profiles = ["present", "max"]
+memory = "2048"
+
+# The same line, served by busybox's httpd in the guest and fetched by the
+# host through the gateway: the host-script path of a row.
+[[test]]
+name = "version-over-http"
+guest = "ip link set eth0 up; udhcpc -i eth0 -n -q -t 5 -T 2; mkdir -p /tmp/www; ferrofetch --version > /tmp/www/index.html && httpd -p 8080 -h /tmp/www"
+expect = ["host: ferrofetch 0.1.0"]
+profiles = ["present"]
+arches = ["x86_64"]
+host = "tests/version-over-http.sh"
+forward = ["8080"]
