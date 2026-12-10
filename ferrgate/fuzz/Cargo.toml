@@ -1,0 +1,42 @@
+# ferrgate's fuzz targets (docs/VERIFICATION.md §2.1): a cargo-fuzz workspace
+# of its own, as Ferrix's src/tests/fuzz is, so `cargo fuzz` picks its own
+# profile and its instrumented build stays out of the app's target directory.
+# Not a member of ferrgate's workspace; found by the fuzz warden's discovery
+# (Ferrix's NS-10b), its corpora kept out of the repository.
+
+[package]
+name = "ferrgate-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ferrgate-http1 = { path = "../lib/http1" }
+ferrgate-pathrules = { path = "../lib/pathrules" }
+
+[[bin]]
+name = "fg_h1_request"
+path = "fuzz_targets/fg_h1_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_h1_roundtrip"
+path = "fuzz_targets/fg_h1_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_path"
+path = "fuzz_targets/fg_path.rs"
+test = false
+doc = false
+bench = false

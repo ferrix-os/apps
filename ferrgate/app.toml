@@ -1,0 +1,31 @@
+# ferrgate, an app (Ferrix's docs/APPS.md): Ferrix's web server for the max
+# profile, a native service. Its design is docs/DESIGN.md, its MVP
+# docs/PHASES.md §2.1.
+#
+# The [service] and [[test]] tables of docs/MANIFEST.md §1a are not here yet:
+# Ferrix's manifest reader refuses a table it does not know, and learns them
+# with the platform's NS-5a (the manifest's service subset) and NS-10a (app
+# tests by name). They are added with the first commit pinned after those land.
+
+[package]
+name = "ferrgate"
+version = "0.1.0"
+description = "ferrgate: static files, a reverse proxy and TLS termination, as a native service"
+license = "MIT OR Apache-2.0"
+abi = "native"
+arches = ["x86_64"]
+depends = []
+
+[[package.files]]
+from = "fg-super"
+to = "sbin/ferrgate"
+mode = "755"
+
+[build]
+kind = "cargo"
+
+[image]
+default = false
+
+[check]
+host-tests = true

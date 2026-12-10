@@ -1,0 +1,28 @@
+[package]
+name = "ferrgate-super"
+description = "fg-super, ferrgate's supervisor: builds its children, restarts them with back-off, quarantines, and writes their log lines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the supervisor's decisions -- which child starts when,
+# what a fault costs, what a log line may hold -- which the host tests. The
+# program is native, built for the kernel's targets only, where it links the
+# runtime.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-super"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+# The restart policy init and devmgr share (docs/PROCESSES.md §5.2).
+ferrix-restart = { path = "../../../../../lib/init/restart" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }

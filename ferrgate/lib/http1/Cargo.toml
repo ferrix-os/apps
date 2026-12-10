@@ -1,0 +1,11 @@
+[package]
+name = "ferrgate-http1"
+description = "ferrgate's HTTP/1.1: a strict, sans-IO request parser with hard limits, body framing, and responses with secure headers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-pathrules.workspace = true

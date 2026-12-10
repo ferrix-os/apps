@@ -167,3 +167,11 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   adds it with the first code. This branch is not to be pinned as it is.
 * Owed before the MVP's code: the customer's answers of PHASES.md §3.0; Ferrix's MVP items built
   under their conditions; MVP.1's crate checks.
+* 2026-12-11, the MVP's first code (agent d11f, apps branch `wip/d11f-ferrgate-mvp1`): the
+  workspace (`Cargo.toml`, `app.toml` with its `[package]` part only, since Ferrix's manifest reader
+  refuses `[service]` and `[[test]]` until its NS-5a and NS-10a), `lib/pathrules`, `lib/http1`
+  (PROTOCOLS.md §2.1-§2.4 and §2.6, the secure headers of SECURITY.md §2, error pages, `Date`),
+  `proc/super` (start order, restart and quarantine, log lines and their budget; the native program a
+  skeleton until NS-4a), and `fuzz/` (three targets). `app.toml` makes this folder an app, so the
+  note above about pinning no longer holds for this branch. No outside crate yet: `third_party/` and
+  its `deny.toml` come with the first vendored crate (MVP.6).

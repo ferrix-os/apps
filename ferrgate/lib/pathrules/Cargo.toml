@@ -1,0 +1,10 @@
+[package]
+name = "ferrgate-pathrules"
+description = "ferrgate's path rules: a request path decoded once into checked segments, and encoded back one way"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
