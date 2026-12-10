@@ -1,0 +1,22 @@
+[package]
+name = "ferrgate-http"
+description = "fg-http: a connection's requests read strictly and answered, a static route from the bundle with the secure headers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is a connection's turn -- bytes in, responses out -- which
+# the host tests; the process around it (its rings to fg-net or fg-tls) comes
+# with fgring.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ferrgate-bundle.workspace = true
+ferrgate-files.workspace = true
+ferrgate-http1.workspace = true
+
+[dev-dependencies]
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }

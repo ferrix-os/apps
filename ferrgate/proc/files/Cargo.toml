@@ -1,0 +1,20 @@
+[package]
+name = "ferrgate-files"
+description = "fg-files: answers fetches from the sealed bundle, holding every segment to the path rules again"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the answer to a fetch, which the host tests; the process
+# around it (its channel to fg-http) comes with ferrgate-proto.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ferrgate-bundle.workspace = true
+ferrgate-pathrules.workspace = true
+
+[dev-dependencies]
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }

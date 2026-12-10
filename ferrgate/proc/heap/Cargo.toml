@@ -1,0 +1,15 @@
+[package]
+name = "ferrgate-heap"
+description = "ferrgate's processes' allocator: size classes over a static arena, then mapped VMOs, bounded, for a process of one thread"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# The allocator itself is the kernel's targets' only: on the host the tests
+# use std's, and test the size classes.
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }

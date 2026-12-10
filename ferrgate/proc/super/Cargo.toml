@@ -23,6 +23,12 @@ bench = false
 [dependencies]
 # The restart policy init and devmgr share (docs/PROCESSES.md §5.2).
 ferrix-restart = { path = "../../../../../lib/init/restart" }
+# The self-test: fg-http's and fg-files' code over a bundle built in memory.
+ferrgate-bundle.workspace = true
+ferrgate-http.workspace = true
+ferrgate-http1.workspace = true
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true

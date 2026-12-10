@@ -15,6 +15,10 @@ resolver = "3"
 members = [
     "lib/pathrules",
     "lib/http1",
+    "lib/bundle",
+    "proc/heap",
+    "proc/files",
+    "proc/http",
     "proc/super",
 ]
 
@@ -28,6 +32,10 @@ publish = false
 [workspace.dependencies]
 ferrgate-pathrules = { path = "lib/pathrules" }
 ferrgate-http1 = { path = "lib/http1" }
+ferrgate-bundle = { path = "lib/bundle" }
+ferrgate-heap = { path = "proc/heap" }
+ferrgate-files = { path = "proc/files" }
+ferrgate-http = { path = "proc/http" }
 
 [profile.dev]
 panic = "abort"

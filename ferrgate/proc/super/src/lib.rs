@@ -16,16 +16,21 @@
 //!   record, no CR, LF or control byte in it, cut at [`line::MAX`], and each
 //!   child held to its share of the service's budget so one child cannot
 //!   spend the others'.
+//! * [`selftest`]: what `fg-super` checks when a shell starts it, the MVP's
+//!   app test `start`.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 #![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
 
 use core::time::Duration;
 
 use ferrix_restart::{Decision, Ended, Instant, Policy, Restart};
 
 pub mod line;
+pub mod selftest;
 
 /// A child process of the MVP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

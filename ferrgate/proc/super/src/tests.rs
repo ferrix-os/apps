@@ -193,3 +193,12 @@ fn a_childs_log_budget_refills_with_time_and_counts_what_it_drops() {
     }
     assert!(budget.take(1, at(60_010)));
 }
+
+#[test]
+fn the_self_test_passes_every_check() {
+    let checks = selftest::run();
+    assert!(checks.len() >= 9, "{checks:?}");
+    for check in &checks {
+        assert!(check.passed, "{}", check.name);
+    }
+}

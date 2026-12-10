@@ -2,10 +2,9 @@
 # profile, a native service. Its design is docs/DESIGN.md, its MVP
 # docs/PHASES.md §2.1.
 #
-# The [service] and [[test]] tables of docs/MANIFEST.md §1a are not here yet:
-# Ferrix's manifest reader refuses a table it does not know, and learns them
-# with the platform's NS-5a (the manifest's service subset) and NS-10a (app
-# tests by name). They are added with the first commit pinned after those land.
+# The [service] tables of docs/MANIFEST.md §1a are not here yet: Ferrix's
+# manifest reader refuses a table it does not know, and learns them with the
+# platform's NS-5a (the manifest's service subset).
 
 [package]
 name = "ferrgate"
@@ -29,3 +28,15 @@ default = false
 
 [check]
 host-tests = true
+
+# App tests (Ferrix's docs/APPS.md §3.3), run by
+# `cargo xtask test-app --app ferrgate --test NAME --kernel-profile max`.
+
+# fg-super started from the shell runs its self-test: a bundle built in
+# memory and checked by its digest, requests answered by fg-http's and
+# fg-files' code over it, every check's line, then PASS.
+[[test]]
+name = "start"
+guest = "/sbin/ferrgate"
+expect = ["ferrgate[super]: self-test get-index-from-the-bundle", "ferrgate[super]: self-test PASS"]
+profiles = ["max"]

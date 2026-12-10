@@ -1,0 +1,268 @@
+//! `fg-http`'s turn on one connection (`docs/PROCESSES.md` §4.1,
+//! `docs/PROTOCOLS.md` §2): bytes from the client in, responses out.
+//!
+//! Requests are read by `ferrgate-http1`'s parser one at a time and answered
+//! in order. The MVP's static route answers `GET` and `HEAD` from the sealed
+//! bundle through `fg-files`'s answer ([`ferrgate_files::answer`]), with the
+//! secure headers of `docs/SECURITY.md` §2; any other method is 405 with
+//! `Allow`. A request with a body the route will not take is refused with
+//! 413 and the connection closed, never by reading the body and dropping it.
+//! A refused request is answered with its status and ferrgate's own page,
+//! and the connection closes; so does one past `keepalive_requests`.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use ferrgate_bundle::Bundle;
+use ferrgate_files::{Answer, Fetch};
+use ferrgate_http1::response::{self, Body, Context, Origin, Persist, Policy, Response};
+use ferrgate_http1::{
+    Event, Framing, HttpDate, Method, Options, Refusal, RequestHead, RequestParser, Version,
+};
+
+/// The most requests one connection is answered (`limits.keepalive_requests`).
+pub const KEEPALIVE_REQUESTS: u32 = 1000;
+
+/// What a static site serves, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct Site<'a> {
+    /// The bundle.
+    pub bundle: Bundle<'a>,
+    /// Whether the connection is TLS: the secure headers it gets.
+    pub tls: bool,
+    /// The secure headers' values.
+    pub policy: Policy,
+    /// Whether hidden names are served.
+    pub hidden: bool,
+}
+
+/// Whether the connection goes on after a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// It stays open for more.
+    Open,
+    /// Close it once the responses are written: a refusal, `close`, or the
+    /// request limit.
+    Close,
+}
+
+/// One connection's requests.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    parser: RequestParser,
+    answered: u32,
+    closed: bool,
+}
+
+impl Connection {
+    /// A connection whose requests are read as `options` says.
+    #[must_use]
+    pub fn new(options: Options) -> Connection {
+        Connection {
+            parser: RequestParser::new(options),
+            answered: 0,
+            closed: false,
+        }
+    }
+
+    /// How many requests it has answered.
+    #[must_use]
+    pub const fn answered(&self) -> u32 {
+        self.answered
+    }
+
+    /// Read `input` and append the responses it earns to `out`.
+    pub fn receive(
+        &mut self,
+        input: &[u8],
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> After {
+        let mut rest = input;
+        while !self.closed {
+            let (taken, event) = self.parser.advance(rest);
+            rest = rest.get(taken..).unwrap_or(&[]);
+            match event {
+                Event::NeedMore => return After::Open,
+                Event::Head(head) => self.request(&head, site, date, out),
+                // The static route takes no body; one that is not refused
+                // is empty, and its end is the request's.
+                Event::Data(_) | Event::End => {}
+                Event::Refused(refusal) => self.refused(refusal, site, date, out),
+            }
+        }
+        After::Close
+    }
+
+    /// Answer one request head.
+    fn request(&mut self, head: &RequestHead, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
+        self.answered = self.answered.saturating_add(1);
+        let persist = if !head.persist || self.answered >= KEEPALIVE_REQUESTS {
+            Persist::Close
+        } else if head.version == Version::Http10 {
+            Persist::KeepAlive10
+        } else {
+            Persist::KeepAlive
+        };
+        let head_only = head.method == Method::Head;
+        if !matches!(head.method, Method::Get | Method::Head) {
+            return self.finish(method_not_allowed(site, date, persist, out), persist);
+        }
+        if !matches!(head.framing, Framing::None | Framing::Length(0)) {
+            return self.refused_status(413, site, date, head_only, out);
+        }
+        let Some(path) = &head.path else {
+            return self.finish(error(404, site, date, persist, head_only, out), persist);
+        };
+        let fetch = Fetch {
+            segments: path.segments(),
+            directory: path.ends_with_slash(),
+            hidden: site.hidden,
+            if_none_match: head.field("if-none-match"),
+        };
+        let written = match ferrgate_files::answer(&site.bundle, &fetch) {
+            Answer::Found { file, etag } => {
+                found(&file, &etag, site, date, persist, head_only, out)
+            }
+            Answer::NotModified { etag } => not_modified(&etag, site, date, persist, out),
+            Answer::NotFound => error(404, site, date, persist, head_only, out),
+        };
+        self.finish(written, persist);
+    }
+
+    /// After a response: close if it said so or could not be written.
+    fn finish(&mut self, written: Result<(), Refusal>, persist: Persist) {
+        if written.is_err() || persist == Persist::Close {
+            self.closed = true;
+        }
+    }
+
+    /// Answer a refusal, and close.
+    fn refused(&mut self, refusal: Refusal, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
+        self.refused_status(refusal.status(), site, date, false, out);
+    }
+
+    /// Answer `status` with ferrgate's page, and close.
+    fn refused_status(
+        &mut self,
+        status: u16,
+        site: &Site<'_>,
+        date: &HttpDate,
+        head_only: bool,
+        out: &mut Vec<u8>,
+    ) {
+        let _ = error(status, site, date, Persist::Close, head_only, out);
+        self.closed = true;
+    }
+}
+
+/// A file, 200.
+fn found(
+    file: &ferrgate_bundle::File<'_>,
+    etag: &[u8; 34],
+    site: &Site<'_>,
+    date: &HttpDate,
+    persist: Persist,
+    head_only: bool,
+    out: &mut Vec<u8>,
+) -> Result<(), Refusal> {
+    let mut response = Response::new(200);
+    response.add("content-type", file.content_type.as_bytes())?;
+    response.add("etag", etag)?;
+    let html = file.content_type.starts_with("text/html");
+    response.secure(
+        &site.policy,
+        Context {
+            tls: site.tls,
+            origin: Origin::Static,
+            html,
+        },
+    )?;
+    let length = u64::try_from(file.contents.len()).unwrap_or(u64::MAX);
+    response.write(date, Body::Length(length), persist, out)?;
+    if head_only {
+        return Ok(());
+    }
+    out.try_reserve(file.contents.len())
+        .map_err(|_| Refusal::Exhausted)?;
+    out.extend_from_slice(file.contents);
+    Ok(())
+}
+
+/// 304, with the etag and no body.
+fn not_modified(
+    etag: &[u8; 34],
+    site: &Site<'_>,
+    date: &HttpDate,
+    persist: Persist,
+    out: &mut Vec<u8>,
+) -> Result<(), Refusal> {
+    let mut response = Response::new(304);
+    response.add("etag", etag)?;
+    response.secure(
+        &site.policy,
+        Context {
+            tls: site.tls,
+            origin: Origin::Static,
+            html: false,
+        },
+    )?;
+    response.write(date, Body::None, persist, out)
+}
+
+/// 405, with `Allow`.
+fn method_not_allowed(
+    site: &Site<'_>,
+    date: &HttpDate,
+    persist: Persist,
+    out: &mut Vec<u8>,
+) -> Result<(), Refusal> {
+    let mut page = Vec::new();
+    response::error_page(405, &mut page)?;
+    let mut response = Response::new(405);
+    response.add("allow", b"GET, HEAD")?;
+    response.add("content-type", b"text/html; charset=utf-8")?;
+    response.secure(
+        &site.policy,
+        Context {
+            tls: site.tls,
+            origin: Origin::Own,
+            html: true,
+        },
+    )?;
+    let length = u64::try_from(page.len()).unwrap_or(u64::MAX);
+    response.write(date, Body::Length(length), persist, out)?;
+    out.try_reserve(page.len())
+        .map_err(|_| Refusal::Exhausted)?;
+    out.extend_from_slice(&page);
+    Ok(())
+}
+
+/// ferrgate's page for `status`.
+fn error(
+    status: u16,
+    site: &Site<'_>,
+    date: &HttpDate,
+    persist: Persist,
+    head_only: bool,
+    out: &mut Vec<u8>,
+) -> Result<(), Refusal> {
+    response::error_response(
+        status,
+        site.tls,
+        &site.policy,
+        date,
+        persist,
+        head_only,
+        out,
+    )
+}
+
+#[cfg(test)]
+mod tests;
