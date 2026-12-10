@@ -88,48 +88,43 @@ workspace of its own, with its own Cargo.lock" (Ferrix's `docs/APPS.md` §2), wh
 §5's vendoring wants anyway: the outside crates of §2 stay out of Ferrix's root workspace, whose
 `deny.toml` and SOUP.md §1 are unchanged.
 
-Ferrix's apps rules, and where ferrgate needs them read or changed (each a main-repo item,
-DESIGN.md §5):
+Ferrix's main repository knows no app (the customer, 2026-12-10). What ferrgate needs from it is
+generic, for any native app, in `docs/microkernel/NATIVE-SERVICES.md`; Ferrix's apps rules, as
+ferrgate meets them:
 
-* **Rule 1, "an app changes only its folder."** ferrgate's own code does; the platform work of
-  P0 (`lode`, `netd`, `btrfsd`, the description and the manager, the kernel asks) and the xtask
-  rows and image wiring are main-repo landings, listed in DESIGN.md §5 and in Ferrix's
-  `docs/FERRGATE.md`. A change that spans both lands the component first (CONVENTIONS,
-  *Components live in repositories of their own*), then the pin.
+* **Rule 1, "an app changes only its folder."** Kept whole: ferrgate's manifest, code, tests and
+  fuzz targets are all in `ferrgate/`. Its units become description rows because the image build
+  reads every carried app's manifest (NS-5), and its tests run through the generic app-test hook
+  (NS-10); no Ferrix file names it.
 * **Path dependencies into Ferrix's tree.** `docs/APPS.md` §3.2 names the runtime as a native
   app's one outside reference. ferrgate also needs `ferrix-native-abi`, `ferrix-net`, `nettcp`,
   `netwire`, `ferrix-netring`, `ferrix-process-builder`, `ferrix-fsproto`, `ferrix-lode-core`,
   `ferrix-argon2` and `src/lib/init/restart`, by relative path, as `lode-viewer` already depends on
-  `ferrix-lode-core` and the compositor's crates. Whether APPS.md's sentence widens to say so is
-  the main repo's (DESIGN.md §5, M-9).
+  `ferrix-lode-core` and the compositor's crates. NS-9 widens the sentence for every native app.
 * **Rule 2, "no `asm!` in an app", and the system's unsafe and panic audits.** ferrgate's own
   crates have no `asm!` and no `unsafe` but their system calls (the runtime's pattern). Vendored
   crates do: `graviola` is assembly by design, and the RustCrypto and libcrux crates use
-  intrinsics. The audits must skip `ferrgate/third_party/` and hold the vendoring rules of §5
-  instead; that is an xtask change in the main repo (M-9) and a decision (D-17).
+  intrinsics. NS-9's generic rule: the audits skip an app's `third_party/`, which its own
+  `deny.toml` and the vendoring checks of §5 hold instead (D-17, Ferrix's ND-7).
 * **Rule 3, "the lints are xtask's."** Kept; ferrgate's parser crates add `forbid(unsafe_code)`
   in their own sources, which the rule allows.
-* **The image.** An app's files are installed into an image's root by its package. ferrgate's
-  images must instead be in the initramfs, sealed by the kernel and named by the description's
-  rows (PROCESSES.md §2.1). That needs `app.toml` to say so (a `[service]` table: the images, the
-  role, the links, the promise) and xtask to read it, by discovery, never by the app's name
-  (M-8).
+* **The image.** ferrgate's two units and eleven handed images go into the initramfs, sealed and
+  named by generated rows, because its manifest says so (MANIFEST.md, NATIVE-SERVICES §4).
 
 ### 4.2 Layout of `ferrgate/` in the apps repository
 
 | Path | Holds |
 |---|---|
-| `ferrgate/app.toml` | the contract with xtask (`abi = "native"`, `kind = "cargo"`, arches `x86_64` and `aarch64`, `[image] default = false`, the `[service]` table of M-8); added with P1's first code: **until then the folder makes `cargo xtask apps` refuse** ("every folder ... is an app, described by its app.toml"), so this design branch is never pinned as it is |
+| `ferrgate/app.toml` | the contract with xtask, including the `[service]` and `[[test]]` tables of NATIVE-SERVICES §3 and §10, drafted in MANIFEST.md; added with P1's first code: **until then the folder makes `cargo xtask apps` refuse** ("every folder ... is an app, described by its app.toml"), so this design branch is never pinned as it is |
 | `ferrgate/Cargo.toml`, `Cargo.lock` | the workspace |
 | `ferrgate/lib/` | ferrgate's own libraries, **no outside crate**, `no_std` + `alloc`, `forbid(unsafe_code)`, host-tested, Miri: `http1`, `hpack`, `http2`, `qpack`, `http3`, `quic` (the transport, sans-IO, generic over a packet-protection trait), `websocket`, `webtransport`, `pathrules`, `route`, `fgconf` (TOML subset, schema, validator, budgets), `fgplan`, `proto` (`ferrgate-proto`), `lb`, `cachecore`, `acmecore` (state machine and JSON, no crypto), `dnsstub`, `bundle`, `promtext` |
 | `ferrgate/crypto/` | `crypto` (the interface), `provider-a`, `provider-b`, `tlsglue` (rustls's `CryptoProvider` over the interface): the only crates that link outside code |
 | `ferrgate/proc/` | the thirteen processes: `super`, `config`, `net`, `tls`, `quic`, `http`, `files`, `proxy`, `cache`, `auth`, `keys`, `acme`, `metrics` |
 | `ferrgate/tools/` | `ferrgate-check` (the host validator, from `fgconf`) and the bundle builder, host programs |
-| `ferrgate/fuzz/` | the fuzz targets of VERIFICATION.md §2.1 (a cargo-fuzz workspace of its own); `netswitch`'s widened target stays in Ferrix's `src/tests/fuzz` |
+| `ferrgate/fuzz/` | the fuzz targets of VERIFICATION.md §2.1 (a cargo-fuzz workspace of its own, found by NS-10's discovery) |
+| `ferrgate/tests/` | the app tests' host-side drivers (VERIFICATION.md §3) |
 | `ferrgate/third_party/` | vendored outside crates (§5) |
 | `ferrgate/docs/` | this design |
-| Ferrix's `tools/common/xtask/src/` | the QEMU rows (`test-ferrgate-*`) and the description and initramfs wiring: main repo (M-8, M-10) |
-| Ferrix's `docs/FERRGATE.md` | the pointer, and the main-repo work list |
 
 ## 5. Pinned, vendored, built from source
 

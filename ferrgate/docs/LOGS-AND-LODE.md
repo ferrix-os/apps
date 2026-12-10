@@ -1,8 +1,8 @@
 # ferrgate: logs, metrics, and `lode` under `max`
 
-Part of the ferrgate design ([DESIGN.md](DESIGN.md)). Design only. §6 is a design for
-`lode` itself, which the customer asked to solve first, as part of this project; it touches the
-certified item and goes to the consultant on its own before any code (`PHASES.md` P0.1).
+Part of the ferrgate design ([DESIGN.md](DESIGN.md)). Design only. §6 summarises how
+`lode` runs under `max`, a generic platform item of Ferrix's (NS-1) that the customer asked to solve
+first.
 
 ## 1. What ferrgate writes
 
@@ -87,9 +87,9 @@ line: ferrgate never waits for `lode`, and counts what it dropped.
 ## 6. `lode` under `max`
 
 ferrgate logs through `lode`, and under a user kernel nothing starts `lode` today. The customer
-asked for that to be solved first, as part of this project. It is main-repo work (the
-description, `first_rows.rs`, the manager, the kernel, `lode`, init), so its design lives in Ferrix's
-main repository, `docs/microkernel/LODE-USER-KERNEL.md`, for the consultant's review there. In
+asked for that to be solved first. It is a generic platform item of Ferrix's (NS-1, the
+description, `first_rows.rs`, the manager, the kernel, `lode`, init), designed in Ferrix's
+`docs/microkernel/LODE-USER-KERNEL.md` for the consultant's review there, and it names no app. In
 short:
 
 * **The processor service token does not exist under `max`, by design**: the kernel makes it
@@ -99,7 +99,7 @@ short:
 * **The partition manager starts `lode`** from a `log` row, as it starts `btrfsd` (BD.6), first,
   with a `LOG` row of handles: its job, the debug log, a new kernel-log reader, and **doors**:
   channels from `linuxd` (init forwards `ferrix.log` CONNECTs down it), from `devmgr` (drivers,
-  `netd`) and from each manager-started row (`btrfsd`, ferrgate, `fg-keys`), each held by its maker
+  `netd`) and from each manager-started row (`btrfsd`, every native service's units), each held by its maker
   across `lode`'s restarts.
 * **`lode` itself must become native**: as built it reads `/dev/kmsg` and writes its store through
   Linux calls (`lode/src/sys.rs`), which a native process does not have under a user kernel; it
@@ -107,7 +107,8 @@ short:
 * **`lode-relay`**, a Linux program in `linuxd`'s partition, takes over `lode`'s Linux front.
 * Storage: the RAM tier until `btrfsd` serves `lode` a volume by grant.
 
-**ferrgate's side**: its supervisor gets a door end through its row's `log` link and makes one
+**ferrgate's side**: each of its units gets a door end through its row's `log` link, which the
+platform gives every unit without asking; the supervisor makes one
 channel per child with the door's CONNECT (the directory's existing message), so every ferrgate
 record is attributed by the kernel's attested sender (K6), with the child's name beside it as the
 supervisor's claim.

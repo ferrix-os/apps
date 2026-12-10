@@ -7,6 +7,8 @@ WebTransport, as a native Ferrix program in thirteen isolated processes.
 **Design only, for the customer's approval and the certification consultant's review: nothing is
 built yet.** Start with [docs/DESIGN.md](docs/DESIGN.md).
 
-This folder has no `app.toml` until its first code lands (`docs/PHASES.md`, P1), so `cargo xtask
-apps` refuses a checkout of the design branch: it is not to be pinned as it is. The work ferrgate
-needs in Ferrix's main repository is listed in its `docs/FERRGATE.md`.
+This folder has no `app.toml` until its first code lands (`docs/PHASES.md`, P1; its draft is
+`docs/MANIFEST.md`), so `cargo xtask apps` refuses a checkout of the design branch: it is not to be
+pinned as it is. Ferrix's main repository knows no app: ferrgate relies on its generic
+native-services capabilities (`docs/microkernel/NATIVE-SERVICES.md` there) and declares what it
+needs in its own manifest.

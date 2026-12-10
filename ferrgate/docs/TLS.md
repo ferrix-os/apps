@@ -254,7 +254,7 @@ not a default.
 ### 5.1 What it is
 
 A small native process, started by the partition manager from its own measured row
-(`PROCESSES.md` §2.1), with: its job; its key store (its own `btrfsd` link, read-write, a
+(its own unit, `PROCESSES.md` §2.1, MANIFEST.md), with: its job; its key store (its own `btrfsd` link, read-write, a
 directory nobody else's channel reaches); its door; its log channel. **No network, no
 configuration file, no traffic.** It parses only its own fixed-format requests and its own key
 files. Every private key ferrgate uses is generated or imported here and never leaves.
@@ -288,7 +288,7 @@ refusal and a periodic count per key and client to `lode`.
 
 * **Generation refuses on an unseeded generator.** `random.rs` answers reads on a machine with
   neither firmware nor processor randomness and only says so at boot. `fg-keys` needs to know:
-  this design asks for a small kernel addition (`PHASES.md` P0.5), a way to read whether the
+  Ferrix's generic NS-3 (`docs/microkernel/NATIVE-SERVICES.md` §8) makes it possible to read whether the
   generator was seeded with credited entropy, and until it exists `fg-keys` refuses to generate
   on an architecture or machine where the boot line was not seen by the deployment's checks.
 * **At rest**: PKCS#8 DER in its store, readable through no one's channel but its own. Encrypted

@@ -68,7 +68,7 @@ through a ring.
    `btrfsd`'s `LOOKUP`, one component at a time, from the root handle. There is no path string at
    any layer below `fg-http`: a component is a name, and the walk is a loop of `LOOKUP`s.
 4. Below `fg-files`, `btrfsd` refuses `.` and `..` as names and has no parent of the channel's
-   root (§2.4's wall). So escaping the root needs two independent bugs in two processes, one of
+   root (the wall of `PROCESSES.md` §2.4, Ferrix's NS-7). So escaping the root needs two independent bugs in two processes, one of
    them the file server's, and a read-only channel means the second bug still writes nothing.
 
 ### 3.3 Symbolic links

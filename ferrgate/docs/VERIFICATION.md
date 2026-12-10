@@ -14,7 +14,7 @@ evidence; it is held to the same shape because that is what makes a failure visi
 | Property tests | §2.2 | host |
 | Fuzzing | §2.1 | the gate host's nightly campaigns, the fuzz warden's (AGENTS.md); short runs in `check` |
 | Model checks | small state machines (HTTP/2 stream states, QUIC stream states, the reload protocol) with Kani where the bound is small | host, `docs/certification/TOOLS.md`'s Kani |
-| QEMU rows | §3 | `gate.sh`, `--kernel-profile max`, x86-64 KVM and AArch64 |
+| App tests (QEMU) | §3 | `gate.sh` through Ferrix's app-test hook, `--kernel-profile max`, x86-64 KVM and AArch64 |
 | Interop and conformance | §5 | the gate host, against a guest through xtask's gateway |
 | Benchmarks | §6 | an idle gate host, then the N150 |
 
@@ -23,8 +23,8 @@ evidence; it is held to the same shape because that is what makes a failure visi
 ### 2.1 Fuzz targets
 
 One target per parser and per interface a less trusted party reaches, in `ferrgate/fuzz/` (a
-cargo-fuzz workspace of the app's, run by the fuzz warden beside Ferrix's 46 targets in
-`src/tests/fuzz`, which needs xtask to find it: M-10), each with a seed corpus kept small and out
+cargo-fuzz workspace of the app's, found by discovery and run by the fuzz warden beside Ferrix's
+46 targets in `src/tests/fuzz`: NATIVE-SERVICES §10, NS-10), each with a seed corpus kept small and out
 of the repository (Ferrix's AGENTS.md, the warden's rule):
 
 | Target | Drives |
@@ -45,7 +45,6 @@ of the repository (Ferrix's AGENTS.md, the warden's rule):
 | `fg_keys_requests` | `fg-keys`'s request parser and its JWS header reader |
 | `fg_acme_json`, `fg_dns` | `fg-acme`'s JSON and DNS answers |
 | `fg_bundle` | the site bundle reader |
-| `netswitch` (widened) | `netd`'s steering table on L3/L4 headers (`PROCESSES.md` §3.2, N-2) |
 
 ### 2.2 Properties
 
@@ -89,48 +88,53 @@ key, a rate limit. `fg-keys` is fuzzed (`fg_keys_requests`) and run under Miri.
 A property over generated requests with a marker string in every header, cookie, query value and
 body: no access, security or operations record carries the marker (`LOGS-AND-LODE.md` §3).
 
-## 3. QEMU rows
+## 3. App tests (QEMU)
 
-New `cargo xtask` rows, each booting a `--kernel-profile max` image with ferrgate's description
-rows, x86-64 under KVM and AArch64 (the claim architecture of `max`); listed in the gate table when
-they land:
+ferrgate's QEMU rows are **app tests**: `[[test]]` entries in its `app.toml` (MANIFEST.md), run by
+Ferrix's generic hook (`docs/microkernel/NATIVE-SERVICES.md` §10, NS-10), `cargo xtask test-app
+--app ferrgate --test NAME --kernel-profile max` and the same through `gate.sh`, each booting a
+`max` image that carries ferrgate with its manifest granted, x86-64 under KVM and AArch64 (the
+claim architecture of `max`). No row in Ferrix names them; Ferrix's generic gate-table row runs
+every app's tests at each `apps` pin bump. Their host-side drivers (`ferrgate/tests/*.sh`) use host
+tools by name from Ferrix's registry (curl, Pebble, h2spec, browsers):
 
-| Row | Shows |
+| Test | Shows |
 |---|---|
-| `test-ferrgate-start` | the manager starts `fg-keys` and ferrgate; every child READY; each child's handle table read by a test image of it and compared with `PROCESSES.md` §4.1 (the shape of `test-first-processes`) |
-| `test-ferrgate-static` | files served over HTTP/1.1 and HTTPS from a bundle and from a `btrfsd` mount; ranges, conditionals, precompressed variants; `..`, encoded separators, symlinks refused with their reason codes |
-| `test-ferrgate-tls` | the profile: TLS 1.2 refused, X25519MLKEM768 negotiated, classical refused under `required`, strict SNI, ALPN; mTLS with a CRL |
-| `test-ferrgate-proxy` | to upstreams on the host: balancing, health, retries, circuit, forwarded headers stripped and set, upstream TLS verification failing on a wrong CA |
-| `test-ferrgate-h2`, `-h3` | HTTP/2 and HTTP/3 requests; the flood budgets (Rapid Reset, CONTINUATION, PING) close the connection; QUIC Retry |
-| `test-ferrgate-ws`, `-wt` | WebSocket over HTTP/1.1, HTTP/2 and HTTP/3; WebTransport over HTTP/3 and HTTP/2 to a `wt-h2` upstream; `Origin` refusals |
-| `test-ferrgate-acme` | Pebble on the host: account, HTTP-01, TLS-ALPN-01, issuance, renewal, a reload with the new chain |
-| `test-ferrgate-reload` | a good reload under load with no failed request; a bad file and a refused plan change nothing; last-good at start |
-| `test-ferrgate-limits` | slowloris, slow body, header floods, connection floods per address, body caps; ferrgate stays within its budgets (the kernel's job counters read back) |
-| `test-ferrgate-isolation` | **compromise simulations**: test images of `fg-http`, `fg-tls` and `fg-proxy` that, once started in a child's place, try what THREAT-MODEL §6 says they cannot (open a file outside their routes, ask `fg-keys` for a CSR, connect to an address outside the plan, reach another group's `fg-http`): every attempt refused, and the refusal in `lode` |
-| `test-ferrgate-restart` | each child killed in turn: the documented cost and nothing more (`PROCESSES.md` §5.2); quarantine after five crashes |
-| `test-lode-max` and the lode rows of Ferrix's `docs/microkernel/LODE-USER-KERNEL.md` §10 (main repo) | `lode` under `max` |
+| `start` | the manager starts `fg-keys` and ferrgate; every child READY; each child's handle table read by a test image of it and compared with `PROCESSES.md` §4.1 (the shape of `test-first-processes`) |
+| `static` | files served over HTTP/1.1 and HTTPS from a bundle and from a `btrfsd` mount; ranges, conditionals, precompressed variants; `..`, encoded separators, symlinks refused with their reason codes |
+| `tls` | the profile: TLS 1.2 refused, X25519MLKEM768 negotiated, classical refused under `required`, strict SNI, ALPN; mTLS with a CRL |
+| `proxy` | to upstreams on the host: balancing, health, retries, circuit, forwarded headers stripped and set, upstream TLS verification failing on a wrong CA |
+| `h2`, `-h3` | HTTP/2 and HTTP/3 requests; the flood budgets (Rapid Reset, CONTINUATION, PING) close the connection; QUIC Retry |
+| `ws`, `-wt` | WebSocket over HTTP/1.1, HTTP/2 and HTTP/3; WebTransport over HTTP/3 and HTTP/2 to a `wt-h2` upstream; `Origin` refusals |
+| `acme` | Pebble on the host: account, HTTP-01, TLS-ALPN-01, issuance, renewal, a reload with the new chain |
+| `reload` | a good reload under load with no failed request; a bad file and a refused plan change nothing; last-good at start |
+| `limits` | slowloris, slow body, header floods, connection floods per address, body caps; ferrgate stays within its budgets (the kernel's job counters read back) |
+| `isolation` | **compromise simulations**: test images of `fg-http`, `fg-tls` and `fg-proxy` that, once started in a child's place, try what THREAT-MODEL §6 says they cannot (open a file outside their routes, ask `fg-keys` for a CSR, connect to an address outside the plan, reach another group's `fg-http`): every attempt refused, and the refusal in `lode` |
+| `restart` | each child killed in turn: the documented cost and nothing more (`PROCESSES.md` §5.2); quarantine after five crashes |
 
-Each row's negative controls (§4) run through `gate.sh control --expect` on the landing patch.
+Each test's negative controls (§4) are `[[test.control]]` patches in this folder, run through
+`gate.sh control` (NS-10's `--app-patch`). `lode` under `max` is Ferrix's own rows' business
+(`docs/microkernel/LODE-USER-KERNEL.md` §10), not ferrgate's.
 
 ## 4. Controls
 
 Each countermeasure gets a control: the defence removed or weakened in a throw-away patch, the row
-run, the row must fail. The list grows with each phase; the first ones:
+run, the test must fail. The list grows with each phase; the first ones:
 
-| Control | Row that must fail |
+| Control | Test that must fail |
 |---|---|
-| bare-LF acceptance turned on | `test-ferrgate-static` (a smuggling case) |
+| bare-LF acceptance turned on | `static` (a smuggling case) |
 | CL+TE accepted, TE wins | the same |
-| `..` resolved instead of refused | `test-ferrgate-static` |
-| symlinks followed | `test-ferrgate-static` |
-| `fg-keys` signing a CSR for a `tls13-server` client | `test-ferrgate-isolation` |
-| `fg-net` allowing any destination | `test-ferrgate-isolation` |
-| CONTINUATION counted only at `END_HEADERS` | `test-ferrgate-h2` |
-| Rapid Reset budget removed | `test-ferrgate-h2` |
-| a refused plan committed anyway | `test-ferrgate-reload` |
-| upstream TLS verification skipped | `test-ferrgate-proxy` |
-| a secret header logged | the §2.5 property and `test-ferrgate-proxy`'s log check |
-| `X25519` accepted under `required` | `test-ferrgate-tls` |
+| `..` resolved instead of refused | `static` |
+| symlinks followed | `static` |
+| `fg-keys` signing a CSR for a `tls13-server` client | `isolation` |
+| `fg-net` allowing any destination | `isolation` |
+| CONTINUATION counted only at `END_HEADERS` | `h2` |
+| Rapid Reset budget removed | `h2` |
+| a refused plan committed anyway | `reload` |
+| upstream TLS verification skipped | `proxy` |
+| a secret header logged | the §2.5 property and `proxy`'s log check |
+| `X25519` accepted under `required` | `tls` |
 
 ## 5. Interoperability and conformance
 

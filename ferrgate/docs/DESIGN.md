@@ -8,7 +8,7 @@ native Ferrix program with no `linuxd` in its path. A new codebase: no nginx or 
 read; their public documentation was read for their feature sets (SECURITY.md §7).
 
 Read against Ferrix `develop` 3042e1065 and apps `main` a323c88. **Paths** such as `docs/...`,
-`src/...` and `tools/...` are Ferrix's main repository's; a bare file name that is one of the eleven of §2
+`src/...` and `tools/...` are Ferrix's main repository's; a bare file name that is one of this design's files listed in §2
 (`PROCESSES.md`) is this design's, in `ferrgate/docs/`; every other document name (LOGGING.md,
 APPS.md, AGENTS.md, CONVENTIONS, LAYOUT.md, SOUP.md, BOOT-AUTHORITY, BTRFSD, M5-LIFT, FLIP.md, K1 to
 K17, M8, NET-RING) is Ferrix's, under `docs/` or `docs/microkernel/`; `ferrgate/...` is this
@@ -18,13 +18,17 @@ written from memory rather than read for this design says so.
 ## 1. Summary
 
 **Where it lives.** The customer decided: in the apps component (this repository), folder
-`ferrgate/`, a cargo workspace of its own. What only the main repository can do (the platform work,
-xtask's rows and image wiring, the pin) is listed in §5 and in Ferrix's `docs/FERRGATE.md`.
+`ferrgate/`, a cargo workspace of its own, with its manifest, code, tests and this design. **Ferrix's
+main repository knows no app** (the customer, 2026-12-10: "why does the main repo need knowledge of
+an app"): it provides generic native-service capabilities any native app can use
+(`docs/microkernel/NATIVE-SERVICES.md`, items NS-1 to NS-11); ferrgate declares what it needs in its
+manifest ([MANIFEST.md](MANIFEST.md)); Ferrix learns of ferrgate only by pinning an apps commit.
 
 **Architecture** (PROCESSES.md). Thirteen native processes, each in a job of its own with only the
 handles its job needs. The partition manager starts two of them from measured description rows, as
 it starts `btrfsd`: the supervisor `fg-super`, and the key holder `fg-keys`, kept apart so that a
-compromised supervisor still cannot read a key. The supervisor builds the rest from sealed images:
+compromised supervisor still cannot read a key; both are **units** of ferrgate's manifest, whose rows
+the image build generates. The supervisor builds the rest from sealed images:
 `fg-config` (parses and validates the TOML, compiles a binary plan), `fg-net` (Ferrix's own TCP/IP
 stack, `ferrix-net`, on a ring from `netd`; sees only ciphertext of TLS flows), `fg-tls` and
 `fg-quic` (TLS records and QUIC packets to plaintext; traffic keys only), `fg-http` (HTTP/1.1, /2, /3,
@@ -38,10 +42,11 @@ control through fixed, fuzzed messages with the kernel's attested sender. A faul
 killed, restarted with back-off and quarantined after five failures.
 
 **The network path** (PROCESSES.md §3). A native program cannot open a socket today: the IP stack
-is inside `linuxd`, and `netd` is a test-image link-level switch. Proposed: `netd` steers ferrgate's
-TCP and UDP ports (and its ephemeral range, and the ICMP errors about them) to a service port that
-`fg-net` serves with `ferrix-net`; one MAC, one address, `linuxd`'s one DHCP client, as the customer's
-"one machine outside" requires; `linuxd` refuses to bind the steered ports. The alternatives
+is inside `linuxd`, and `netd` is a test-image link-level switch. Ferrix's generic NS-6 steers any
+port an app declares (with an assigned ephemeral range and the ICMP errors about them) from `netd` to
+the declaring unit's ring; one MAC, one address, `linuxd`'s one DHCP client, as the customer's "one
+machine outside" requires; `linuxd` refuses to bind a steered port. ferrgate declares TCP 80, 443 and
+9100 and UDP 443, and runs `ferrix-net` over the ring in `fg-net`. The alternatives
 (ferrgate owning `eth0`, a second MAC, a system-wide native socket server) are D-1.
 
 **Protocols** (PROTOCOLS.md). Our own sans-IO parsers, chunking-independent, bounded before they
@@ -82,16 +87,17 @@ plan each process re-checks, applied by prepare, commit and drain; a bad file ne
 one, and the last good plan can carry a restart (D-10).
 
 **Logs and `lode`** (LOGS-AND-LODE.md). Structured records to `lode`, a closed list of what is never
-logged, bounded metric labels. `lode` under `max` is designed in the main repository
-(`docs/microkernel/LODE-USER-KERNEL.md`): no processor service token exists under `max` by the
+logged, bounded metric labels. `lode` under `max` is a generic platform item of Ferrix's
+(NS-1, `docs/microkernel/LODE-USER-KERNEL.md`): no processor service token exists under `max` by the
 customer's own rule, so none is needed; the partition manager starts `lode` from a `log` row with
 doors from `linuxd`, `devmgr` and the manager's rows, held across its restarts; a kernel-log reader;
 `lode-relay` for the Linux side; and `lode` gains a native front and store, since as built it makes
 Linux calls.
 
-**Phases** (PHASES.md). P0, main-repo platform work, 97 points; P1 skeleton serving files 40; P2 TLS
-40; P3 proxy 30; P4 HTTP/2 30; P5 ACME 20; P6 auth and limits 30; P7 compression and caching 20;
-P8 WebSockets 12; P9 QUIC and HTTP/3 55; P10 WebTransport 30; P11 hardening 30. **434 points**, all
+**Phases** (PHASES.md). Ferrix's generic platform items first (NS-1 to NS-11, 132 points, Ferrix's
+work for any native app); then ferrgate's: P0.6 outside code 8; P1 skeleton serving files 40; P2 TLS
+40; P3 proxy 30; P4 HTTP/2 30; P5 ACME 20; P6 auth and limits 30; P7 compression and caching 20; P8
+WebSockets 12; P9 QUIC and HTTP/3 55; P10 WebTransport 30; P11 hardening 30: **345 points**, all
 guesses. Our own TLS state machine, later: 60.
 
 ## 2. The documents
@@ -99,12 +105,12 @@ guesses. Our own TLS state machine, later: 60.
 | The brief's section | File |
 |---|---|
 | 1. Goals, non-goals, threat model, what each compromise yields | [THREAT-MODEL.md](THREAT-MODEL.md) |
-| 2. Processes, handles, budgets, IPC, restart, the network path, what runs where | [PROCESSES.md](PROCESSES.md) |
+| 2. Processes, handles, budgets, IPC, restart, the network path, what runs where | [PROCESSES.md](PROCESSES.md), and the manifest that declares them: [MANIFEST.md](MANIFEST.md) |
 | 3. HTTP/1.1, HTTP/2, HTTP/3 and QUIC, WebSockets, WebTransport | [PROTOCOLS.md](PROTOCOLS.md) |
 | 4. TLS, the state-machine decision, the key holder, providers, PQ, certificates, ACME | [TLS.md](TLS.md) |
 | 5. Routing, static files, proxying, balancing, health, caching, compression | [ROUTING.md](ROUTING.md) |
 | 6. The TOML schema, a full example, validation, reload | [CONFIG.md](CONFIG.md) |
-| 7. Logging, metrics, `lode` under `max` (summary; the design is the main repo's) | [LOGS-AND-LODE.md](LOGS-AND-LODE.md) |
+| 7. Logging, metrics, `lode` under `max` (summary; `lode` itself is Ferrix's NS-1) | [LOGS-AND-LODE.md](LOGS-AND-LODE.md) |
 | 8. Every security feature and where it is enforced; the nginx/Traefik survey | [SECURITY.md](SECURITY.md) |
 | 9. Fuzzing, properties, QEMU rows, controls, interop, benchmarks | [VERIFICATION.md](VERIFICATION.md) |
 | 10. Phases, estimates, the customer's decisions | [PHASES.md](PHASES.md) |
@@ -112,56 +118,52 @@ guesses. Our own TLS state machine, later: 60.
 
 ## 3. The decisions only the customer can make
 
-All 34 are in PHASES.md §3 with the options and a proposal. The ones that shape the design most:
+All 34 of ferrgate's are in PHASES.md §3, with the options and a proposal; Ferrix's generic ones
+(ND-1 to ND-9) are in NATIVE-SERVICES.md §12. The ones that shape ferrgate most:
 
-* **D-1** the network path (steered ports, proposed; or ferrgate owns `eth0`; or a second MAC, which
-  reverses "one machine outside"; or a system-wide native socket server).
+* **D-1** ferrgate's network: Ferrix's generic steering (ND-1) plus ferrgate's port declaration.
 * **D-2** the TLS state machine (rustls now, proposed; our own now; our own later as a second).
 * **D-3** QUIC: our own `no_std` transport (proposed) or `quinn-proto` behind a `std` shim.
 * **D-4** post-quantum key exchange required (proposed) or preferred.
 * **D-12** which WebTransport draft.
-* **D-13** a time service under `max`, which today cannot set its clock at run time.
-* **D-14** `lode` started by the partition manager (proposed).
-* **D-15** a scheduling window of ferrgate's own, since under fixed priority a busy ferrgate starves
-  the Linux programs of partition 1.
-* **D-17** outside crates vendored in the app and skipped by the apps audits.
-* **D-21** ferrgate as QM, no certification claim, no safety partition depending on it.
+* **D-13** ACME and certificate checks wait for Ferrix's clock under `max` (ND-6, NS-11).
+* **D-15** declare a window of ferrgate's own as soon as Ferrix's ND-5 allows it; under fixed
+  priority a busy ferrgate starves the Linux programs of partition 1 meanwhile.
+* **D-17** outside crates vendored in `ferrgate/third_party/` under Ferrix's generic rule (ND-7).
+* **D-21** ferrgate as QM, with no certification claim (ND-9).
 
 ## 4. What lives where
 
-| Apps repository, `ferrgate/` | Main repository |
+| This repository, `ferrgate/` | Ferrix's main repository |
 |---|---|
-| this design (`ferrgate/docs/`) | `docs/FERRGATE.md` (the pointer and the main-repo work list), `docs/microkernel/LODE-USER-KERNEL.md` (the `lode` design) |
-| `app.toml` (with P1), the workspace, `lib/`, `crypto/`, `proc/`, `tools/`, `fuzz/`, `third_party/` | the platform work M-1 to M-7; the xtask rows, gate lines, image and description wiring, fuzz discovery and audits M-8 to M-10; the `components.toml` pin and the SOUP register M-11 |
+| this design (`ferrgate/docs/`), the manifest (`app.toml`, drafted in MANIFEST.md, added with P1), the workspace, `lib/`, `crypto/`, `proc/`, `tools/`, `tests/` (the app tests' host drivers), `fuzz/`, `third_party/` | nothing of ferrgate's: the generic native-services design (`docs/microkernel/NATIVE-SERVICES.md`) and `lode` under a user kernel (`docs/microkernel/LODE-USER-KERNEL.md`), and later their code; the `apps` pin like every app's |
 
-## 5. Main-repository work
+## 5. Ferrix's generic items ferrgate relies on
 
-Each is a main-repo landing with its own owner and review, before the phase that needs it. The list,
-with more detail, is Ferrix's `docs/FERRGATE.md`.
+None names ferrgate; each is any native app's. NATIVE-SERVICES.md §11 has the detail and estimates.
 
-| # | What | Needed by | Review |
-|---|---|---|---|
-| M-1 | `lode` under a user kernel: the `log` row, doors, `lode-relay`, `lode`'s native front and store (`docs/microkernel/LODE-USER-KERNEL.md`) | P1 | consultant (item) |
-| M-2 | the kernel log's reader, `KernelLog` and `KERNEL_LOG_READ` | M-1 | consultant (kernel, item) |
-| M-3 | the random generator's seeded flag | P2 | consultant (kernel) |
-| M-4 | description v2: `ROLE_SERVICE`, `ROLE_LOG`, the links table; `first_rows.rs`; the manager's links and kept duplicates; `promise_for_partitions`; `gen-partitions.py`, `check-partitions.py` | P1 | consultant (item) |
-| M-5 | the network path: `netd` in `max`'s image, its service port and steering table, the kernel's `net` link pair, `linuxd`'s refusal of steered ports | P1 | `netd`'s and `linuxd`'s owners; consultant for the kernel half |
-| M-6 | `btrfsd` by grant: a second client, mount grants, read-only channels, the root wall, `NARROW` | P1 (or bundles first) | `btrfsd`'s owner; consultant (`fs=server` item) |
-| M-7 | K9: a level for a native process a service starts; a window of ferrgate's own (D-15) | P1 (level); later (window) | consultant |
-| M-8 | xtask: `app.toml`'s `[service]` table read by discovery; ferrgate's images into the initramfs and its rows into the description for an image that carries the app | P1 | PO |
-| M-9 | xtask's apps rules for ferrgate: path dependencies beyond the runtime (APPS.md §3.2), `third_party/` skipped by the `asm!`, unsafe and panic audits and held to its own `deny.toml`, offline vendored builds, host tests of every crate of an app's workspace | P0.6, P1 | PO |
-| M-10 | xtask rows `test-ferrgate-*` with their gate-table lines and controls; fuzz discovery of `ferrgate/fuzz/`; the gate host's interop tools (h2spec, Pebble, browsers) | P1 onward | PO |
-| M-11 | the `apps` pin in `components.toml` after each ferrgate landing; `gen-soup.py`'s section for the app's outside crates | each phase | PO |
-| M-12 | a time service under `max` (D-13) | P5 | customer, then consultant |
+| NS | What | ferrgate needs it for |
+|---|---|---|
+| NS-1 | `lode` under a user kernel | every log record (LOGS-AND-LODE.md) |
+| NS-2 | the kernel log's reader | (none directly; `lode`'s) |
+| NS-3 | the random generator's seeded state, readable | `fg-keys` refusing an unseeded machine (`TLS.md` §5.4) |
+| NS-4 | description version 2: service rows, links, the manager | its two units and their link |
+| NS-5 | the manifest schema, the generator, the policy, the checker | MANIFEST.md becoming rows |
+| NS-6 | steering declared ports through `netd` | every listener and outbound connection |
+| NS-7 | `btrfsd` by grant | content, state, the key store |
+| NS-8 | a level by manifest; a window later | its level; D-15 |
+| NS-9 | the apps rules for native-service apps | path dependencies, `third_party/`, workspace host tests |
+| NS-10 | app tests through the gate; apps' fuzz targets | VERIFICATION.md §2-§4 |
+| NS-11 | a clock under `max` | certificate validity, ACME (D-13) |
 
 ## 6. Where it stands
 
-* 2026-12-10: this design, on apps branch `wip/d11a-ferrgate-design`, with Ferrix's `docs/FERRGATE.md`
-  and `docs/microkernel/LODE-USER-KERNEL.md` on Ferrix branch `wip/d11a-ferrgate-design`. Not
-  reviewed; not approved.
-* **This folder has no `app.toml` yet**, so in a checkout of this branch `cargo xtask apps` refuses
-  ("every folder ... is an app"). P1 adds it with the first code. This branch is not to be pinned
-  as it is.
-* Owed before code: the consultant's design review of M-1, M-2, M-4 and (with `btrfsd`'s owner) M-6;
-  the customer's answers to PHASES.md §3; requirement ids and native numbers reserved before any is
-  written.
+* 2026-12-10, second version: this design on apps branch `wip/d11a-ferrgate-design-2`; Ferrix's
+  generic design on Ferrix branch `wip/d11a-native-services`. It supersedes
+  `wip/d11a-ferrgate-design` in both repositories, which are left in place. Not reviewed; not
+  approved.
+* **This folder has no `app.toml` yet** (MANIFEST.md is its draft, in a document so no tool reads
+  it), so in a checkout of this branch `cargo xtask apps` refuses ("every folder ... is an app"). P1
+  adds it with the first code. This branch is not to be pinned as it is.
+* Owed before code: Ferrix's platform items reviewed and built (their review is Ferrix's, not
+  ferrgate's); the customer's answers to PHASES.md §3; P0.6's crate checks.

@@ -4,36 +4,48 @@ Part of the ferrgate design ([DESIGN.md](DESIGN.md)). Design only.
 
 ## 1. Order
 
-Design first (this set), then the consultant's review of the parts that touch the item (P0.1,
-P0.4, P0.5, and `btrfsd`'s P0.3), then the customer's approval, then phases in order. No code
-before both. Each phase is one or more landings with their rows, controls and records, by the
-conventions; a phase ends with its rows PASSED on `--kernel-profile max` on x86-64 under KVM and on
-AArch64.
+Design first (this set, and Ferrix's generic `docs/microkernel/NATIVE-SERVICES.md`), then the
+consultant's review of the platform items that touch the item, then the customer's approval, then
+phases in order. No code before both. Each phase is one or more landings with their app tests,
+controls and records, by the conventions; a phase ends with its app tests PASSED on
+`--kernel-profile max` on x86-64 under KVM and on AArch64.
 
 **Points** are the tree's unit (K15 was estimated at 18, K13 at 10, K1 with K11 at 40). Every
 figure here is a *guess* from the size of comparable work in the tree and in published
 implementations, not a measurement; CONVENTIONS asks for estimate against spend per landing, and
 each phase records both.
 
-**Where each lands.** P0 is main-repo work (Ferrix's `docs/FERRGATE.md`, items M-1 to M-7), each
-with its owner's review. P1 to P11 land in the apps repository's `ferrgate/`, each followed by a
-main-repo landing that bumps the `apps` pin in `components.toml` and adds the phase's xtask rows and
-gate-table lines (M-8 to M-11): the component first, then the pin (CONVENTIONS).
+**Where each lands.** Everything of ferrgate's lands here, in `ferrgate/`: code, manifest, tests.
+Ferrix's main repository knows no app: it provides generic native-service capabilities
+(NATIVE-SERVICES.md, items NS-1 to NS-11) that any native app could use, and learns of ferrgate
+only when a Ferrix commit pins an apps commit that contains it, as for every app. Each ferrgate
+phase lands here first; Ferrix's pin bump then runs every app's tests (NS-10's generic row) and
+carries the rendered difference of the descriptions it changes (NATIVE-SERVICES §4.4).
 
 ## 2. Phases
 
-### P0: platform (before any ferrgate code that needs it)
+### P0: the platform items ferrgate waits for (Ferrix's, generic, not ferrgate's work)
 
-| # | What | Lands | Review | Points |
-|---|---|---|---|---|
-| P0.1 | **`lode` under a user kernel** (`LOGS-AND-LODE.md` §6): `ROLE_LOG`, the `LOG` row, the doors held across restarts, `lode-relay`, init's unit set under a user kernel, `test-quarantine`'s `max` expectation, the lode rows on `max`; `lode`'s native front and native store (as built it makes Linux calls); the RAM tier first | `lode` starts and keeps every source's records under `max`; the five failing lode rows of M5-LIFT §12 PASS | consultant (item: description, rows, manager) | 35 |
-| P0.5a | the kernel log's reader: `KernelLog`, `KERNEL_LOG_READ`, its boot check and controls | the kernel's lines in `lode` under `max` | consultant (item, kernel) | 6 |
-| P0.2 | **the network path** (`PROCESSES.md` §3.2, N-1 to N-4): `netd` in `max`'s image, the service port and steering table with host tests and the widened fuzz target, the kernel's `net` link pair, `linuxd`'s refusal of steered ports | a native test program on `max` answers TCP and UDP on a steered port through `fg-net`'s stack while `linuxd`'s networking is unchanged | `netd`'s owner; consultant for the kernel half | 15 |
-| P0.3 | **`btrfsd` by grant** (`PROCESSES.md` §2.4): a second client, mount grants from the description (BD.3), read-only channels, the root wall, `NARROW` | a native client reads a granted subtree read-only and cannot leave it or write | `btrfsd`'s owner; consultant (`fs=server` item) | 15 |
-| P0.4 | **service rows**: description v2 (`ROLE_SERVICE`, links), `first_rows.rs`, the manager's links and kept duplicates, `check-partitions.py`, `promise_for_partitions` | the manager starts two service rows with linked channels; `test-first-processes` reads their tables | consultant (item) | 15 |
-| P0.5b | the generator's seeded flag (`TLS.md` §5.4) | `fg-keys` can refuse an unseeded machine | consultant (kernel) | 3 |
-| P0.6 | **outside code**: ferrgate's workspace, `third_party/`, `deny.toml`, the `no_std` builds of libcrux, graviola and the RustCrypto set on both native targets, their vectors | both providers build and pass vectors on `max`'s targets, or the gaps are recorded and the provider table changes | PO (dependency policy, D-17) | 8 |
-| | | | **P0 total** | **97** |
+| NS item (NATIVE-SERVICES.md §11) | What | Before ferrgate's | Points (Ferrix's estimate) |
+|---|---|---|---|
+| NS-1 | `lode` under a user kernel | P1 (logs) | 35 |
+| NS-2 | the kernel log's reader | with NS-1 | 6 |
+| NS-3 | the random generator's seeded state, readable | P2 (`fg-keys` generates keys) | 3 |
+| NS-4 | description version 2: service rows, links, the manager | P1 | 15 |
+| NS-5 | the manifest schema, the generator, the policy, the checker | P1 | 12 |
+| NS-6 | steering declared ports through `netd` | P1 | 15 |
+| NS-7 | `btrfsd` by grant | P1 with `btrfsd` mounts (bundles need none); P5 (ACME state) and P2 (keys at rest) | 15 |
+| NS-8 | a level by manifest; a window later | P1 (level) | 5 |
+| NS-9 | the apps rules for native-service apps (path dependencies, vendored `third_party/`, workspace host tests, SOUP section) | P0.6 below | 6 |
+| NS-10 | app tests through the gate, apps' fuzz targets | P1 | 10 |
+| NS-11 | a clock under `max` | P5 (ACME), P2 (certificate checks, with the skew of `TLS.md` §7.4 meanwhile) | 10 |
+| | **Platform total** | | **132** |
+
+And one item of ferrgate's own before P1:
+
+| # | What | Lands | Points |
+|---|---|---|---|
+| P0.6 | **outside code**: ferrgate's workspace, `third_party/`, its `deny.toml`, the `no_std` builds of libcrux, graviola and the RustCrypto set on both native targets, their vectors | both providers build and pass vectors on `max`'s targets, or the gaps are recorded and the provider table changes | 8 |
 
 ### P1: the skeleton, serving files
 
@@ -43,7 +55,7 @@ SYN cookies), `ferrgate-proto` and `fgring`, `fg-http` with HTTP/1.1 on clear li
 of `PROTOCOLS.md` §2, the timeouts of §7), `fg-files` (bundle and `btrfsd` mount, `ROUTING.md`
 §3), routing (`ROUTING.md` §2), the `method`, `headers`, `redirect`, `strip_prefix` middlewares,
 reload (prepare, commit, drain, last good), access and security records to `lode`, `fg-metrics`,
-restart and quarantine. Rows: `test-ferrgate-start`, `-static` (clear), `-reload`, `-limits`
+restart and quarantine. App tests: `start`, `-static` (clear), `-reload`, `-limits`
 (HTTP/1.1), `-restart`. **40 points.**
 
 ### P2: TLS
@@ -51,25 +63,25 @@ restart and quarantine. Rows: `test-ferrgate-start`, `-static` (clear), `-reload
 `ferrgate-crypto`, provider A and provider B with known-answer and differential tests, the rustls
 glue, `fg-tls` (the profile of `TLS.md` §2, strict SNI, groups and the rehome), `fg-keys` (its own
 row, purposes, generation, import, refusals, rate limits), certificates from files, secure headers
-by default. Rows: `test-ferrgate-tls`, `-static` over TLS, `-isolation` (first cases). **40 points.**
+by default. App tests: `tls`, `-static` over TLS, `-isolation` (first cases). **40 points.**
 
 ### P3: reverse proxy
 
 `fg-proxy`: HTTP/1.1 upstreams, the canonical upstream request, forwarded headers and trusted
 proxies, PROXY protocol, upstream TLS with verification and client certificates, balancing
 policies, limits and queues, retries with a budget, circuit breaking, health checks, error pages,
-response header hiding, cookie flags, `forward_auth`'s transport. Rows: `test-ferrgate-proxy`.
+response header hiding, cookie flags, `forward_auth`'s transport. App tests: `proxy`.
 **30 points.**
 
 ### P4: HTTP/2
 
 HPACK, the HTTP/2 server with every rule and flood budget of `PROTOCOLS.md` §3, HTTP/2 to upstreams
-(gRPC with trailers), `h2spec` clean. Rows: `test-ferrgate-h2`. **30 points.**
+(gRPC with trailers), `h2spec` clean. App tests: `h2`. **30 points.**
 
 ### P5: ACME
 
 `fg-acme`: accounts, orders, HTTP-01, TLS-ALPN-01, finalisation, renewal (with ARI), its JSON and
-DNS, `fg-keys`'s ACME purposes, Pebble on the host. Rows: `test-ferrgate-acme`. **20 points.**
+DNS, `fg-keys`'s ACME purposes, Pebble on the host. App tests: `acme`. **20 points.**
 
 ### P6: authentication and access control
 
@@ -86,20 +98,20 @@ decoding; `fg-cache`. Rows: cases in `-static` and `-proxy`. **20 points.**
 ### P8: WebSockets
 
 Over HTTP/1.1 and HTTP/2 (RFC 8441), frame parsing both ways, `Origin` checks, limits, Autobahn
-clean. Rows: `test-ferrgate-ws`. **12 points.**
+clean. App tests: `ws`. **12 points.**
 
 ### P9: QUIC and HTTP/3
 
 The QUIC transport (`ferrgate/lib/quic`: packets, Retry, streams, flow control, loss recovery,
 NewReno, pacing, connection ids routed by `fg-net`), `fg-quic`, QPACK (static only), HTTP/3,
-WebSockets over HTTP/3 (RFC 9220), Alt-Svc, interop with curl and browsers, `h3spec`. Rows:
-`test-ferrgate-h3`. **55 points.**
+WebSockets over HTTP/3 (RFC 9220), Alt-Svc, interop with curl and browsers, `h3spec`. App tests:
+`h3`. **55 points.**
 
 ### P10: WebTransport
 
 Over HTTP/3 and HTTP/2 at the draft version D-12 chooses, sessions, streams, datagrams and their
-limits, the `wt-h2`, `websocket` and (with P9's client) `wt-h3` upstream kinds, browser tests. Rows:
-`test-ferrgate-wt`. **30 points.**
+limits, the `wt-h2`, `websocket` and (with P9's client) `wt-h3` upstream kinds, browser tests. App tests:
+`wt`. **30 points.**
 
 ### P11: hardening and evidence
 
@@ -111,9 +123,9 @@ them, the operator's guide. **30 points.**
 
 | | Points |
 |---|---|
-| P0 platform (main repo) | 97 |
-| P1-P11 ferrgate (apps repo, with their main-repo rows) | 337 |
-| **All** | **434** |
+| P0.6 and P1-P11, ferrgate (this repository) | 345 |
+| Ferrix's platform items NS-1 to NS-11 (generic, any native app) | 132 |
+| **All** | **477** |
 
 ### Later, each a decision
 
@@ -129,14 +141,14 @@ them, the operator's guide. **30 points.**
 | DNS-01 | 10 | D-30 |
 | OCSP stapling | 5 | if a CA needs it |
 | A service-registry provider or an admin API | 25+ | THREAT-MODEL §2 |
-| `fg-net` as Ferrix's system-wide native socket server | 20 | D-1 (d) |
+| `fg-net` offered as Ferrix's system-wide native socket server | 20 | Ferrix's ND-8 |
 
 ## 3. Decisions for the customer
 
 | # | Question | Options | Proposed |
 |---|---|---|---|
-| D-1 | How does a native program reach the network under `max`? (`PROCESSES.md` §3.1) | (a) `netd` steers ferrgate's ports to its own stack, one MAC and address; (b) ferrgate's stack owns `eth0`, the Linux partition gets `int0` only; (c) a second MAC and address (reverses 2026-11-04's "one machine"); (d) (a) or (b) with `fg-net` serving every native program | **(a)** |
-| D-1b | Where does ferrgate learn the machine's address under (a)? | static in the description; learnt by `netd` from the Linux side's frames | static first, learnt later |
+| D-1 | ferrgate's network | **Ferrix's generic mechanism** (ND-1: `netd` steers any declared port, one MAC and address; or a service owns `eth0`; or a second MAC), **plus ferrgate's declaration** in its manifest: TCP 80, 443, 9100, UDP 443, 4,096 ephemeral ports (`PROCESSES.md` §3, MANIFEST.md) | ND-1's steered ports, with this declaration |
+| D-1b | Where ferrgate learns the machine's address | Ferrix's ND-1b (static in the image's build input; learnt by `netd`) | as ND-1b |
 | D-2 | The TLS 1.3 state machine | rustls, pinned and narrowed (`TLS.md` §4); our own from the start; rustls now and our own later as a second implementation | **rustls now**; our own later only if wanted |
 | D-3 | QUIC | our own sans-IO `no_std` transport; port `quinn-proto` to a `std` shim | **our own** |
 | D-4 | Post-quantum key exchange | X25519MLKEM768 required; preferred with X25519 fallback | **required** |
@@ -148,15 +160,15 @@ them, the operator's guide. **30 points.**
 | D-10 | A bad file at start | run the last good plan, loudly; stay down | **last good** |
 | D-11 | Compression over TLS | `static`; `anonymous`; `always` (`ROUTING.md` §9.3) | **`static`** by default, `anonymous` per route |
 | D-12 | WebTransport | which draft version, and following browsers as they move | the version current browsers speak when P10 starts |
-| D-13 | Time under `max` | RTC only (`runtime_settings = "fixed"` forbids setting the clock); a native time service allowed to set it | **a time service**, as its own decision: certificate checks and ACME need the clock |
-| D-14 | `lode` under a user kernel | the partition manager starts it from a `log` row with doors and a kernel-log reader (`LOGS-AND-LODE.md` §6); the kernel starts it as a fourth first process; init starts it once native starts work under `linuxd` | **the manager** |
-| D-15 | ferrgate's processor time | partition 1 with everything else (a busy ferrgate starves Linux programs under fixed priority); a window of its own | **its own window**, when the frame can be split |
-| D-16 | Where it lives | **decided 2026-12-10 by the customer: the apps component**, `ferrgate/` (DEPENDENCIES.md §4) | — |
-| D-17 | Outside crates | vendored in the app's workspace, `ferrgate/third_party/`, skipped by the apps audits and held to DEPENDENCIES.md §5 instead; none at all | **vendored in the app**, Ferrix's root policy unchanged |
+| D-13 | Time under `max` | Ferrix's ND-6 (a native time service, NS-11); meanwhile ferrgate's clock skew allowance (`TLS.md` §7.4) | ND-6's time service; ferrgate does not ship ACME before it |
+| D-14 | `lode` under a user kernel | Ferrix's ND-4 (the partition manager starts it, NS-1); ferrgate needs only that every unit gets a door | as ND-4 |
+| D-15 | ferrgate's processor time | `window = "shared"` (partition 1: a busy ferrgate starves Linux programs under fixed priority) or `"own"` in its manifest once Ferrix's ND-5 allows it; deploy before then or wait | **declare `"own"` as soon as ND-5 allows**; deploy on `"shared"` meanwhile only with the starvation stated |
+| D-16 | Where it lives | **decided 2026-12-10 by the customer: the apps component**, `ferrgate/`; Ferrix's main repository knows no app (the customer, 2026-12-10) | — |
+| D-17 | Outside crates | vendored in `ferrgate/third_party/` under Ferrix's generic rule for apps (ND-7, NS-9) and DEPENDENCIES.md §5; none at all | **vendored**, under ND-7 |
 | D-18 | Regular expressions in routing | none; our own linear-time engine later | **none** |
 | D-19 | HTTP/1.0 and cleartext HTTP/2 | 1.0 on, h2c off; both off; both on | **1.0 on, h2c off** |
 | D-20 | QUIC migration and v2 | migration off, v1 only; on | **off, v1** |
-| D-21 | ferrgate's certification | QM, no claim, no safety partition depends on it; a claim later | **QM** |
+| D-21 | ferrgate's certification | QM, no claim, no safety partition depends on it (Ferrix's ND-9 for every native service); a claim later | **QM** |
 | D-22 | Recycling shards | off; on with a lifetime | **off**, an option |
 | D-23 | Phase order | as above; HTTP/3 and WebTransport before the proxy | **as above** |
 | D-24 | QPACK dynamic table | off; on with caps | **off** |
@@ -177,8 +189,8 @@ them, the operator's guide. **30 points.**
   graviola's licence (P0.6).
 * rustls's `quic` module's `no_std` status, which `fg-quic` relies on.
 * `netd`'s cost per frame with a steering table, and `fg-net`'s throughput: no measurement exists.
-* Whether K9 offers a per-process level for native processes started by a service; the design
-  states the fallback.
+* Whether K9 lets a job set a lower level for a child job (finer levels inside ferrgate); the
+  design states the fallback.
 * The draft versions and codepoints marked *from memory* (X25519MLKEM768's, WebTransport's).
 * Memory per connection: every figure in `PROCESSES.md` §6.1 is an estimate.
 * The point estimates.

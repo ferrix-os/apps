@@ -411,5 +411,5 @@ A process that dies during prepare aborts the reload; one that dies after commit
 ### 6.4 What reload can change
 
 Everything in the file, including listeners, groups, certificates, routes, limits and the crypto
-provider. What it cannot change: the description row (ferrgate's images, its total promise, its
+provider. What it cannot change: the generated description rows (ferrgate's images, its total promise, its
 steered ports, its links), which is the image's.

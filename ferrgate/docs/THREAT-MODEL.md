@@ -161,11 +161,11 @@ Two consequences shape the design:
 | # | Assumption | Held by |
 |---|---|---|
 | AS1 | The kernel enforces handles and rights, address-space isolation, job limits and K12/K16 reservations, and the windows frame | the item's own evidence (`docs/certification/`) |
-| AS2 | The partition manager starts ferrgate's supervisor from a sealed, measured image with exactly the handles of its row (`PROCESSES.md` §2) | BOOT-AUTHORITY, K14, and the row this design adds |
-| AS3 | `netd` delivers to `fg-net` only frames for ferrgate's steered ports, and delivers ferrgate's frames to the wire unchanged | `netd`'s steering table, host-tested and fuzzed (`PROCESSES.md` §3) |
-| AS4 | `btrfsd` refuses writes on a read-only channel and any name that leaves a channel's root | the `btrfsd` change of `ROUTING.md` §3, with its own review |
-| AS5 | The kernel's random numbers are seeded on the machine ferrgate runs on, and `fg-keys` can tell when they are not (`TLS.md` §5.4) | `src/kernel/src/random.rs`; a small kernel ask |
-| AS6 | The wall clock is within the skew `TLS.md` §7 states. Under `max`, `runtime_settings=fixed` leaves no way to set the clock at run time (`docs/BUILD-FLAGS.md`, `clock_settime` is a run-time setting), so the clock is the RTC's from boot | the customer's decision D-13 |
+| AS2 | The partition manager starts ferrgate's two units from sealed, measured images with exactly the handles of their generated rows (`PROCESSES.md` §2) | BOOT-AUTHORITY, K14, and Ferrix's generic NS-4/NS-5 (rows generated from MANIFEST.md, checked against the platform's policy) |
+| AS3 | `netd` delivers to `fg-net` only frames for ferrgate's steered ports, and delivers ferrgate's frames to the wire unchanged | `netd`'s steering table, Ferrix's NS-6, host-tested and fuzzed there (`PROCESSES.md` §3) |
+| AS4 | `btrfsd` refuses writes on a read-only channel and any name that leaves a channel's root | Ferrix's NS-7 (`btrfsd` by grant), with its own review |
+| AS5 | The kernel's random numbers are seeded on the machine ferrgate runs on, and `fg-keys` can tell when they are not (`TLS.md` §5.4) | `src/kernel/src/random.rs`; Ferrix's NS-3 |
+| AS6 | The wall clock is within the skew `TLS.md` §7 states. Under `max`, `runtime_settings=fixed` leaves no way to set the clock at run time (`docs/BUILD-FLAGS.md`, `clock_settime` is a run-time setting), so the clock is the RTC's from boot | Ferrix's NS-11 after its ND-6; ferrgate's D-13 |
 | AS7 | The operator's configuration file is theirs (A6): the attack T8 is error, not intent | the deployment |
 | AS8 | `lode` stores and shows records; ferrgate's guarantees about logs end at the door | `LOGS-AND-LODE.md` |
 
