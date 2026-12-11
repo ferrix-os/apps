@@ -441,12 +441,6 @@ impl State {
             return;
         };
         reply(&self.proxy, id, &job.out, close_of(outcome));
-        ferrix_rt::notice!(
-            "fg-proxy: request {id}: sent up after {} ms, answered after {} ms, {} bytes",
-            job.went.saturating_sub(job.came),
-            now.saturating_sub(job.came),
-            job.out.len()
-        );
         if let Outcome::Failed { status, why, .. } = outcome {
             ferrix_rt::notice!("fg-proxy: answered {status}: {why:?}");
         } else {
