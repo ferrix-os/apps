@@ -1,0 +1,23 @@
+# Vendored build scripts that start a program, each read and argued (Ferrix's
+# docs/APPS.md section 3.2, apps/rules.rs). For ferrgate's targets (the host
+# and the native ones) every one starts only $RUSTC, the toolchain's own
+# compiler (through $RUSTC_WRAPPER where one is set), to read its version or
+# a target's features; none runs a C compiler or fetches anything. A new version of any of them is
+# refused until it is read again and listed here. Part of the review of these
+# crates (REPO-FLOW's new-crate review items).
+
+[[script]]
+crate = "cpufeatures@0.3.2"
+reason = "runs only $RUSTC: `rustc --print target-features --target <its arch's Linux target>`, to know which feature names this compiler has; needed by RustCrypto's AES and GHASH (AES-GCM, TLS.md 3.2)"
+
+[[script]]
+crate = "libc@0.2.191"
+reason = "runs only $RUSTC for our targets: `rustc --version`, to set cfgs for the compiler's version; it would also run `freebsd-version` building for FreeBSD and `emcc -dumpversion` building for Emscripten, targets ferrgate never builds for; needed by libcrux-platform, and empty on the native targets"
+
+[[script]]
+crate = "proc-macro2@1.0.107"
+reason = "runs only $RUSTC: `rustc --version`, and compiles its own probe files (src/probe/*.rs) into OUT_DIR to see which proc_macro features the compiler has; a build-time dependency of libcrux-macros (provider A, D-2), never linked into a program"
+
+[[script]]
+crate = "quote@1.0.47"
+reason = "runs only $RUSTC: `rustc --version`, to set cfgs for the compiler's version; a build-time dependency of libcrux-macros, never linked into a program"

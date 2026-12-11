@@ -1,0 +1,13 @@
+# ferrgate vendoring stub: no ferrgate build compiles core-models (tools/vendor.py)
+[package]
+name = "core-models"
+version = "0.0.7"
+edition = "2021"
+build = false
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+name = "core_models"
+
+[features]
