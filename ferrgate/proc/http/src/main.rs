@@ -237,7 +237,7 @@ impl State {
     /// Records from fg-net: plaintext, answered.
     fn records(&mut self, site: &Site<'_>) -> bool {
         let mut moved = false;
-        let date = HttpDate::from_unix(0);
+        let date = HttpDate::NO_CLOCK;
         let mut incoming = self.rings.incoming();
         while let Ok(Some(record)) = self.rings.reader.receive(&mut incoming, &mut self.buffer) {
             moved = true;

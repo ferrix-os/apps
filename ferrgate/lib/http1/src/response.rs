@@ -257,7 +257,10 @@ impl Response {
         writer.put(b" ")?;
         writer.put(reason(self.status).as_bytes())?;
         writer.put(b"\r\n")?;
-        writer.field(b"date", date.as_bytes())?;
+        // Without a clock it can trust, no Date at all (RFC 9110 §6.6.1).
+        if date.known() {
+            writer.field(b"date", date.as_bytes())?;
+        }
         for field in &self.fields {
             writer.field(field.name.as_bytes(), &field.value)?;
         }

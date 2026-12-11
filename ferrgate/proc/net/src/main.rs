@@ -459,6 +459,7 @@ impl State {
                     local,
                 }
             } else {
+                ferrix_rt::notice!("fg-net: an outbound connection failed");
                 sock.ids.remove(&id);
                 Message::Closed {
                     connection: theirs,
@@ -500,6 +501,8 @@ fn connect(net: &mut Net, sock: &mut Peer, theirs: u32, to: Endpoint, millis: u6
                 ferrix_rt::notice!(
                     "fg-net: fg-proxy asked for a connection outside the plan's upstreams, refused"
                 );
+            } else {
+                ferrix_rt::notice!("fg-net: the stack refused an outbound connection");
             }
             send(
                 &sock.link,

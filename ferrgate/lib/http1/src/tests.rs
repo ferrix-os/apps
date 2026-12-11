@@ -910,6 +910,22 @@ fn date() -> HttpDate {
     HttpDate::from_unix(784_111_777)
 }
 
+#[test]
+fn a_response_without_a_clock_carries_no_date() {
+    let mut out = Vec::new();
+    Response::new(204)
+        .write(
+            &HttpDate::NO_CLOCK,
+            Body::None,
+            Persist::KeepAlive,
+            &mut out,
+        )
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.to_ascii_lowercase().contains("date:"), "{text}");
+    assert!(!HttpDate::NO_CLOCK.known() && HttpDate::from_unix(0).known());
+}
+
 fn written(response: &Response, body: Body, persist: Persist) -> String {
     let mut out = Vec::new();
     response.write(&date(), body, persist, &mut out).unwrap();

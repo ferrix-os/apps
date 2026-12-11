@@ -1,7 +1,9 @@
 //! `Date` (RFC 9110 §5.6.7): the IMF-fixdate a response carries, from the
-//! wall clock in seconds since 1970. Under `max` that clock is the RTC's
-//! from boot (Ferrix's NS-11 waits), which is a clock RFC 9110 §6.6.1 lets a
-//! server send.
+//! wall clock in seconds since 1970, or [`HttpDate::NO_CLOCK`]: RFC 9110
+//! §6.6.1 says an origin server without a clock it can trust to be
+//! reasonably accurate MUST NOT send `Date`, and under `max` a unit has none
+//! yet (its realtime read is refused; d11f-https-2), so ferrgate's processes
+//! send none until the platform gives them a trusted clock.
 
 use core::fmt;
 
@@ -22,6 +24,15 @@ const MONTHS: [&[u8; 3]; 12] = [
 ];
 
 impl HttpDate {
+    /// No clock: a response carries no `Date` (RFC 9110 §6.6.1).
+    pub const NO_CLOCK: HttpDate = HttpDate([0; 29]);
+
+    /// Whether this is a date, not [`HttpDate::NO_CLOCK`].
+    #[must_use]
+    pub const fn known(&self) -> bool {
+        self.0[0] != 0
+    }
+
     /// The date `seconds` after 1970-01-01T00:00:00Z.
     #[must_use]
     #[allow(
@@ -99,6 +110,9 @@ fn put_number(out: &mut [u8; 29], at: usize, value: u64, width: usize) {
 
 impl fmt::Debug for HttpDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.known() {
+            return f.write_str("no clock");
+        }
         f.write_str(core::str::from_utf8(&self.0).unwrap_or("?"))
     }
 }

@@ -136,7 +136,7 @@ struct State {
 impl State {
     /// One request's answer, and whether fg-http closes its client after.
     fn forward(&mut self, message: &[u8]) -> (Vec<u8>, bool) {
-        let date = HttpDate::from_unix(0);
+        let date = HttpDate::NO_CLOCK;
         let mut out = Vec::new();
         let Ok(request) = read_request(message) else {
             // Not a request: fg-http is wrong, and its client gets a 502.
@@ -157,24 +157,34 @@ impl State {
         };
         let mut exchange =
             Exchange::new(request.side, Limits::DEFAULT, Timeouts::DEFAULT, millis());
-        let Ok(bytes) = upstream_request(&request, &self.route) else {
-            return finished(exchange.connect_failed(&date, &mut out), out);
+        let bytes = match upstream_request(&request, &self.route) {
+            Ok(bytes) => bytes,
+            Err(status) => {
+                ferrix_rt::notice!("fg-proxy: the request did not read again: {}", status.0);
+                return finished(exchange.connect_failed(&date, &mut out), out);
+            }
         };
         let Take::Open(id) = self.pool.take() else {
+            ferrix_rt::notice!("fg-proxy: no upstream connection free");
             return finished(exchange.connect_failed(&date, &mut out), out);
         };
-        if !self.open(id) {
+        if let Err(why) = self.open(id) {
+            ferrix_rt::notice!("fg-proxy: no upstream connection: {why}");
             self.pool.closed(id);
             return finished(exchange.connect_failed(&date, &mut out), out);
         }
         exchange.connected();
         if !self.send(id, &bytes) {
+            ferrix_rt::notice!("fg-proxy: the request did not fit the ring");
             self.end(id);
             return finished(exchange.connect_failed(&date, &mut out), out);
         }
         exchange.request_sent(millis());
         let outcome = self.answer(id, &mut exchange, &date, &mut out);
         self.end(id);
+        if let Outcome::Failed { status, why, .. } = outcome {
+            ferrix_rt::notice!("fg-proxy: answered {status}: {why:?}");
+        }
         if matches!(outcome, Outcome::Done { .. }) {
             self.served = self.served.saturating_add(1);
             if self.served == 1 {
@@ -184,9 +194,9 @@ impl State {
         finished(outcome, out)
     }
 
-    /// Ask fg-net for connection `id` to the upstream; whether it is
-    /// established within the connect timeout.
-    fn open(&mut self, id: ConnectionId) -> bool {
+    /// Ask fg-net for connection `id` to the upstream: established within
+    /// the connect timeout, or why not.
+    fn open(&mut self, id: ConnectionId) -> Result<(), &'static str> {
         tell(
             &self.sock,
             &Message::Connect {
@@ -200,10 +210,10 @@ impl State {
             match read(&self.sock, &mut message) {
                 Ok(Some((length, _))) => match decode(message.get(..length).unwrap_or(&[])) {
                     Ok(Message::Connected { connection, .. }) if connection == id.0 => {
-                        return true;
+                        return Ok(());
                     }
                     Ok(Message::Closed { connection, .. }) if connection == id.0 => {
-                        return false;
+                        return Err("fg-net closed it");
                     }
                     _ => {}
                 },
@@ -212,10 +222,10 @@ impl State {
                         .sock
                         .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
                 }
-                Err(_) => return false,
+                Err(_) => return Err("the sock link failed"),
             }
         }
-        false
+        Err("no answer within the connect timeout")
     }
 
     /// The upstream request on the rings; whether it all went.
