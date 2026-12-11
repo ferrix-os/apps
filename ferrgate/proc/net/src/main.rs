@@ -227,24 +227,6 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-net: no bell");
         return 5;
     };
-    // The real network when the service declared ports (its `net` end,
-    // netd's), else a test's `wire` in netd's place.
-    let wire = match unit.net_end() {
-        Some(end) => match Ring::take(end, bell.port()) {
-            Ok(ring) => Wire::Netd(ring),
-            Err(why) => {
-                ferrix_rt::notice!("fg-net: {why}");
-                return 2;
-            }
-        },
-        None => match unit.end("wire") {
-            Some(wire) => Wire::Test(wire),
-            None => {
-                ferrix_rt::notice!("fg-net: no `net` end and no `wire` link");
-                return 2;
-            }
-        },
-    };
     let tls_of: Vec<bool> = config
         .listeners
         .iter()
@@ -287,6 +269,26 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 2;
             }
         }
+    };
+    // After its peers are joined, which wait for it no longer than their
+    // own patience.
+    // The real network when the service declared ports (its `net` end,
+    // netd's), else a test's `wire` in netd's place.
+    let wire = match unit.net_end() {
+        Some(end) => match Ring::take(end, bell.port()) {
+            Ok(ring) => Wire::Netd(Box::new(ring)),
+            Err(why) => {
+                ferrix_rt::notice!("fg-net: {why}");
+                return 2;
+            }
+        },
+        None => match unit.end("wire") {
+            Some(wire) => Wire::Test(wire),
+            None => {
+                ferrix_rt::notice!("fg-net: no `net` end and no `wire` link");
+                return 2;
+            }
+        },
     };
     let plan = Plan {
         mac: match &wire {
@@ -418,7 +420,7 @@ enum Wire {
     /// A test's client unit, in netd's place.
     Test(Channel<Kernel>),
     /// netd's ring (NS-6a).
-    Netd(Ring),
+    Netd(Box<Ring>),
 }
 
 /// The process's state.
