@@ -23,7 +23,7 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
 use ferrix_net::iface::Address;
@@ -32,6 +32,109 @@ use ferrix_net::{
     Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Route, SocketId,
     Stack,
 };
+
+/// The most bytes one connection may have waiting for the stack (its peer's
+/// records not yet taken into TCP's send queue). Past it the connection is
+/// reset: a client that reads nothing while it asks for more can no longer
+/// grow fg-net's heap (finding FG-F1, the N150's `memory allocation of
+/// 2097152 bytes failed`).
+pub const MOST_UNSENT: usize = 1_048_576;
+/// The most bytes every connection together may have waiting: what a
+/// thousand slow clients could hold, bounded below the unit's 32 MiB.
+pub const MOST_UNSENT_ALL: usize = MOST_UNSENT.saturating_mul(12);
+
+/// Why bytes were not taken into an [`Outbox`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Full {
+    /// The connection's own bound, [`MOST_UNSENT`].
+    Connection,
+    /// Every connection's together, [`MOST_UNSENT_ALL`].
+    All,
+    /// The heap refused the room.
+    Heap,
+}
+
+/// A connection's bytes from its peer waiting for the stack, kept as the
+/// records they came in (each at most a ring payload), so no allocation
+/// grows past a record's size, and bounded by [`MOST_UNSENT`].
+#[derive(Debug, Default)]
+pub struct Outbox {
+    records: VecDeque<Vec<u8>>,
+    /// Bytes of the first record already sent.
+    sent: usize,
+    held: usize,
+}
+
+impl Outbox {
+    /// Take `bytes`, given `all` bytes already held by every connection.
+    ///
+    /// # Errors
+    ///
+    /// [`Full`] past a bound or when the heap refuses: nothing is taken.
+    pub fn push(&mut self, bytes: &[u8], all: usize) -> Result<(), Full> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        if self.held.saturating_add(bytes.len()) > MOST_UNSENT {
+            return Err(Full::Connection);
+        }
+        if all.saturating_add(bytes.len()) > MOST_UNSENT_ALL {
+            return Err(Full::All);
+        }
+        let mut record = Vec::new();
+        record
+            .try_reserve_exact(bytes.len())
+            .map_err(|_| Full::Heap)?;
+        self.records.try_reserve(1).map_err(|_| Full::Heap)?;
+        record.extend_from_slice(bytes);
+        self.records.push_back(record);
+        self.held = self.held.saturating_add(bytes.len());
+        Ok(())
+    }
+
+    /// The next bytes to send: the rest of the first record.
+    #[must_use]
+    pub fn front(&self) -> &[u8] {
+        self.records
+            .front()
+            .and_then(|record| record.get(self.sent..))
+            .unwrap_or(&[])
+    }
+
+    /// `taken` bytes of [`Outbox::front`] were sent.
+    pub fn sent(&mut self, taken: usize) {
+        let taken = taken.min(self.front().len());
+        self.sent = self.sent.saturating_add(taken);
+        self.held = self.held.saturating_sub(taken);
+        if self
+            .records
+            .front()
+            .is_some_and(|record| self.sent >= record.len())
+        {
+            self.records.pop_front();
+            self.sent = 0;
+        }
+    }
+
+    /// Bytes held.
+    #[must_use]
+    pub const fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Whether nothing is held.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.held == 0
+    }
+
+    /// Drop everything held.
+    pub fn clear(&mut self) {
+        self.records = VecDeque::new();
+        self.sent = 0;
+        self.held = 0;
+    }
+}
 
 /// The interface's name inside the stack.
 const NAME: &[u8] = b"wire0";

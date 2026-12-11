@@ -25,8 +25,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use ferrgate_heap as _;
-use ferrgate_net::{ConnectError, Lease, Listener, Net, Plan, Read, Uplink};
+use ferrgate_net::{ConnectError, Lease, Listener, Net, Outbox, Plan, Read, Uplink};
 use ferrgate_proto::{Alpn, Endpoint, MOST, Message, Name, Why, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
@@ -64,8 +63,10 @@ const IDLE: u64 = 60_000;
 /// A connection's state on its peer's rings.
 #[derive(Default)]
 struct Flow {
-    /// Bytes from the peer not yet taken by the stack.
-    to_network: Vec<u8>,
+    /// Bytes from the peer not yet taken by the stack, bounded.
+    to_network: Outbox,
+    /// Reset for holding more than its bound: closed with `Refused`.
+    overflowed: bool,
     /// The peer ended it: close once `to_network` is sent.
     ended: bool,
     /// The network's side ended: nothing more to read.
@@ -79,6 +80,8 @@ struct Peer {
     flows: BTreeMap<u32, Flow>,
     /// fg-proxy's ids for its outbound connections, by fg-net's.
     ids: BTreeMap<u32, u32>,
+    /// Connections reset for holding too much unsent.
+    overflows: u64,
 }
 
 impl Peer {
@@ -90,6 +93,7 @@ impl Peer {
             rings,
             flows: BTreeMap::new(),
             ids: BTreeMap::new(),
+            overflows: 0,
         })
     }
 
@@ -140,8 +144,10 @@ impl Peer {
         moved
     }
 
-    /// The peer's records into its flows.
-    fn records_in(&mut self, record: &mut [u8; MOST_PAYLOAD]) -> bool {
+    /// The peer's records into its flows; `all` is every flow's unsent
+    /// bytes. A flow past its bound, or past every flow's, is reset and
+    /// its bytes dropped (`Outbox`, finding FG-F1).
+    fn records_in(&mut self, record: &mut [u8; MOST_PAYLOAD], all: &mut usize) -> bool {
         let mut moved = false;
         let mut incoming = self.rings.incoming();
         let pressed = self.rings.reader.pressed(&incoming).unwrap_or(false);
@@ -153,9 +159,21 @@ impl Peer {
             let Some(flow) = self.flows.get_mut(&id) else {
                 continue;
             };
+            if flow.overflowed {
+                continue;
+            }
             if got.kind == Kind::Data {
-                flow.to_network
-                    .extend_from_slice(record.get(..got.length).unwrap_or(&[]));
+                let bytes = record.get(..got.length).unwrap_or(&[]);
+                match flow.to_network.push(bytes, *all) {
+                    Ok(()) => *all = all.saturating_add(bytes.len()),
+                    Err(_) => {
+                        *all = all.saturating_sub(flow.to_network.held());
+                        flow.to_network.clear();
+                        flow.overflowed = true;
+                        flow.ended = true;
+                        self.overflows = self.overflows.saturating_add(1);
+                    }
+                }
             } else {
                 flow.ended = true;
             }
@@ -168,28 +186,31 @@ impl Peer {
     }
 
     /// The flows' bytes to the network; ended flows closed.
-    fn records_out(&mut self, net: &mut Net, millis: u64) -> bool {
+    fn records_out(&mut self, net: &mut Net, millis: u64, all: &mut usize) -> bool {
         let mut moved = false;
         let mut done = Vec::new();
         for (id, flow) in &mut self.flows {
-            if !flow.to_network.is_empty() {
-                match net.write(*id, &flow.to_network, millis) {
-                    Some(0) => {}
+            while !flow.to_network.is_empty() {
+                match net.write(*id, flow.to_network.front(), millis) {
+                    Some(0) => break,
                     Some(taken) => {
                         moved = true;
-                        flow.to_network.drain(..taken.min(flow.to_network.len()));
+                        let before = flow.to_network.held();
+                        flow.to_network.sent(taken);
+                        *all = all.saturating_sub(before.saturating_sub(flow.to_network.held()));
                     }
                     None => {
+                        *all = all.saturating_sub(flow.to_network.held());
                         flow.to_network.clear();
                         flow.ended = true;
                     }
                 }
             }
             if flow.ended && flow.to_network.is_empty() {
-                done.push(*id);
+                done.push((*id, flow.overflowed));
             }
         }
-        for id in done {
+        for (id, overflowed) in done {
             moved = true;
             net.close(id);
             self.flows.remove(&id);
@@ -199,7 +220,7 @@ impl Peer {
                 &self.link,
                 &Message::Closed {
                     connection: theirs,
-                    why: Why::Finished,
+                    why: if overflowed { Why::Refused } else { Why::Finished },
                 },
             );
         }
@@ -370,6 +391,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         record,
         refused_said: 0,
         refused_at: 0,
+        overflows_said: 0,
         heap_said: 0,
         heap_at: 0,
     };
@@ -450,6 +472,8 @@ struct State {
     /// Refusals already said, and when the next line may be.
     refused_said: u64,
     refused_at: u64,
+    /// Overflow resets already said.
+    overflows_said: u64,
     /// The heap's high water last said, and when the next line may be.
     heap_said: usize,
     heap_at: u64,
@@ -488,6 +512,11 @@ impl State {
         }
         moved |= self.sock_control(millis)?;
         moved |= self.settled();
+        let mut all = [&self.cipher, &self.plain, &self.sock]
+            .into_iter()
+            .flatten()
+            .flat_map(|peer| peer.flows.values())
+            .fold(0_usize, |sum, flow| sum.saturating_add(flow.to_network.held()));
         for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
             .into_iter()
             .flatten()
@@ -497,8 +526,8 @@ impl State {
                 ring(&peer.link);
             }
             moved |= wrote;
-            moved |= peer.records_in(&mut self.record);
-            moved |= peer.records_out(&mut self.net, millis);
+            moved |= peer.records_in(&mut self.record, &mut all);
+            moved |= peer.records_out(&mut self.net, millis, &mut all);
         }
         moved |= self.frames_out(millis)?;
         moved |= self.reap(millis);
@@ -541,6 +570,19 @@ impl State {
                 refused.saturating_sub(self.refused_said)
             );
             self.refused_said = refused;
+            self.refused_at = millis.saturating_add(10_000);
+        }
+        let overflows = [&self.cipher, &self.plain, &self.sock]
+            .into_iter()
+            .flatten()
+            .fold(0_u64, |sum, peer| sum.saturating_add(peer.overflows));
+        if overflows > self.overflows_said && millis >= self.refused_at {
+            ferrix_rt::notice!(
+                "fg-net: {} connection(s) reset: more than {} KiB waiting for a client that does not read",
+                overflows.saturating_sub(self.overflows_said),
+                ferrgate_net::MOST_UNSENT / 1024
+            );
+            self.overflows_said = overflows;
             self.refused_at = millis.saturating_add(10_000);
         }
         self.say_heap(millis);
