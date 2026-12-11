@@ -41,7 +41,9 @@ use ferrgate_keyproto::{KeyId, Refusal, Request};
 use zeroize::Zeroizing;
 
 pub mod backend;
+pub mod csr;
 pub mod pkcs8;
+pub mod provision;
 mod rng;
 pub mod source;
 
@@ -121,7 +123,7 @@ pub struct Counts {
     /// Public keys answered.
     pub public: u64,
     /// Requests refused, by [`Refusal`] code (index = code).
-    pub refused: [u64; 8],
+    pub refused: [u64; 9],
 }
 
 /// A client channel.
@@ -145,6 +147,8 @@ pub struct Holder<'r> {
     clients: Vec<Client>,
     /// The generator ECDSA's nonces come from.
     random: &'r dyn Random,
+    /// Whether it serves: false while no certificate carries its key.
+    ready: bool,
 }
 
 impl core::fmt::Debug for Holder<'_> {
@@ -186,7 +190,21 @@ impl<'r> Holder<'r> {
             keys,
             clients: Vec::new(),
             random,
+            ready: true,
         })
+    }
+
+    /// A holder that serves nothing: every request is refused
+    /// [`Refusal::NotReady`], until a start finds a certificate carrying its
+    /// key ([`provision::Provisioned::ready`]).
+    #[must_use]
+    pub fn not_ready(random: &'r dyn Random) -> Self {
+        Self {
+            keys: Vec::new(),
+            clients: Vec::new(),
+            random,
+            ready: false,
+        }
     }
 
     /// A holder of `specs`' software keys, read from `source` (each file's
@@ -248,6 +266,9 @@ impl<'r> Holder<'r> {
 
     /// The request's answer, or why not.
     fn answer(&mut self, client: ClientId, now_ms: u64, bytes: &[u8]) -> Result<Answer, Refusal> {
+        if !self.ready {
+            return Err(Refusal::NotReady);
+        }
         let request = ferrgate_keyproto::parse_request(bytes)?;
         let channel = self.clients.get_mut(client.0).ok_or(Refusal::NotGranted)?;
         match request {

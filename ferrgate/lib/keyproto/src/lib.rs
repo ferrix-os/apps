@@ -92,6 +92,9 @@ pub enum Refusal {
     RateLimited = 6,
     /// The signature could not be made (the generator failed).
     SigningFailed = 7,
+    /// The holder serves nothing yet: no certificate in its image carries
+    /// its key (it printed a request for one at its start).
+    NotReady = 8,
 }
 
 impl Refusal {
@@ -106,6 +109,7 @@ impl Refusal {
             5 => Some(Self::BadHashLength),
             6 => Some(Self::RateLimited),
             7 => Some(Self::SigningFailed),
+            8 => Some(Self::NotReady),
             _ => None,
         }
     }
@@ -121,6 +125,7 @@ impl fmt::Display for Refusal {
             Self::BadHashLength => "transcript hash neither 32 nor 48 bytes",
             Self::RateLimited => "signing rate limit reached",
             Self::SigningFailed => "signing failed",
+            Self::NotReady => "no certificate carries the holder's key yet",
         })
     }
 }

@@ -42,7 +42,10 @@ default = false
 [check]
 host-tests = true
 
-# TLS 1.3 under max (MVP.6): provider A's known answers, a handshake of
+# TLS 1.3 under max (MVP.6): the key holder's start with a test TPM (a
+# first start generating and sealing a key and making a request, a later one
+# unsealing the test key and finding the chain's leaf carries it), provider
+# A's known answers, a handshake of
 # fg-tls's connection with a rustls client on X25519MLKEM768, the server's
 # CertificateVerify signed by the key holder over its protocol (test key
 # source), data both ways, and a classical-only client refused. One process:
@@ -50,7 +53,7 @@ host-tests = true
 [[test]]
 name = "tls"
 guest = "/usr/lib/ferrgate/test/fg-tls-selftest"
-expect = ["fg-tls-selftest: provider A known answers ok", "fg-tls-selftest: handshake ok X25519MLKEM768 TLS13_CHACHA20_POLY1305_SHA256 ferrgate.test http/1.1", "fg-tls-selftest: data ok both ways", "fg-tls-selftest: classical X25519 refused", "fg-tls-selftest: passed"]
+expect = ["fg-tls-selftest: first start generated and sealed a key, printed a request, serves nothing yet", "fg-tls-selftest: key unsealed from the test TPM, the chain's leaf carries it", "fg-tls-selftest: provider A known answers ok", "fg-tls-selftest: handshake ok X25519MLKEM768 TLS13_CHACHA20_POLY1305_SHA256 ferrgate.test http/1.1", "fg-tls-selftest: data ok both ways", "fg-tls-selftest: classical X25519 refused", "fg-tls-selftest: passed"]
 profiles = ["max"]
 memory = "2048"
 timeout = "600"

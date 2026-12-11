@@ -5,6 +5,7 @@ extern crate std;
 
 use std::borrow::ToOwned;
 use std::boxed::Box;
+use std::string::String;
 use std::sync::{Arc, Mutex};
 use std::vec::Vec;
 
@@ -51,8 +52,8 @@ fn the_guest_self_test_passes_on_the_host() {
         .unwrap()
         .as_nanos() as u64;
     let random: &'static TestRandom = Box::leak(Box::new(TestRandom(Mutex::new(0), seed)));
-    let (holder, client) = crate::holder(random).unwrap();
-    let mut lines = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let (holder, client) = crate::holder(random, &mut |line| lines.push(line.to_owned())).unwrap();
     let passed = crate::run(
         random,
         Arc::new(rustls::time_provider::DefaultTimeProvider),
@@ -63,6 +64,9 @@ fn the_guest_self_test_passes_on_the_host() {
     assert_eq!(
         lines,
         [
+            "fg-tls-selftest: first start generated and sealed a key, printed a request, serves \
+             nothing yet",
+            "fg-tls-selftest: key unsealed from the test TPM, the chain's leaf carries it",
             "fg-tls-selftest: provider A known answers ok",
             "fg-tls-selftest: handshake ok X25519MLKEM768 TLS13_CHACHA20_POLY1305_SHA256 \
              ferrgate.test http/1.1",

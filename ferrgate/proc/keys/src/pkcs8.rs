@@ -60,7 +60,7 @@ impl core::fmt::Debug for P256Key {
 }
 
 /// One DER element: its tag, its contents, and what follows it.
-fn element(input: &[u8]) -> Result<(u8, &[u8], &[u8]), KeyError> {
+pub(crate) fn element(input: &[u8]) -> Result<(u8, &[u8], &[u8]), KeyError> {
     let [tag, first, rest @ ..] = input else {
         return Err(KeyError::Malformed);
     };
@@ -86,7 +86,7 @@ fn element(input: &[u8]) -> Result<(u8, &[u8], &[u8]), KeyError> {
 }
 
 /// One element that must have `tag`.
-fn expect(input: &[u8], tag: u8) -> Result<(&[u8], &[u8]), KeyError> {
+pub(crate) fn expect(input: &[u8], tag: u8) -> Result<(&[u8], &[u8]), KeyError> {
     let (found, contents, rest) = element(input)?;
     if found == tag {
         Ok((contents, rest))

@@ -126,7 +126,7 @@ fn say(line: &str) {
 }
 
 fn main(_: Bootstrap) -> i32 {
-    let (holder, client) = match ferrgate_guest_tls::holder(&RANDOM) {
+    let (holder, client) = match ferrgate_guest_tls::holder(&RANDOM, &mut say) {
         Ok(made) => made,
         Err(why) => {
             say(&alloc::format!("fg-tls-selftest: FAILED: {why}"));

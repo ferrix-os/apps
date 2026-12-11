@@ -91,6 +91,25 @@ impl SoftwareP256 {
     }
 }
 
+impl SoftwareP256 {
+    /// The key whose scalar is `scalar` (32 bytes, big-endian): what the
+    /// platform's TPM seals and unseals (Ferrix's TPM-sealed keys: a sealed
+    /// payload holds at most 128 bytes).
+    ///
+    /// # Errors
+    ///
+    /// [`KeyError::BadScalar`] for zero or a value not below the group order.
+    pub fn from_scalar(scalar: &[u8; 32]) -> Result<Self, KeyError> {
+        let private =
+            libcrux_ecdsa::p256::PrivateKey::try_from(scalar).map_err(|_| KeyError::BadScalar)?;
+        let public = private.public_key().map_err(|_| KeyError::BadScalar)?;
+        Ok(Self {
+            private,
+            spki: ferrgate_keyproto::p256_spki(&public.0),
+        })
+    }
+}
+
 impl KeyBackend for SoftwareP256 {
     fn spki(&self) -> &[u8] {
         &self.spki

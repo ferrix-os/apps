@@ -1,8 +1,8 @@
-//! `fg-tls-selftest`'s logic: a TLS 1.3 handshake between `fg-tls`'s
-//! connection and a rustls client, both on provider A, the server's
-//! CertificateVerify signed by the key holder over its protocol with the
-//! host tests' test key (the test key source: no deployment key, and none
-//! from the platform's sealed-key store yet).
+//! `fg-tls-selftest`'s logic: the key holder's start with a test TPM, then
+//! a TLS 1.3 handshake between `fg-tls`'s connection and a rustls client,
+//! both on provider A, the server's CertificateVerify signed by the key
+//! holder over its protocol with the host tests' test key (sealed in the test
+//! TPM: no deployment key, and no platform TPM service yet).
 //!
 //! The same function runs on the host (its test below) and in a guest under
 //! `max` (`main.rs`, the app test `tls`), where the generator is the
@@ -28,8 +28,8 @@ use alloc::vec::Vec;
 
 use ferrgate_crypto::Random;
 use ferrgate_keyproto::{KeyChannel, KeyId};
-use ferrgate_keys::source::MemorySource;
-use ferrgate_keys::{ClientId, Grant, Holder, KeySpec, Purpose};
+use ferrgate_keys::provision::{TestTpm, provision};
+use ferrgate_keys::{ClientId, Grant, HeldKey, Holder, Purpose};
 use ferrgate_tls::Site;
 use ferrgate_tls::conn::{Phase, TlsConnection};
 use rustls::client::UnbufferedClientConnection;
@@ -86,20 +86,56 @@ pub fn pem(text: &str) -> Vec<u8> {
     out
 }
 
-/// The holder with the test key, and the one channel it grants.
+/// The names the test key's certificate carries.
+const NAMES: [&str; 2] = ["ferrgate.test", "*.sites.test"];
+
+/// The holder as it starts with the platform's TPM, here a test TPM whose
+/// slot holds the test key's scalar, and the image's chain: unsealed, the
+/// chain's leaf compared with it, then serving; and the one channel it
+/// grants. Before that, a first start on an empty test TPM: a key generated
+/// and sealed, and a request for the names made. `say` gets a line for each.
 ///
 /// # Errors
 ///
-/// The holder's refusal, as text.
-pub fn holder(random: &'static dyn Random) -> Result<(Holder<'static>, ClientId), String> {
+/// The step that failed, as text.
+pub fn holder(
+    random: &'static dyn Random,
+    say: &mut dyn FnMut(&str),
+) -> Result<(Holder<'static>, ClientId), String> {
+    let mut empty = TestTpm::default();
+    let first = provision(&mut empty, SLOT, random, &NAMES, Some(LEAF))
+        .map_err(|error| format!("first start: {error:?}"))?;
+    if !first.generated || first.ready || empty.calls.seal != 1 {
+        return Err(format!("first start: {first:?}"));
+    }
+    if !first
+        .csr_pem
+        .starts_with("-----BEGIN CERTIFICATE REQUEST-----")
+    {
+        return Err("first start: no certificate request".into());
+    }
+    say(&format!(
+        "{PREFIX}first start generated and sealed a key, printed a request, serves nothing yet"
+    ));
+
     let key = pem(LEAF_KEY);
-    let mut source = MemorySource::new(&[("tls/server.p8", &key)]);
-    let mut holder = Holder::load(
-        &mut source,
-        &[KeySpec {
+    let scalar = ferrgate_keys::pkcs8::parse_p256(&key)
+        .map_err(|error| format!("test key: {error:?}"))?
+        .scalar;
+    let mut tpm = TestTpm::sealed(SLOT, scalar.as_slice());
+    let started = provision(&mut tpm, SLOT, random, &NAMES, Some(LEAF))
+        .map_err(|error| format!("start: {error:?}"))?;
+    if !started.ready || started.generated {
+        return Err(format!("start: {started:?}"));
+    }
+    say(&format!(
+        "{PREFIX}key unsealed from the test TPM, the chain's leaf carries it"
+    ));
+    let mut holder = Holder::new(
+        vec![HeldKey {
             id: KEY,
-            file: "tls/server.p8",
             purpose: Purpose::Tls13Server,
+            backend: alloc::boxed::Box::new(started.backend),
         }],
         random,
     )
@@ -114,6 +150,9 @@ pub fn holder(random: &'static dyn Random) -> Result<(Holder<'static>, ClientId)
     );
     Ok((holder, client))
 }
+
+/// The test TPM's slot.
+const SLOT: u32 = 1;
 
 /// Run the self-test; `say` gets each line. Whether it passed.
 pub fn run(
