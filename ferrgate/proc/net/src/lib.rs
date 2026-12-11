@@ -33,15 +33,15 @@ use ferrix_net::{
     Stack,
 };
 
-/// The most bytes one connection may have waiting for the stack (its peer's
-/// records not yet taken into TCP's send queue). Past it the connection is
+/// The most heap one connection's waiting bytes may hold (its peer's
+/// records not yet taken into TCP's send queue, in [`PIECE`]s). Past it the connection is
 /// reset: a client that reads nothing while it asks for more can no longer
 /// grow fg-net's heap (finding FG-F1, the N150's `memory allocation of
 /// 2097152 bytes failed`).
 pub const MOST_UNSENT: usize = 1_048_576;
-/// The most bytes every connection together may have waiting: what a
-/// thousand slow clients could hold, bounded below the unit's 32 MiB.
-pub const MOST_UNSENT_ALL: usize = MOST_UNSENT.saturating_mul(12);
+/// The most heap every connection's waiting bytes may hold together,
+/// bounded well below the unit's 32 MiB.
+pub const MOST_UNSENT_ALL: usize = MOST_UNSENT.saturating_mul(8);
 
 /// Why bytes were not taken into an [`Outbox`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,19 +54,25 @@ pub enum Full {
     Heap,
 }
 
-/// A connection's bytes from its peer waiting for the stack, kept as the
-/// records they came in (each at most a ring payload), so no allocation
-/// grows past a record's size, and bounded by [`MOST_UNSENT`].
+/// The size of an [`Outbox`]'s pieces: each a heap class exactly
+/// (`ferrgate-heap` rounds a request up to a power of two), so what an
+/// outbox holds of the heap is its pieces' count times this.
+pub const PIECE: usize = 16_384;
+
+/// A connection's bytes from its peer waiting for the stack, kept in pieces
+/// of [`PIECE`] bytes, filled in order, so no allocation grows past a piece
+/// and the heap it holds is counted exactly; bounded by [`MOST_UNSENT`].
 #[derive(Debug, Default)]
 pub struct Outbox {
-    records: VecDeque<Vec<u8>>,
-    /// Bytes of the first record already sent.
+    pieces: VecDeque<Vec<u8>>,
+    /// Bytes of the first piece already sent.
     sent: usize,
     held: usize,
 }
 
 impl Outbox {
-    /// Take `bytes`, given `all` bytes already held by every connection.
+    /// Take `bytes`, given `all` bytes of the heap already held by every
+    /// connection's outbox.
     ///
     /// # Errors
     ///
@@ -75,29 +81,50 @@ impl Outbox {
         if bytes.is_empty() {
             return Ok(());
         }
-        if self.held.saturating_add(bytes.len()) > MOST_UNSENT {
+        let room = self
+            .pieces
+            .back()
+            .map_or(0, |piece| PIECE.saturating_sub(piece.len()));
+        let more = bytes.len().saturating_sub(room).div_ceil(PIECE);
+        let grows = more.saturating_mul(PIECE);
+        if self.heap().saturating_add(grows) > MOST_UNSENT {
             return Err(Full::Connection);
         }
-        if all.saturating_add(bytes.len()) > MOST_UNSENT_ALL {
+        if all.saturating_add(grows) > MOST_UNSENT_ALL {
             return Err(Full::All);
         }
-        let mut record = Vec::new();
-        record
-            .try_reserve_exact(bytes.len())
-            .map_err(|_| Full::Heap)?;
-        self.records.try_reserve(1).map_err(|_| Full::Heap)?;
-        record.extend_from_slice(bytes);
-        self.records.push_back(record);
+        self.pieces.try_reserve(more).map_err(|_| Full::Heap)?;
+        let mut fresh: Vec<Vec<u8>> = Vec::new();
+        fresh.try_reserve_exact(more).map_err(|_| Full::Heap)?;
+        for _ in 0..more {
+            let mut piece = Vec::new();
+            piece.try_reserve_exact(PIECE).map_err(|_| Full::Heap)?;
+            fresh.push(piece);
+        }
+        let (first, rest) = bytes.split_at(room.min(bytes.len()));
+        if let Some(piece) = self.pieces.back_mut() {
+            piece.extend_from_slice(first);
+        }
+        for (piece, chunk) in fresh.iter_mut().zip(rest.chunks(PIECE)) {
+            piece.extend_from_slice(chunk);
+        }
+        self.pieces.extend(fresh);
         self.held = self.held.saturating_add(bytes.len());
         Ok(())
     }
 
-    /// The next bytes to send: the rest of the first record.
+    /// The heap it holds: its pieces.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        self.pieces.len().saturating_mul(PIECE)
+    }
+
+    /// The next bytes to send: the rest of the first piece.
     #[must_use]
     pub fn front(&self) -> &[u8] {
-        self.records
+        self.pieces
             .front()
-            .and_then(|record| record.get(self.sent..))
+            .and_then(|piece| piece.get(self.sent..))
             .unwrap_or(&[])
     }
 
@@ -107,11 +134,11 @@ impl Outbox {
         self.sent = self.sent.saturating_add(taken);
         self.held = self.held.saturating_sub(taken);
         if self
-            .records
+            .pieces
             .front()
-            .is_some_and(|record| self.sent >= record.len())
+            .is_some_and(|piece| self.sent >= piece.len())
         {
-            self.records.pop_front();
+            self.pieces.pop_front();
             self.sent = 0;
         }
     }
@@ -130,7 +157,7 @@ impl Outbox {
 
     /// Drop everything held.
     pub fn clear(&mut self) {
-        self.records = VecDeque::new();
+        self.pieces = VecDeque::new();
         self.sent = 0;
         self.held = 0;
     }

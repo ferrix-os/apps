@@ -538,25 +538,33 @@ fn an_upstream_that_refuses_fails_its_connection() {
 #[test]
 fn an_outbox_is_bounded_per_connection_and_across_them() {
     let mut outbox = Outbox::default();
-    let record = vec![7_u8; 16_384];
-    for _ in 0..MOST_UNSENT / record.len() {
+    // Small records fill pieces: the heap is counted by the piece.
+    for _ in 0..4 {
+        outbox.push(&[7_u8; 100], 0).unwrap();
+    }
+    assert_eq!((outbox.held(), outbox.heap()), (400, PIECE));
+    let record = vec![7_u8; PIECE];
+    while outbox.heap() + PIECE <= MOST_UNSENT {
         outbox.push(&record, 0).unwrap();
     }
-    assert_eq!(outbox.held(), MOST_UNSENT);
-    assert_eq!(outbox.push(&[1], 0), Err(Full::Connection));
-    assert_eq!(outbox.held(), MOST_UNSENT, "nothing taken past the bound");
-    // Sending frees room, a record at a time or in part.
+    assert_eq!(outbox.heap(), MOST_UNSENT);
+    let held = outbox.held();
+    assert_eq!(outbox.push(&record, 0), Err(Full::Connection));
+    assert_eq!(outbox.held(), held, "nothing taken past the bound");
+    // The last piece's room still takes bytes that fit it.
+    outbox.push(&[1_u8; 100], 0).unwrap();
+    // Sending frees a piece once all of it is sent.
     outbox.sent(100);
-    assert_eq!(outbox.front().len(), record.len() - 100);
-    outbox.sent(record.len());
-    assert_eq!(outbox.held(), MOST_UNSENT - record.len());
+    assert_eq!(outbox.heap(), MOST_UNSENT);
+    outbox.sent(PIECE - 100);
+    assert_eq!(outbox.heap(), MOST_UNSENT - PIECE);
     outbox.push(&record, 0).unwrap();
     // Across connections: past the total, refused.
     let mut other = Outbox::default();
     assert_eq!(other.push(&record, MOST_UNSENT_ALL - 1), Err(Full::All));
     assert!(other.is_empty());
     outbox.clear();
-    assert!(outbox.is_empty() && outbox.front().is_empty());
+    assert!(outbox.is_empty() && outbox.front().is_empty() && outbox.heap() == 0);
 }
 
 #[test]
@@ -565,11 +573,16 @@ fn an_outbox_gives_its_bytes_back_in_order() {
     outbox.push(b"hello ", 0).unwrap();
     outbox.push(b"", 0).unwrap();
     outbox.push(b"world", 0).unwrap();
+    let long: Vec<u8> = (0..40_000_u32).map(|at| (at % 251) as u8).collect();
+    outbox.push(&long, 0).unwrap();
+    assert_eq!(outbox.heap(), 3 * PIECE);
     let mut out = Vec::new();
     while !outbox.is_empty() {
         let take = outbox.front().len().min(4);
         out.extend_from_slice(&outbox.front()[..take]);
         outbox.sent(take);
     }
-    assert_eq!(out, b"hello world");
+    let mut expected = b"hello world".to_vec();
+    expected.extend_from_slice(&long);
+    assert_eq!(out, expected);
 }

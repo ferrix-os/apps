@@ -164,10 +164,13 @@ impl Peer {
             }
             if got.kind == Kind::Data {
                 let bytes = record.get(..got.length).unwrap_or(&[]);
+                let before = flow.to_network.heap();
                 match flow.to_network.push(bytes, *all) {
-                    Ok(()) => *all = all.saturating_add(bytes.len()),
+                    Ok(()) => {
+                        *all = all.saturating_add(flow.to_network.heap().saturating_sub(before));
+                    }
                     Err(_) => {
-                        *all = all.saturating_sub(flow.to_network.held());
+                        *all = all.saturating_sub(before);
                         flow.to_network.clear();
                         flow.overflowed = true;
                         flow.ended = true;
@@ -195,12 +198,12 @@ impl Peer {
                     Some(0) => break,
                     Some(taken) => {
                         moved = true;
-                        let before = flow.to_network.held();
+                        let before = flow.to_network.heap();
                         flow.to_network.sent(taken);
-                        *all = all.saturating_sub(before.saturating_sub(flow.to_network.held()));
+                        *all = all.saturating_sub(before.saturating_sub(flow.to_network.heap()));
                     }
                     None => {
-                        *all = all.saturating_sub(flow.to_network.held());
+                        *all = all.saturating_sub(flow.to_network.heap());
                         flow.to_network.clear();
                         flow.ended = true;
                     }
@@ -521,7 +524,7 @@ impl State {
             .flatten()
             .flat_map(|peer| peer.flows.values())
             .fold(0_usize, |sum, flow| {
-                sum.saturating_add(flow.to_network.held())
+                sum.saturating_add(flow.to_network.heap())
             });
         for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
             .into_iter()
