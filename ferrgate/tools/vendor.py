@@ -131,17 +131,22 @@ def main() -> int:
 
 def vendor() -> int:
     run("cargo", "update", "--workspace")
+    allowed = (THIRD / "BUILD-SCRIPTS.toml").read_text() if (THIRD / "BUILD-SCRIPTS.toml").exists() else None
     if THIRD.exists():
         shutil.rmtree(THIRD)
     subprocess.run(
         ["cargo", "vendor", "--locked", "--versioned-dirs", str(THIRD)],
         cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
     )
+    if allowed is not None:
+        # The argued list of build scripts that start a program (Ferrix's
+        # docs/APPS.md 3.2) is ours, not cargo vendor's: kept across a run.
+        (THIRD / "BUILD-SCRIPTS.toml").write_text(allowed)
     keep = used()
     names = {f"{name}-{version}" for name, version in keep}
     stubbed = []
     for directory in sorted(THIRD.iterdir()):
-        if directory.name not in names:
+        if directory.is_dir() and directory.name not in names:
             stub(directory)
             stubbed.append(directory.name)
     # Resolve again against third_party/ with its stubs, offline, and drop
@@ -157,7 +162,7 @@ def vendor() -> int:
     finally:
         CONFIG.rename(ASIDE)
     for directory in sorted(THIRD.iterdir()):
-        if directory.name not in locked:
+        if directory.is_dir() and directory.name not in locked:
             shutil.rmtree(directory)
     stubbed = [name for name in stubbed if name in locked]
     print("vendored, used by a build:")
