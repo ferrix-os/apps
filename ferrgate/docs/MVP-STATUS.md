@@ -3,9 +3,9 @@
 What runs under Ferrix's `max` profile today, the gates that showed it, what is stubbed, and what
 remains for the MVP (`PHASES.md` §2.1). Nothing here claims a certified level.
 
-Apps branch `wip/d11f-ferrgate-mvp3` (on d11t's `wip/d11t-fg-service-3`, whose test service files
-replaced the rows bridge); gated through the main-repo pin branch `wip/d11f-apps-pin-7` on d11t's
-`wip/d11t-ns5a-test-files-2` (never landed). Gate logs: `~/.local/share/ferrix/logs/queue/<tag>.log` on nazuna.
+Apps branch `wip/d11f-ferrgate-mvp3`: one line with d11t's deployment `[service]` and test service
+files (`wip/d11t-fg-service-4` merged at eae78f9); gated through the main-repo pin branch
+`wip/d11f-apps-pin-8` on develop (never landed). Gate logs: `~/.local/share/ferrix/logs/queue/<tag>.log` on nazuna.
 
 ## 1. What runs under `max`
 
@@ -17,7 +17,7 @@ it as a sealed data file, and refuses to start on any problem in it.
 |---|---|---|
 | `serve` | fg-net, fg-http, fg-files, test client | `GET /` over TCP: 200, the bundle's page |
 | `https` | fg-net, fg-tls, key holder (test), fg-http, fg-files, TLS test client | HTTPS: a TLS 1.3 handshake with X25519MLKEM768 alone, the CertificateVerify signed by the key holder, then 200 and the bundle's page; a classical-only client refused; a misdirected Host 421; an unrouted name 404; port 80 answers 308 to https |
-| `proxy-https` | the `https` units, fg-proxy, a test upstream | `GET /app/hello` over HTTPS, proxied to the upstream as `GET /hello` (`strip_prefix`), ferrgate's forwarding fields alone, the upstream's `Server` and `X-Powered-By` dropped, `x-served-by` set (`headers`); a 3000-byte request body carried up whole, a 40000-byte one refused 413 |
+| `proxy-https` | the `https` units, fg-proxy, a test upstream | `GET /app/hello` over HTTPS, proxied to the upstream as `GET /hello` (`strip_prefix`), ferrgate's forwarding fields alone, the upstream's `Server` and `X-Powered-By` dropped, `x-served-by` set (`headers`); a 3000-byte request body carried up whole, a 40000-byte one refused 413; a second GET on the first's upstream connection (reuse); a fast request answered while a slow one waits (concurrency); three slow ones on at most two upstream connections (the pool's cap); a 200000-byte answer within 900 ms |
 | `start` | fg-super's self-test, shell-started | the bundle and fg-http's and fg-files' code in one process |
 | `tls`, `proxy` | d11t's self-tests, shell-started | TLS 1.3 and the proxy logic in one process each |
 
@@ -26,7 +26,10 @@ site bundle is a sealed data file handed to fg-files, mapped read-only and opene
 plan's digest (no bundle is built in). Units sleep on doorbells: a ring's writer sends `Wake` on the
 link, and each unit waits on a port armed on all its links (the platform has no user signal on an
 object; a channel message and `object_wait_async` are its doorbell), with fg-net's stack timers and
-a 1 s ceiling; a GET over HTTPS takes tens of milliseconds (41-92 ms in `d11f-m3-proxy`).
+a 1 s ceiling; a GET over HTTPS takes tens of milliseconds (41-92 ms in `d11f-m3-proxy`). A
+ring's reader that takes records from a ring too full for the largest record rings its writer
+(the room bell). Proxied requests are concurrent: fg-http sends each and goes on, fg-proxy runs
+each as a job on the pool (two upstream connections, reused while the upstream allows).
 
 ## 2. Gates (the latest passing run of each, and the controls)
 
@@ -50,6 +53,10 @@ name.
 | the bundle as a handed data file | `d11f-m3-serve` PASSED | `d11f-ctl-bundle-2` (a digest the bundle is not: fg-files refuses it) |
 | request bodies on the proxied route | `d11f-m3-proxy` PASSED | `d11f-ctl-body` (body not kept: NOT carried), `d11f-ctl-limit` (limit raised: the 40000-byte body is not refused) |
 | doorbells | `d11f-m3-https-3` PASSED | `d11f-ctl-bell-2` (fg-net rings no bell: a GET took 1024 ms, past 900 ms) |
+| concurrent proxied requests | `d11f-cc-proxy-4` PASSED | `d11f-ctl-apart` (one connection at a time: NOT apart) |
+| upstream reuse | `d11f-cc-proxy-4` | `d11f-ctl-reuse` (never reusable: NOT reused) |
+| the pool's cap | `d11f-cc-proxy-4` | `d11f-ctl-cap` (cap 8: at most 3 open, NOT capped) |
+| the room bell | host test; the big answer in `d11f-cc-proxy-4` | `d11f-ctl-pressed` (host). In the row, removing fg-net's or fg-proxy's room bell did not slow the 200000-byte answer (`d11f-ctl-room`, `-room-2` DID NOT FIRE): fg-net's TCP timers, fg-proxy's 100 ms tick and fg-tls's bells on every move wake the writers too |
 | the test-app `rows` hook (main repo, landed at 0173e540e) | `d11f-rows2-check` | `d11f-rows2-ctl-2` (host) |
 
 Host tests (`check-apps`) cover each unit's logic: the fg-net stack end to end with outbound
@@ -68,7 +75,6 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 | the test certificate chain as a public handed file | a deployment's chain | NS-5a's data images |
 | test service files (d11t) beside the deployment `[service]` | a test's own service in its image | NS-5a, landing |
 | no `Date` | a trusted realtime clock for units | the platform (raised by the coordinator) |
-| a writer whose records wait for room looks again in 2 ms | a bell from the reader when it frees room | after the MVP |
 
 ## 4. What remains for the MVP
 
@@ -76,8 +82,8 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 * netd (NS-6a): steered ports, DHCP, outbound routing in place of the test wire, lease and uplink.
 * The TPM-sealed key (NS-13) in place of `fg-keys-test`.
 * A deployment's configuration, chain and bundle in place of the test ones.
-* Concurrent proxied requests (fg-http waits for each) and upstream connection reuse; request
-  bodies are buffered whole up to 32 KiB, not streamed.
+* Request bodies are buffered whole up to 32 KiB, not streamed; one answer's messages are written
+  to fg-http together.
 * ACME, HTTP/2 and the other phase-2 items of `PHASES.md` are after the MVP, as are the middlewares
   of `ROUTING.md` §4 beyond `headers`, `strip_prefix` and `redirect`.
 * Platform quirk to carry into netd's work: ferrix-net reports a SYN_SENT socket readable and its
