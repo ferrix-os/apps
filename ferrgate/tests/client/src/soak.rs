@@ -151,6 +151,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 if first_failure.is_empty() {
                     first_failure = alloc::format!("connection {at} failed: {why}");
                 }
+                // Each failure said, for the trace: at most 20 in a run.
+                if failed <= 20 {
+                    ferrix_rt::notice!("fg-test-client-soak: connection {at}: {why}");
+                }
             }
         }
         if (at + 1).is_multiple_of(100) {

@@ -202,6 +202,33 @@ impl Wire {
             }
             self.idle();
         }
+        if outcome
+            .as_ref()
+            .is_err_and(|why| why.starts_with("no answer"))
+        {
+            // Where it stopped, for a trace: the TCP stream, the handshake,
+            // what came back.
+            let ready = self.stack.readiness(socket);
+            outcome = Err(alloc::format!(
+                "no answer within 5 s (tcp {}, tls {}, {} plaintext and {} ciphertext bytes in, {} out unsent, ms {})",
+                if open {
+                    "open"
+                } else if ready.error {
+                    "failed"
+                } else {
+                    "never open"
+                },
+                if client.established {
+                    "established"
+                } else {
+                    "in its handshake"
+                },
+                client.received.len(),
+                client.incoming.len(),
+                client.outgoing.len(),
+                now().checked_div(1_000_000).unwrap_or(0)
+            ));
+        }
         self.close(socket);
         outcome
     }

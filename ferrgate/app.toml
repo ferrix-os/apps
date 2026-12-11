@@ -344,6 +344,24 @@ memory = "2048"
 timeout = "900"
 service = "tests/soak.service.toml"
 
+# The same soak on netd's ring and the real network, as the N150 serves
+# (finding FG-F1): the `browser` units, each at its 32 MiB limit; the host
+# script (tests/soak-net.sh) holds 20 idle connections through QEMU's user
+# network (one NAT address, as the box's relay) and asks on 1000 connections
+# one after another with curl over TLS 1.3, X25519MLKEM768, cutting 20
+# handshakes and opening 40 clients that pipeline and read nothing. fg-net
+# says its heap's high water as it goes.
+[[test]]
+name = "soak-net"
+guest = "sleep 480"
+expect = ["fg-net: netd's lease:"]
+profiles = ["max"]
+memory = "2048"
+timeout = "900"
+host = "tests/soak-net.sh"
+forward = ["443"]
+service = "tests/soak-net.service.toml"
+
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
 # behind fg-http (tests/proxy-https.service.toml). The client's `GET /app/hello`,
 # carrying an `X-Forwarded-For` of its own, goes through fg-net, fg-tls and
