@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ferrgate: Ferrix's web server</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+<img src="/ferrgate.svg" alt="ferrgate" width="96" height="96">
+<h1>ferrgate</h1>
+<p class="tag">A web server for Ferrix, built as separate, isolated processes.</p>
+</header>
+<main>
+<p>This page was served over HTTPS by ferrgate running on Ferrix under its <code>max</code>
+profile: TLS 1.3 with the post-quantum hybrid key exchange X25519MLKEM768 alone, the
+server's key held by a process of its own, and every part of the server a separate unit.</p>
+<h2>The path a request takes</h2>
+<ol>
+<li><strong>fg-net</strong> runs Ferrix's own TCP/IP stack and accepts the connection.</li>
+<li><strong>fg-tls</strong> does the TLS 1.3 handshake; its CertificateVerify is signed by
+<strong>fg-keys</strong>, which alone holds the private key.</li>
+<li><strong>fg-http</strong> reads the request strictly and routes it by host and path.</li>
+<li><strong>fg-files</strong> answers from a sealed site bundle, checked by its SHA-256 digest.</li>
+</ol>
+<p>Processes talk over shared-memory rings and channels, each woken by its peer's doorbell.
+A reverse proxy, <strong>fg-proxy</strong>, runs the same way, its upstream connections
+asked of fg-net. The configuration is validated whole before any unit starts.</p>
+</main>
+<footer>Served by ferrgate, MVP, December 2026.</footer>
+</body>
+</html>
