@@ -140,6 +140,9 @@ struct Job {
     out: Vec<u8>,
     /// Its upstream connection, once it has one.
     connection: Option<ConnectionId>,
+    /// When it came, when its request went up, in milliseconds.
+    came: u64,
+    went: u64,
 }
 
 /// An upstream connection: the job it serves, if any, and whether fg-net
@@ -222,6 +225,8 @@ impl State {
                 request: bytes,
                 out: Vec::new(),
                 connection: None,
+                came: millis(),
+                went: 0,
             },
         );
         self.waiting.push_back(request.id);
@@ -313,7 +318,8 @@ impl State {
             }
         }
         ring(&self.sock);
-        job.exchange.request_sent(millis());
+        job.went = millis();
+        job.exchange.request_sent(job.went);
     }
 
     /// fg-net's control: a connection opened or closed.
@@ -441,6 +447,13 @@ impl State {
             return;
         };
         reply(&self.proxy, id, &job.out, close_of(outcome));
+        let now = millis();
+        ferrix_rt::notice!(
+            "fg-proxy: request {id}: sent up after {} ms, answered after {} ms, {} bytes",
+            job.went.saturating_sub(job.came),
+            now.saturating_sub(job.came),
+            job.out.len()
+        );
         if let Outcome::Failed { status, why, .. } = outcome {
             ferrix_rt::notice!("fg-proxy: answered {status}: {why:?}");
         } else {
