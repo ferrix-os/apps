@@ -356,13 +356,6 @@ promise = "4MiB"
 limit = "32MiB"
 handed = ["config", "site"]
 
-[[service.unit]]
-name = "proxy"
-image = "usr/lib/ferrgate/fg-proxy"
-promise = "4MiB"
-limit = "32MiB"
-handed = ["config"]
-
 [[service.image]]
 name = "config"
 file = "etc/ferrgate/ferrgate.toml"
@@ -420,15 +413,6 @@ from = "http"
 to = "files"
 name = "files"
 
-[[service.link]]
-from = "http"
-to = "proxy"
-name = "proxy"
-
-[[service.link]]
-from = "proxy"
-to = "net"
-name = "sock"
 
 # fg-keys's key, sealed in the platform's TPM: its `tpm0` link to slot 0.
 [[service.tpm]]
