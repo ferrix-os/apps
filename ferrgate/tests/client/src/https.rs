@@ -21,7 +21,7 @@ use core::time::Duration;
 use ferrgate_crypto::{Random, RandomFailed};
 use ferrgate_heap as _;
 use ferrgate_test_client::native::Wire;
-use ferrgate_test_client::tls::{Client, pem};
+use ferrgate_test_client::tls::{Client, NAME, pem};
 use ferrgate_unit::{Unit, sleep};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::lift_calls;
@@ -100,6 +100,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     for ask in 0..ASKS {
         hybrid(&mut wire, ask);
         proxy(&mut wire, ask);
+        routing(&mut wire, ask);
+        redirect(&mut wire, ask);
         if ask.is_multiple_of(3) {
             classical(&mut wire, ask);
         }
@@ -133,12 +135,12 @@ fn proxy(wire: &mut Wire, ask: u32) {
             }
             if judged.relayed() {
                 ferrix_rt::notice!(
-                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped (ask {ask})",
+                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set (ask {ask})",
                     judged.status
                 );
             } else {
                 ferrix_rt::notice!(
-                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered `{}`, forwarding {}, upstream fields {} (ask {ask}): {}",
+                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered `{}`, forwarding {}, upstream fields {}, x-served-by {} (ask {ask}): {}",
                     judged.status,
                     if judged.forwarded {
                         "as sent"
@@ -146,6 +148,7 @@ fn proxy(wire: &mut Wire, ask: u32) {
                         "NOT as sent"
                     },
                     if judged.dropped { "dropped" } else { "KEPT" },
+                    if judged.marked { "set" } else { "MISSING" },
                     alloc::string::String::from_utf8_lossy(
                         answer.get(..answer.len().min(400)).unwrap_or(&[])
                     )
@@ -158,6 +161,51 @@ fn proxy(wire: &mut Wire, ask: u32) {
             );
         }
     }
+}
+
+/// Host routing: a Host that is not the handshake's name (421), and a
+/// name the certificate covers that no router has (404).
+fn routing(wire: &mut Wire, ask: u32) {
+    for (sni, what) in [
+        (
+            NAME,
+            "a request for a.sites.test on a connection for ferrgate.test",
+        ),
+        (
+            "a.sites.test",
+            "a request for a.sites.test, a name no router has,",
+        ),
+    ] {
+        let Ok(mut client) = Client::named(provider(false), Arc::new(KernelClock), pem(LEAF), sni)
+        else {
+            return;
+        };
+        let request = b"GET / HTTP/1.1\r\nHost: a.sites.test\r\nConnection: close\r\n\r\n";
+        match wire.get_tls(&mut client, request) {
+            Ok(answer) => ferrix_rt::notice!(
+                "fg-test-client-tls: {what} answered {} (ask {ask})",
+                ferrgate_test_client::verdict(&answer).status
+            ),
+            Err(why) => {
+                ferrix_rt::notice!("fg-test-client-tls: {what} failed: {why} (ask {ask})");
+            }
+        }
+    }
+}
+
+/// The cleartext listener: a redirect to https, when the service has one.
+fn redirect(wire: &mut Wire, ask: u32) {
+    let answer =
+        wire.get(b"GET /hello?x=1 HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n");
+    if answer.is_empty() {
+        // No cleartext listener in this service.
+        return;
+    }
+    let location = ferrgate_test_client::field(&answer, b"location").unwrap_or("none");
+    ferrix_rt::notice!(
+        "fg-test-client-tls: GET http://ferrgate.test/hello?x=1 answered {} to {location} (ask {ask})",
+        ferrgate_test_client::verdict(&answer).status
+    );
 }
 
 /// One HTTPS GET with the hybrid group, and its line.

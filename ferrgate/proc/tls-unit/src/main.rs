@@ -3,8 +3,8 @@
 //! (its `plain` link), by rustls on provider A with `X25519MLKEM768` alone,
 //! its server key held by `fg-keys` (its `keys` link): only transcript hashes
 //! cross to the key holder, and no private key is ever in this process. The
-//! chain is the test chain (`proc/tls/tests/data`) until a deployment's
-//! comes in a handed data image (Ferrix's NS-5a).
+//! names are the plan's first certificate's hosts (the configuration
+//! handed to it), and its chain is the public file handed after it.
 
 #![no_std]
 #![no_main]
@@ -22,7 +22,7 @@ use ferrgate_keyproto::{ChannelError, KeyChannel, MAX_RESPONSE};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
 use ferrgate_tls::Site;
-use ferrgate_tls_unit::{TlsStage, pem};
+use ferrgate_tls_unit::{TlsStage, certificates};
 use ferrgate_unit::{Unit, join, now, read};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
@@ -34,10 +34,8 @@ use rustls::time_provider::TimeProvider;
 
 ferrix_rt::entry!(main);
 
-/// The test chain's leaf, for `ferrgate.test` and `*.sites.test`.
-const LEAF: &str = include_str!("../../tls/tests/data/leaf.pem");
-/// The test CA.
-const CA: &str = include_str!("../../tls/tests/data/ca.pem");
+/// The longest chain file read.
+const MOST_CHAIN: usize = 65_536;
 /// The leaf key's id at `fg-keys`.
 const KEY: ferrgate_keyproto::KeyId = 1;
 /// The rings' capacity.
@@ -109,13 +107,20 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-tls: no `cipher`, `plain` or `keys` link");
         return 2;
     };
+    let Some(plan) = ferrgate_unit::plan(&unit, "fg-tls") else {
+        return 7;
+    };
+    let Some(certificate) = plan.certificates.first() else {
+        ferrix_rt::notice!("fg-tls: the plan has no certificate");
+        return 7;
+    };
+    let Some(chain) = chain(&unit) else {
+        return 7;
+    };
     let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
     let site = Site {
-        names: vec!["ferrgate.test".into(), "*.sites.test".into()],
-        chain: vec![
-            CertificateDer::from(pem(LEAF)),
-            CertificateDer::from(pem(CA)),
-        ],
+        names: certificate.hosts.clone(),
+        chain: chain.into_iter().map(CertificateDer::from).collect(),
         key: KEY,
     };
     let config = match ferrgate_tls::server_config(
@@ -222,4 +227,33 @@ fn log(child: &mut Child<TlsStage>) {
     for (connection, why) in stage.refused.drain(..) {
         ferrix_rt::notice!("fg-tls: connection {connection} refused: {why}");
     }
+}
+
+/// The certificate chain: the public file handed second (after the
+/// configuration), leaf first. A public file has no digest in the row:
+/// what it holds is checked against the key by the handshake's peer.
+fn chain(unit: &Unit) -> Option<Vec<Vec<u8>>> {
+    let Some(file) = unit.handed.get(1) else {
+        ferrix_rt::notice!("fg-tls: no certificate chain was handed to it");
+        return None;
+    };
+    let size = file
+        .size()
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(0)
+        .min(MOST_CHAIN);
+    let mut bytes = vec![0_u8; size];
+    file.read(&mut bytes, 0).ok()?;
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |last| last.saturating_add(1));
+    let text = core::str::from_utf8(bytes.get(..end).unwrap_or(&[])).ok()?;
+    let chain = certificates(text);
+    if chain.is_empty() {
+        ferrix_rt::notice!("fg-tls: the handed chain holds no certificate");
+        return None;
+    }
+    Some(chain)
 }

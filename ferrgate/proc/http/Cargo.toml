@@ -22,6 +22,7 @@ test = false
 bench = false
 
 [dependencies]
+ferrgate-fgconf.workspace = true
 ferrgate-files.workspace = true
 ferrgate-http1.workspace = true
 ferrgate-proto.workspace = true

@@ -105,8 +105,10 @@ pub fn run() -> Vec<Check> {
         tls: false,
         policy: Policy::DEFAULT,
         hidden: false,
-        proxy: None,
+        routes: &[],
         peer: None,
+        sni: None,
+        redirect: false,
     };
     let index = answers(&site, "/", "", "200", |out| {
         out.ends_with(INDEX)

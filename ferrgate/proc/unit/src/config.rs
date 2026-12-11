@@ -125,13 +125,20 @@ mod tests {
         assert_eq!(proxied_prefix(&serve), None);
 
         let https = read_plan(&padded(HTTPS)).unwrap();
-        assert!(https.listeners[0].tls);
-        assert_eq!(https.listeners[0].port, 443);
+        assert!(!https.listeners[0].tls && https.listeners[0].redirect_to_https);
+        assert_eq!(https.listeners[0].port, 80);
+        assert!(https.listeners[1].tls);
+        assert_eq!(https.listeners[1].port, 443);
+        assert_eq!(
+            https.certificates[0].hosts,
+            ["ferrgate.test", "*.sites.test"]
+        );
         assert_eq!(static_files(&https), static_files(&serve));
 
         let proxy = read_plan(&padded(PROXY)).unwrap();
         assert_eq!(upstream(&proxy), Some(([10, 0, 3, 2], 8080, true)));
         assert_eq!(proxied_prefix(&proxy), Some("app"));
+        assert_eq!(proxy.middlewares.len(), 2);
         assert_eq!(proxy.listeners[0].max_connections_per_ip, 16);
     }
 

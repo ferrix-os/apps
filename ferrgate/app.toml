@@ -119,6 +119,14 @@ source = "folder"
 to = "usr/lib/ferrgate/test/proxy.toml"
 mode = "644"
 
+# The test certificate chain (proc/tls/tests/data's leaf and CA), handed to
+# fg-tls as a public file: no secret, no digest in the row.
+[[package.files]]
+from = "tests/test-chain.pem"
+source = "folder"
+to = "usr/lib/ferrgate/test/test-chain.pem"
+mode = "644"
+
 [build]
 kind = "cargo"
 
@@ -202,7 +210,7 @@ rows = "tests/serve.rows.toml"
 [[test]]
 name = "https"
 guest = "sleep 30"
-expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_", "fg-test-client-tls: a client offering classical X25519 alone was refused"]
+expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_", "fg-test-client-tls: a client offering classical X25519 alone was refused", "fg-test-client-tls: a request for a.sites.test on a connection for ferrgate.test answered HTTP/1.1 421 Misdirected Request", "fg-test-client-tls: a request for a.sites.test, a name no router has, answered HTTP/1.1 404 Not Found", "fg-test-client-tls: GET http://ferrgate.test/hello?x=1 answered HTTP/1.1 308 Permanent Redirect to https://ferrgate.test/hello?x=1"]
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
@@ -219,7 +227,7 @@ rows = "tests/tls.rows.toml"
 [[test]]
 name = "proxy-https"
 guest = "sleep 30"
-expect = ["fg-test-client-tls: GET https://ferrgate.test/app/hello answered HTTP/1.1 200 OK by the upstream through fg-proxy, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped", "fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_"]
+expect = ["fg-test-client-tls: GET https://ferrgate.test/app/hello answered HTTP/1.1 200 OK by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set", "fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_"]
 profiles = ["max"]
 memory = "2048"
 timeout = "600"

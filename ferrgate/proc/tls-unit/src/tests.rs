@@ -285,3 +285,11 @@ fn a_client_gone_mid_handshake_ends_the_connection() {
     assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
     assert!(out.to_application.is_empty() && out.control_to_application.is_empty());
 }
+
+#[test]
+fn a_chain_file_reads_leaf_first() {
+    let text = include_str!("../../../tests/test-chain.pem");
+    let chain = super::certificates(text);
+    assert_eq!(chain, vec![pem(LEAF), pem(CA)]);
+    assert!(super::certificates("no certificate here").is_empty());
+}

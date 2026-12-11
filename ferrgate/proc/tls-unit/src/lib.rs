@@ -49,6 +49,23 @@ pub struct Handshake {
     pub alpn: String,
 }
 
+/// The DER of each `CERTIFICATE` block in `text`, in order: a chain as its
+/// public file holds it, leaf first.
+#[must_use]
+pub fn certificates(text: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("-----BEGIN CERTIFICATE-----") {
+        let block = rest.get(at..).unwrap_or("");
+        let end = block
+            .find("-----END CERTIFICATE-----")
+            .map_or(block.len(), |end| end.saturating_add(25));
+        out.push(pem(block.get(..end).unwrap_or("")));
+        rest = block.get(end..).unwrap_or("");
+    }
+    out
+}
+
 /// The DER of the first PEM block in `text`: the chain the unit is given.
 #[must_use]
 pub fn pem(text: &str) -> Vec<u8> {

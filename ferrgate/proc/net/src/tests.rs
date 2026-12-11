@@ -149,8 +149,10 @@ impl World {
             tls: false,
             policy: Policy::DEFAULT,
             hidden: false,
-            proxy: None,
+            routes: &[],
             peer: None,
+            sni: None,
+            redirect: false,
         };
         let ids: Vec<u32> = self.http.keys().copied().collect();
         for id in ids {

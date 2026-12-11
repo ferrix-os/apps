@@ -12,14 +12,16 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use ferrgate_fgconf::plan::{MiddlewareKind, Plan, Router, ServiceKind};
 use ferrgate_files::{Fetch, Fetched, Files, wire};
 use ferrgate_heap as _;
 use ferrgate_http::endpoint::Endpoint;
-use ferrgate_http::{Proxy, Route, Site};
+use ferrgate_http::{Proxy, Route, Site, Target};
 use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, decode, encode};
@@ -139,22 +141,37 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(config) = ferrgate_unit::plan(&unit, "fg-http") else {
         return 7;
     };
-    let (Some(plain), Some(files)) = (unit.end("plain"), unit.end("files")) else {
-        ferrix_rt::notice!("fg-http: no `plain` or `files` link");
+    let Some(files) = unit.end("files") else {
+        ferrix_rt::notice!("fg-http: no `files` link");
         return 2;
     };
-    let rings = match join(&plain, RING) {
-        Ok(rings) => rings,
-        Err(why) => {
-            ferrix_rt::notice!("fg-http: rings: {why}");
-            return 3;
+    // Every `plain` link: fg-tls's for the TLS listeners, fg-net's for the
+    // cleartext ones. Connection ids are fg-net's on all of them.
+    let mut peers = Vec::new();
+    while let Some(plain) = unit.end("plain") {
+        match join(&plain, RING) {
+            Ok(rings) => peers.push(Peer {
+                plain,
+                rings,
+                waiting: VecDeque::new(),
+            }),
+            Err(why) => {
+                ferrix_rt::notice!("fg-http: rings: {why}");
+                return 3;
+            }
         }
-    };
+    }
+    if peers.is_empty() {
+        ferrix_rt::notice!("fg-http: no `plain` link");
+        return 2;
+    }
     let remote = Remote { link: files };
     let hidden = ferrgate_unit::config::static_files(&config).is_some_and(|(_, hidden)| hidden);
     // The proxied route, when the plan has one: fg-proxy on its link.
-    let prefix = ferrgate_unit::config::proxied_prefix(&config);
-    let proxy = match (prefix, unit.end("proxy")) {
+    let proxy = match (
+        ferrgate_unit::config::proxied_prefix(&config),
+        unit.end("proxy"),
+    ) {
         (Some(_), Some(link)) => Some(RemoteProxy { link }),
         (Some(_), None) => {
             ferrix_rt::notice!("fg-http: the plan has a proxied route, and no `proxy` link");
@@ -162,22 +179,44 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         }
         (None, _) => None,
     };
+    let headers: Vec<Vec<(String, String)>> = config
+        .routers
+        .iter()
+        .map(|router| {
+            router
+                .middlewares
+                .iter()
+                .filter_map(|&at| match &config.middlewares.get(at)?.kind {
+                    MiddlewareKind::Headers { set } => Some(set.clone()),
+                    MiddlewareKind::StripPrefix { .. } => None,
+                })
+                .flatten()
+                .collect()
+        })
+        .collect();
+    let routes: Vec<Route<'_>> = config
+        .routers
+        .iter()
+        .zip(&headers)
+        .filter_map(|(router, headers)| route(&config, router, headers, proxy.as_ref()))
+        .collect();
     let site = Site {
         files: &remote,
         tls: false,
         policy: Policy::DEFAULT,
         hidden,
-        proxy: prefix.zip(proxy.as_ref()).map(|(prefix, proxy)| Route {
-            prefix,
-            proxy: proxy as &dyn Proxy,
-        }),
+        routes: &routes,
         peer: None,
+        sni: None,
+        redirect: false,
     };
     ferrix_rt::notice!(
-        "fg-http start {}: rings joined{}",
+        "fg-http start {}: {} plain link(s) joined; the plan's {} router(s){}",
         unit.generation,
+        peers.len(),
+        routes.len(),
         if proxy.is_some() {
-            "; the plan's proxied route goes to fg-proxy"
+            ", its proxied route to fg-proxy"
         } else {
             ""
         }
@@ -187,11 +226,15 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     else {
         return 6;
     };
+    let redirects = config
+        .listeners
+        .iter()
+        .map(|listener| listener.redirect_to_https)
+        .collect();
     let mut state = State {
-        endpoint: Endpoint::new(Options::default()),
-        rings,
-        plain,
-        waiting: VecDeque::new(),
+        endpoint: Endpoint::new(Options::default()).with_redirects(redirects),
+        peers,
+        owners: BTreeMap::new(),
         buffer,
     };
     loop {
@@ -202,79 +245,146 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 4;
             }
         };
-        if !moved {
-            let _ = state
+        if !moved && let Some(first) = state.peers.first() {
+            let _ = first
                 .plain
                 .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
         }
     }
 }
 
+/// A router of the plan as fg-http follows it; `None` for one whose service
+/// is not there.
+fn route<'a>(
+    config: &'a Plan,
+    router: &'a Router,
+    headers: &'a [(String, String)],
+    proxy: Option<&'a RemoteProxy>,
+) -> Option<Route<'a>> {
+    let target = match &config.services.get(router.service)?.kind {
+        ServiceKind::Static { .. } => Target::Files,
+        ServiceKind::Proxy { .. } => Target::Proxy(proxy? as &dyn Proxy),
+        ServiceKind::Redirect { to, permanent } => Target::Redirect {
+            to,
+            permanent: *permanent,
+        },
+    };
+    let strip = router
+        .middlewares
+        .iter()
+        .find_map(|&at| match &config.middlewares.get(at)?.kind {
+            MiddlewareKind::StripPrefix { prefix } => Some(prefix.as_slice()),
+            MiddlewareKind::Headers { .. } => None,
+        })
+        .unwrap_or(&[]);
+    Some(Route {
+        hosts: &router.rule.hosts,
+        prefix: &router.rule.path_prefix,
+        strip,
+        headers,
+        target,
+    })
+}
+
+/// A process fg-http reads plaintext from: fg-tls, or fg-net for a
+/// cleartext listener.
+struct Peer {
+    plain: Channel<Kernel>,
+    rings: Joined,
+    /// Answers waiting for room in its ring.
+    waiting: VecDeque<(u32, Kind, Vec<u8>)>,
+}
+
 /// What fg-http holds while it runs.
 struct State {
     endpoint: Endpoint,
-    rings: Joined,
-    plain: Channel<Kernel>,
-    /// Answers waiting for room in fg-net's ring.
-    waiting: VecDeque<(u32, Kind, Vec<u8>)>,
+    peers: Vec<Peer>,
+    /// Which peer each open connection is on.
+    owners: BTreeMap<u32, usize>,
     buffer: Box<[u8; MOST_PAYLOAD]>,
 }
 
 impl State {
     /// One turn: answers whether anything moved.
     fn turn(&mut self, site: &Site<'_>) -> Result<bool, &'static str> {
-        let mut moved = self.control()?;
-        moved |= self.records(site);
-        moved |= self.flush()?;
+        let mut moved = false;
+        for at in 0..self.peers.len() {
+            moved |= self.control(at)?;
+            moved |= self.records(at, site);
+            moved |= self.flush(at)?;
+        }
         Ok(moved)
     }
 
-    /// Control from fg-net: connections opened and closed.
-    fn control(&mut self) -> Result<bool, &'static str> {
+    /// Control from peer `at`: connections opened and closed.
+    fn control(&mut self, at: usize) -> Result<bool, &'static str> {
+        let Some(peer) = self.peers.get(at) else {
+            return Ok(false);
+        };
         let mut moved = false;
         let mut message = [0_u8; MOST];
-        while let Some((length, _)) = read(&self.plain, &mut message)? {
+        while let Some((length, _)) = read(&peer.plain, &mut message)? {
             moved = true;
             if let Ok(control) = decode(message.get(..length).unwrap_or(&[])) {
+                match control {
+                    Message::Opened { connection, .. } => {
+                        self.owners.insert(connection, at);
+                    }
+                    Message::Closed { connection, .. } => {
+                        self.owners.remove(&connection);
+                    }
+                    _ => {}
+                }
                 let answer = self.endpoint.control(&control);
-                send(&self.plain, &answer.control);
+                send(&peer.plain, &answer.control);
             }
         }
         Ok(moved)
     }
 
-    /// Records from fg-net: plaintext, answered.
-    fn records(&mut self, site: &Site<'_>) -> bool {
+    /// Records from peer `at`: plaintext, answered.
+    fn records(&mut self, at: usize, site: &Site<'_>) -> bool {
+        let Some(peer) = self.peers.get_mut(at) else {
+            return false;
+        };
         let mut moved = false;
         let date = HttpDate::NO_CLOCK;
-        let mut incoming = self.rings.incoming();
-        while let Ok(Some(record)) = self.rings.reader.receive(&mut incoming, &mut self.buffer) {
+        let mut incoming = peer.rings.incoming();
+        while let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer) {
             moved = true;
+            // A record for a connection another peer opened is not this
+            // peer's to send.
+            if self.owners.get(&record.connection) != Some(&at) {
+                continue;
+            }
             let payload = self.buffer.get(..record.length).unwrap_or(&[]);
             let answer = self
                 .endpoint
                 .record(record.connection, record.kind, payload, site, &date);
-            self.waiting.extend(answer.records);
-            send(&self.plain, &answer.control);
+            peer.waiting.extend(answer.records);
+            send(&peer.plain, &answer.control);
         }
         moved
     }
 
-    /// Answers into fg-net's ring, as it has room.
-    fn flush(&mut self) -> Result<bool, &'static str> {
+    /// Answers into peer `at`'s ring, as it has room.
+    fn flush(&mut self, at: usize) -> Result<bool, &'static str> {
+        let Some(peer) = self.peers.get_mut(at) else {
+            return Ok(false);
+        };
         let mut moved = false;
-        let mut outgoing = self.rings.outgoing();
-        while let Some((connection, kind, payload)) = self.waiting.front() {
-            if !self
+        let mut outgoing = peer.rings.outgoing();
+        while let Some((connection, kind, payload)) = peer.waiting.front() {
+            if !peer
                 .rings
                 .writer
                 .send(&mut outgoing, *connection, *kind, payload)
-                .map_err(|_| "fg-net's ring is corrupt")?
+                .map_err(|_| "a peer's ring is corrupt")?
             {
                 break;
             }
             moved = true;
-            self.waiting.pop_front();
+            peer.waiting.pop_front();
         }
         Ok(moved)
     }

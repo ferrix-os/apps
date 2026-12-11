@@ -17,7 +17,7 @@ max_connections_per_ip = 16
 [[certificate]]
 name = "test"
 hosts = ["ferrgate.test", "*.sites.test"]
-chain = "tls/test-chain.pem"
+chain = "test-chain.pem"
 key = "test-key"
 
 [[service]]
@@ -30,6 +30,18 @@ name = "app"
 kind = "proxy"
 upstream = "10.0.3.2:8080"
 
+# The proxied route's middlewares: its prefix stripped before the upstream,
+# a field set on its responses.
+[[middleware]]
+name = "strip-app"
+kind = "strip_prefix"
+prefix = "/app/"
+
+[[middleware]]
+name = "served-by"
+kind = "headers"
+set = { x-served-by = "ferrgate-test" }
+
 [[router]]
 name = "site"
 rule = { host = ["ferrgate.test"] }
@@ -38,4 +50,5 @@ service = "files"
 [[router]]
 name = "app"
 rule = { host = ["ferrgate.test"], path_prefix = "/app/" }
+middlewares = ["strip-app", "served-by"]
 service = "app"

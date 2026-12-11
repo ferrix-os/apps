@@ -5,6 +5,14 @@
 [ferrgate]
 version = 1
 
+# The cleartext listener sends every request for a routed host to https.
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+redirect_to_https = true
+max_connections = 64
+max_connections_per_ip = 16
+
 [[listener]]
 name = "https"
 address = "0.0.0.0:443"
@@ -17,7 +25,7 @@ max_connections_per_ip = 16
 [[certificate]]
 name = "test"
 hosts = ["ferrgate.test", "*.sites.test"]
-chain = "tls/test-chain.pem"
+chain = "test-chain.pem"
 key = "test-key"
 
 [[service]]

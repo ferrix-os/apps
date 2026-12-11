@@ -45,6 +45,7 @@ app = "ferrgate"
 reserve_pages = 1024
 limit_bytes = 33554432
 restarts = 2
+handed = [{ path = "usr/lib/ferrgate/test/https.toml", kind = "data" }, { path = "usr/lib/ferrgate/test/test-chain.pem", kind = "public" }]
 
 [[partition]]
 name = "net"
@@ -79,6 +80,13 @@ name = "cipher"
 
 [[link]]
 from = "tls"
+to = "http"
+kind = "channel"
+name = "plain"
+
+# The cleartext listener's connections, which fg-http redirects to https.
+[[link]]
+from = "net"
 to = "http"
 kind = "channel"
 name = "plain"

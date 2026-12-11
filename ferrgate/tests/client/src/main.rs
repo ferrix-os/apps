@@ -37,7 +37,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         unit.generation
     );
     for ask in 0..ASKS {
-        let answer = wire.get(b"GET / HTTP/1.1\r\nHost: 10.0.2.15\r\nConnection: close\r\n\r\n");
+        let answer =
+            wire.get(b"GET / HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n");
         let verdict = ferrgate_test_client::verdict(&answer);
         let (status, marked) = (verdict.status, verdict.marked);
         if verdict.served() {

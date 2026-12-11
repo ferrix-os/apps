@@ -31,8 +31,10 @@ fn site(bytes: &[u8], tls: bool) -> Site<'_> {
         tls,
         policy: Policy::DEFAULT,
         hidden: false,
-        proxy: None,
+        routes: &[],
         peer: None,
+        sni: None,
+        redirect: false,
     }
 }
 
@@ -341,4 +343,156 @@ mod pipeline {
             }]
         );
     }
+}
+
+/// A proxy that answers with the path it was asked for.
+struct Echo;
+
+impl Proxy for Echo {
+    fn forward(
+        &self,
+        head: &RequestHead,
+        _peer: &ferrgate_proto::Endpoint,
+        _tls: bool,
+        _persist: Persist,
+    ) -> Option<(Vec<u8>, bool)> {
+        let path = head
+            .path
+            .as_ref()
+            .map(|path| path.encode())
+            .unwrap_or_default();
+        let body = format!("up {path}");
+        Some((
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes(),
+            false,
+        ))
+    }
+}
+
+/// What the routed site answers `input` with: TLS with `sni`, or a
+/// cleartext listener that redirects or not.
+fn routed(input: &str, sni: Option<&str>, redirect: bool) -> String {
+    let bytes = bundle_bytes();
+    let mut here = site(&bytes, sni.is_some());
+    let hosts: &'static [String] = Box::leak(Box::new(vec![
+        String::from("ferrgate.test"),
+        String::from("*.sites.test"),
+    ]));
+    let app: &'static [String] = Box::leak(Box::new(vec![String::from("app")]));
+    let headers: &'static [(String, String)] = Box::leak(Box::new(vec![(
+        String::from("x-served-by"),
+        String::from("ferrgate-test"),
+    )]));
+    let routes: &'static [Route<'static>] = Box::leak(Box::new([
+        Route {
+            hosts: &hosts[..1],
+            prefix: app,
+            strip: app,
+            headers,
+            target: Target::Proxy(&Echo),
+        },
+        Route {
+            hosts: &hosts[..1],
+            prefix: &[],
+            strip: &[],
+            headers: &[],
+            target: Target::Files,
+        },
+    ]));
+    here.routes = routes;
+    here.peer = Some(ferrgate_proto::Endpoint {
+        address: [10, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        v6: false,
+        port: 40_000,
+    });
+    here.sni = sni.map(|name| ferrgate_proto::Name::new(name.as_bytes()).unwrap());
+    here.redirect = redirect;
+    let mut connection = Connection::new(Options::default());
+    let mut out = Vec::new();
+    let _ = connection.receive(input.as_bytes(), &here, &HttpDate::NO_CLOCK, &mut out);
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_request_goes_to_its_hosts_router_and_no_other() {
+    let page = routed(
+        "GET / HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(
+        page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with(INDEX),
+        "{page}"
+    );
+    assert!(!page.contains("date:"), "no Date without a clock: {page}");
+    let unknown = routed(
+        "GET / HTTP/1.1\r\nHost: a.sites.test\r\n\r\n",
+        Some("a.sites.test"),
+        false,
+    );
+    assert!(
+        unknown.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{unknown}"
+    );
+}
+
+#[test]
+fn a_host_that_is_not_the_handshakes_name_is_misdirected() {
+    let out = routed(
+        "GET / HTTP/1.1\r\nHost: a.sites.test\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(
+        out.starts_with("HTTP/1.1 421 Misdirected Request\r\n"),
+        "{out}"
+    );
+    let case = routed(
+        "GET / HTTP/1.1\r\nHost: FerrGate.Test\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(case.starts_with("HTTP/1.1 200 OK\r\n"), "{case}");
+}
+
+#[test]
+fn a_redirecting_listener_sends_a_routed_host_to_https() {
+    let out = routed(
+        "GET /a/b?c=1 HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n",
+        None,
+        true,
+    );
+    assert!(
+        out.starts_with("HTTP/1.1 308 Permanent Redirect\r\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\r\nlocation: https://ferrgate.test/a/b?c=1\r\n"),
+        "{out}"
+    );
+    let unrouted = routed("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n", None, true);
+    assert!(
+        unrouted.starts_with("HTTP/1.1 404 Not Found\r\n"),
+        "{unrouted}"
+    );
+    let plain = routed("GET / HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n", None, false);
+    assert!(plain.starts_with("HTTP/1.1 200 OK\r\n"), "{plain}");
+}
+
+#[test]
+fn a_routers_middlewares_strip_its_prefix_and_set_its_fields() {
+    let out = routed(
+        "GET /app/hello HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(
+        out.starts_with("HTTP/1.1 200 OK\r\nx-served-by: ferrgate-test\r\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("up /hello"), "{out}");
 }

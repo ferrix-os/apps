@@ -27,10 +27,22 @@ pub struct Answer {
 }
 
 /// `fg-http`'s connections, as the rings carry them.
+/// An open connection: its requests, and what its `Opened` said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Open {
+    http: Connection,
+    tls: bool,
+    peer: ferrgate_proto::Endpoint,
+    sni: ferrgate_proto::Name,
+    redirect: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     options: Options,
-    connections: BTreeMap<u32, (Connection, bool, ferrgate_proto::Endpoint)>,
+    connections: BTreeMap<u32, Open>,
+    /// Whether each listener, by the plan's index, redirects to https.
+    redirects: Vec<bool>,
 }
 
 impl Endpoint {
@@ -40,7 +52,16 @@ impl Endpoint {
         Endpoint {
             options,
             connections: BTreeMap::new(),
+            redirects: Vec::new(),
         }
+    }
+
+    /// The same, with the listeners that redirect every request to https,
+    /// by the plan's index.
+    #[must_use]
+    pub fn with_redirects(mut self, redirects: Vec<bool>) -> Endpoint {
+        self.redirects = redirects;
+        self
     }
 
     /// How many connections are open.
@@ -57,8 +78,10 @@ impl Endpoint {
         match *message {
             Message::Opened {
                 connection,
+                listener,
                 tls,
                 peer,
+                sni,
                 ..
             } => {
                 if self.connections.len() >= MOST_CONNECTIONS
@@ -69,9 +92,20 @@ impl Endpoint {
                         graceful: false,
                     });
                 } else {
+                    let redirect = self
+                        .redirects
+                        .get(usize::from(listener))
+                        .copied()
+                        .unwrap_or(false);
                     self.connections.insert(
                         connection,
-                        (Connection::new(self.options.clone()), tls, peer),
+                        Open {
+                            http: Connection::new(self.options.clone()),
+                            tls,
+                            peer,
+                            sni,
+                            redirect,
+                        },
                     );
                 }
             }
@@ -93,7 +127,7 @@ impl Endpoint {
         date: &HttpDate,
     ) -> Answer {
         let mut answer = Answer::default();
-        let Some((http, tls, peer)) = self.connections.get_mut(&connection) else {
+        let Some(open) = self.connections.get_mut(&connection) else {
             // Bytes of a connection never opened: the peer is wrong.
             answer.control.push(Message::Close {
                 connection,
@@ -105,11 +139,13 @@ impl Endpoint {
             Kind::Data => {
                 let mut out = Vec::new();
                 let here = Site {
-                    tls: *tls,
-                    peer: Some(*peer),
+                    tls: open.tls,
+                    peer: Some(open.peer),
+                    sni: open.tls.then_some(open.sni),
+                    redirect: open.redirect,
                     ..*site
                 };
-                let after = http.receive(payload, &here, date, &mut out);
+                let after = open.http.receive(payload, &here, date, &mut out);
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer
                         .records

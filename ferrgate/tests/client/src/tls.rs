@@ -58,6 +58,20 @@ impl Client {
         time: Arc<dyn TimeProvider>,
         leaf: Vec<u8>,
     ) -> Result<Self, String> {
+        Self::named(provider, time, leaf, NAME)
+    }
+
+    /// The same, asking for `name` in its SNI.
+    ///
+    /// # Errors
+    ///
+    /// rustls's refusal, as text.
+    pub fn named(
+        provider: CryptoProvider,
+        time: Arc<dyn TimeProvider>,
+        leaf: Vec<u8>,
+        name: &str,
+    ) -> Result<Self, String> {
         let algorithms = provider.signature_verification_algorithms;
         let mut config = ClientConfig::builder_with_details(Arc::new(provider), time)
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -66,7 +80,8 @@ impl Client {
             .with_custom_certificate_verifier(Arc::new(Pinned { leaf, algorithms }))
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let name = ServerName::try_from(NAME).map_err(|_| String::from("client: the name"))?;
+        let name = ServerName::try_from(String::from(name))
+            .map_err(|_| String::from("client: the name"))?;
         let conn = UnbufferedClientConnection::new(Arc::new(config), name)
             .map_err(|error| format!("client: {error:?}"))?;
         Ok(Self {

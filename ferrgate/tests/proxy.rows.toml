@@ -43,6 +43,7 @@ app = "ferrgate"
 reserve_pages = 1024
 limit_bytes = 33554432
 restarts = 2
+handed = [{ path = "usr/lib/ferrgate/test/proxy.toml", kind = "data" }, { path = "usr/lib/ferrgate/test/test-chain.pem", kind = "public" }]
 
 [[partition]]
 name = "proxy"

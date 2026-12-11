@@ -202,6 +202,7 @@ name = "ferrgate-http"
 version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
+ "ferrgate-fgconf",
  "ferrgate-files",
  "ferrgate-heap",
  "ferrgate-http1",

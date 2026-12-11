@@ -44,14 +44,46 @@ pub trait Proxy {
     ) -> Option<(Vec<u8>, bool)>;
 }
 
-/// A proxied route: requests whose path's first segment is `prefix` go to
-/// `proxy`.
+/// Where a router sends its requests.
+#[derive(Clone, Copy)]
+pub enum Target<'a> {
+    /// The static service: `fg-files`.
+    Files,
+    /// A proxy service: `fg-proxy`.
+    Proxy(&'a dyn Proxy),
+    /// A redirect service: `to` and the request's path.
+    Redirect {
+        /// Scheme and host.
+        to: &'a str,
+        /// 308, else 307.
+        permanent: bool,
+    },
+}
+
+/// A router of the plan, as `fg-http` follows it (`docs/ROUTING.md` §2):
+/// the hosts and the path prefix it matches, its middlewares, its target.
 #[derive(Clone, Copy)]
 pub struct Route<'a> {
-    /// The path's first segment.
-    pub prefix: &'a str,
-    /// Where they go.
-    pub proxy: &'a dyn Proxy,
+    /// The hosts: exact names or one leading wildcard label.
+    pub hosts: &'a [String],
+    /// The path prefix, by segment; empty for every path.
+    pub prefix: &'a [String],
+    /// A `strip_prefix` middleware's segments, removed before the target.
+    pub strip: &'a [String],
+    /// A `headers` middleware's fields, set on its responses.
+    pub headers: &'a [(String, String)],
+    /// Where its requests go.
+    pub target: Target<'a>,
+}
+
+impl Route<'_> {
+    /// Whether it matches `host` and `path`.
+    fn matches(&self, host: &str, path: &[String]) -> bool {
+        self.hosts
+            .iter()
+            .any(|pattern| pattern == host || ferrgate_fgconf::plan::covers(pattern, host))
+            && path.starts_with(self.prefix)
+    }
 }
 
 /// What a static site serves, and how.
@@ -66,10 +98,15 @@ pub struct Site<'a> {
     pub policy: Policy,
     /// Whether hidden names are served.
     pub hidden: bool,
-    /// The proxied route, if the site has one.
-    pub proxy: Option<Route<'a>>,
+    /// The plan's routers, in their order; none at all serves the files to
+    /// every host.
+    pub routes: &'a [Route<'a>],
     /// The client, once its connection is open.
     pub peer: Option<ferrgate_proto::Endpoint>,
+    /// The name the client's TLS handshake asked for, once it is open.
+    pub sni: Option<ferrgate_proto::Name>,
+    /// Whether the connection's listener redirects every request to https.
+    pub redirect: bool,
 }
 
 /// Whether the connection goes on after a turn.
@@ -142,22 +179,117 @@ impl Connection {
             Persist::KeepAlive
         };
         let head_only = head.method == Method::Head;
-        if let Some(route) = site.proxy
-            && head.path.as_ref().is_some_and(|path| {
-                path.segments()
-                    .first()
-                    .is_some_and(|first| first.as_str() == route.prefix)
-            })
-        {
-            return self.proxied(head, site, date, persist, head_only, out);
+        let start = out.len();
+        let route = self.routed(head, site, date, persist, out);
+        if let Some(route) = route {
+            match route.target {
+                Target::Files => self.files(head, route, site, date, persist, out),
+                Target::Proxy(proxy) => self.proxied(head, route, proxy, site, date, persist, out),
+                Target::Redirect { to, permanent } => {
+                    let path = head
+                        .path
+                        .as_ref()
+                        .map(|path| path.encode())
+                        .unwrap_or_default();
+                    let location = alloc::format!("{to}{path}");
+                    let status = if permanent { 308 } else { 307 };
+                    self.finish(
+                        redirect(status, &location, site, date, persist, out),
+                        persist,
+                    );
+                }
+            }
+            set_fields(out, start, route.headers);
         }
+    }
+
+    /// The router for `head`, or the answer when there is none: 421 when
+    /// the Host is not the name the TLS handshake asked for, 404 when no
+    /// router matches, 308 to https on a redirecting listener. A site with
+    /// no routers sends every request to its files.
+    fn routed<'s>(
+        &mut self,
+        head: &RequestHead,
+        site: &Site<'s>,
+        date: &HttpDate,
+        persist: Persist,
+        out: &mut Vec<u8>,
+    ) -> Option<Route<'s>> {
+        let head_only = head.method == Method::Head;
+        let host = head.authority.host.as_str();
+        if site.tls
+            && let Some(sni) = site.sni
+            && !sni.as_bytes().is_empty()
+            && !sni.as_bytes().eq_ignore_ascii_case(host.as_bytes())
+        {
+            self.finish(error(421, site, date, persist, head_only, out), persist);
+            return None;
+        }
+        let segments = head.path.as_ref().map_or(&[][..], |path| path.segments());
+        let route = if site.routes.is_empty() {
+            Some(Route {
+                hosts: &[],
+                prefix: &[],
+                strip: &[],
+                headers: &[],
+                target: Target::Files,
+            })
+        } else {
+            site.routes
+                .iter()
+                .find(|route| route.matches(host, segments))
+                .copied()
+        };
+        let Some(route) = route else {
+            self.finish(error(404, site, date, persist, head_only, out), persist);
+            return None;
+        };
+        if site.redirect && !site.tls {
+            // To the router's own host, checked above: never a URL from an
+            // unchecked header.
+            let path = head
+                .path
+                .as_ref()
+                .map(|path| path.encode())
+                .unwrap_or_default();
+            let query = head
+                .query
+                .as_ref()
+                .map(|query| alloc::format!("?{query}"))
+                .unwrap_or_default();
+            let location = alloc::format!("https://{host}{path}{query}");
+            self.finish(redirect(308, &location, site, date, persist, out), persist);
+            return None;
+        }
+        Some(route)
+    }
+
+    /// The static target: the file `fg-files` answers.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one request's whole context, as the other targets take it"
+    )]
+    fn files(
+        &mut self,
+        head: &RequestHead,
+        route: Route<'_>,
+        site: &Site<'_>,
+        date: &HttpDate,
+        persist: Persist,
+        out: &mut Vec<u8>,
+    ) {
+        let head_only = head.method == Method::Head;
         if !matches!(head.method, Method::Get | Method::Head) {
             return self.finish(method_not_allowed(site, date, persist, out), persist);
         }
         if !matches!(head.framing, Framing::None | Framing::Length(0)) {
             return self.refused_status(413, site, date, head_only, out);
         }
-        let Some(path) = &head.path else {
+        let Some(path) = head
+            .path
+            .as_ref()
+            .and_then(|path| path.strip_prefix(route.strip))
+        else {
             return self.finish(error(404, site, date, persist, head_only, out), persist);
         };
         let fetch = Fetch {
@@ -190,25 +322,37 @@ impl Connection {
         self.finish(written, persist);
     }
 
-    /// After a response: close if it said so or could not be written.
-    /// A request on the proxied route: `fg-proxy`'s answer, or 502 when it
-    /// gave none. A body is not carried yet: 413, as on the static route.
+    /// The proxied target: `fg-proxy`'s answer, or 502 when it gave none.
+    /// A body is not carried yet: 413, as on the static route.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one request's whole context, as the other targets take it"
+    )]
     fn proxied(
         &mut self,
         head: &RequestHead,
+        route: Route<'_>,
+        proxy: &dyn Proxy,
         site: &Site<'_>,
         date: &HttpDate,
         persist: Persist,
-        head_only: bool,
         out: &mut Vec<u8>,
     ) {
+        let head_only = head.method == Method::Head;
         if !matches!(head.framing, Framing::None | Framing::Length(0)) {
             return self.refused_status(413, site, date, head_only, out);
         }
-        let answered = match (site.proxy, site.peer) {
-            (Some(route), Some(peer)) => route.proxy.forward(head, &peer, site.tls, persist),
-            _ => None,
-        };
+        let mut going = head.clone();
+        going.path = head
+            .path
+            .as_ref()
+            .and_then(|path| path.strip_prefix(route.strip));
+        if going.path.is_none() {
+            return self.finish(error(404, site, date, persist, head_only, out), persist);
+        }
+        let answered = site
+            .peer
+            .and_then(|peer| proxy.forward(&going, &peer, site.tls, persist));
         match answered {
             Some((bytes, close)) => {
                 out.extend_from_slice(&bytes);
@@ -218,6 +362,7 @@ impl Connection {
         }
     }
 
+    /// After a response: close if it said so or could not be written.
     fn finish(&mut self, written: Result<(), Refusal>, persist: Persist) {
         if written.is_err() || persist == Persist::Close {
             self.closed = true;
@@ -329,6 +474,46 @@ fn method_not_allowed(
         .map_err(|_| Refusal::Exhausted)?;
     out.extend_from_slice(&page);
     Ok(())
+}
+
+/// A redirect to `location`, with no body.
+fn redirect(
+    status: u16,
+    location: &str,
+    site: &Site<'_>,
+    date: &HttpDate,
+    persist: Persist,
+    out: &mut Vec<u8>,
+) -> Result<(), Refusal> {
+    let mut response = Response::new(status);
+    response.add("location", location.as_bytes())?;
+    response.secure(
+        &site.policy,
+        Context {
+            tls: site.tls,
+            origin: Origin::Own,
+            html: false,
+        },
+    )?;
+    response.write(date, Body::Length(0), persist, out)
+}
+
+/// A `headers` middleware's fields, set on the response written from
+/// `start`: each after its status line. Names and values were checked by
+/// `fgconf` (tokens, field bytes).
+fn set_fields(out: &mut Vec<u8>, start: usize, fields: &[(String, String)]) {
+    let Some(line) = out
+        .get(start..)
+        .and_then(|written| written.windows(2).position(|two| two == b"\r\n"))
+    else {
+        return;
+    };
+    let mut at = start.saturating_add(line).saturating_add(2);
+    for (name, value) in fields {
+        let field = alloc::format!("{name}: {value}\r\n");
+        let _ = out.splice(at..at, field.bytes());
+        at = at.saturating_add(field.len());
+    }
 }
 
 /// ferrgate's page for `status`.

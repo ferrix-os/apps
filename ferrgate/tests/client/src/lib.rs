@@ -47,10 +47,11 @@ pub fn verdict(answer: &[u8]) -> Verdict<'_> {
 }
 
 /// What the test upstream says it was asked, when ferrgate sent it the
-/// client's `GET /app/hello` with ferrgate's forwarding fields alone (the
+/// client's `GET /app/hello` with the route's prefix stripped (its
+/// `strip_prefix` middleware) and ferrgate's forwarding fields alone (the
 /// client's own `X-Forwarded-For` dropped) over TLS.
 pub const FORWARDED: &[u8] =
-    b"upstream answered: GET /app/hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https";
+    b"upstream answered: GET /hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https";
 
 /// A proxied answer, judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,13 +62,15 @@ pub struct Proxied<'a> {
     pub forwarded: bool,
     /// Whether the upstream's `Server` and `X-Powered-By` are gone.
     pub dropped: bool,
+    /// Whether the route's `headers` middleware set `x-served-by`.
+    pub marked: bool,
 }
 
 impl Proxied<'_> {
     /// Whether it is the upstream's answer, relayed as ferrgate must.
     #[must_use]
     pub fn relayed(&self) -> bool {
-        self.status == "HTTP/1.1 200 OK" && self.forwarded && self.dropped
+        self.status == "HTTP/1.1 200 OK" && self.forwarded && self.dropped && self.marked
     }
 }
 
@@ -91,7 +94,30 @@ pub fn proxied(answer: &[u8]) -> Proxied<'_> {
             .windows(FORWARDED.len())
             .any(|window| window == FORWARDED),
         dropped: !has(b"server:") && !has(b"x-powered-by:"),
+        marked: has(b"x-served-by: ferrgate-test"),
     }
+}
+
+/// A response field's value in `answer`'s head, by its lower-case name.
+#[must_use]
+pub fn field<'a>(answer: &'a [u8], name: &[u8]) -> Option<&'a str> {
+    let head_end = answer
+        .windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .unwrap_or(answer.len());
+    answer
+        .get(..head_end)
+        .unwrap_or(&[])
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| {
+            let colon = line.iter().position(|&byte| byte == b':')?;
+            let (key, value) = line.split_at(colon);
+            key.eq_ignore_ascii_case(name).then(|| {
+                core::str::from_utf8(value.get(1..).unwrap_or(&[]))
+                    .unwrap_or("")
+                    .trim()
+            })
+        })
 }
 
 #[cfg(test)]
@@ -116,11 +142,18 @@ mod tests {
 
     #[test]
     fn a_proxied_answer_is_judged_by_what_went_up_and_what_was_dropped() {
-        let good = b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nupstream answered: GET /app/hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https\n";
+        let good = b"HTTP/1.1 200 OK\r\nx-served-by: ferrgate-test\r\ncontent-type: text/plain\r\n\r\nupstream answered: GET /hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https\n";
         assert!(proxied(good).relayed());
-        let spoofed = b"HTTP/1.1 200 OK\r\n\r\nupstream answered: GET /app/hello HTTP/1.1; x-forwarded-for 10.6.6.6, 10.0.2.2; x-forwarded-proto https\n";
+        let spoofed = b"HTTP/1.1 200 OK\r\n\r\nupstream answered: GET /hello HTTP/1.1; x-forwarded-for 10.6.6.6, 10.0.2.2; x-forwarded-proto https\n";
         assert!(!proxied(spoofed).relayed());
-        let leaked = b"HTTP/1.1 200 OK\r\nServer: test-upstream\r\n\r\nupstream answered: GET /app/hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https\n";
+        let leaked = b"HTTP/1.1 200 OK\r\nServer: test-upstream\r\n\r\nupstream answered: GET /hello HTTP/1.1; x-forwarded-for 10.0.2.2; x-forwarded-proto https\n";
         assert!(!proxied(leaked).relayed());
+    }
+
+    #[test]
+    fn a_field_is_found_by_its_name_in_the_head_alone() {
+        let answer = b"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://ferrgate.test/a\r\n\r\nlocation: no";
+        assert_eq!(field(answer, b"location"), Some("https://ferrgate.test/a"));
+        assert_eq!(field(answer, b"server"), None);
     }
 }
