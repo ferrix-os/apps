@@ -23,7 +23,7 @@ max_connections_per_ip = 16
 
 [[certificate]]
 name = "site"
-hosts = ["ferrgate.test"]
+hosts = ["ferrgate.test", "ferrgate.10.8.0.8.sslip.io"]
 chain = "chain.pem"
 key = "test-key"
 
@@ -34,5 +34,5 @@ digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
 
 [[router]]
 name = "site"
-rule = { host = ["ferrgate.test"] }
+rule = { host = ["ferrgate.test", "ferrgate.10.8.0.8.sslip.io"] }
 service = "files"
