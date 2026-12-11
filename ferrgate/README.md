@@ -15,6 +15,9 @@ WebTransport, as a native Ferrix program in isolated processes. Start with
 | `lib/bundle` | the sealed site bundle (`docs/ROUTING.md` §3.6): its format, its builder, its reader that checks the digest and every entry once |
 | `lib/ring` | `fgring` (`docs/PROCESSES.md` §4.3): byte rings between processes, copy before check, credits |
 | `lib/proto` | `ferrgate-proto`: the control messages, the TLS boundary's among them |
+| `lib/fgconf` | the configuration: a bounded TOML reader of ferrgate's own and the MVP's schema validated whole into a plan, every problem with its line |
+| `proc/shm` | a ring's VMO, made, mapped and seen as atomic words |
+| `tools/bundle` | the host's bundle builder: a directory into the bundle, and the digest line for the configuration |
 | `proc/heap` | the native processes' allocator: size classes over a static arena, then VMOs, bounded |
 | `proc/files` | `fg-files`' answers from the bundle, every segment checked again |
 | `proc/net` | `fg-net`'s decisions over Ferrix's `ferrix-net` stack: the plan's listeners on steered ports only, the leased address as a fact, connection limits; driven end to end on the host behind a narrow frames-and-lease interface until Ferrix's NS-6a |

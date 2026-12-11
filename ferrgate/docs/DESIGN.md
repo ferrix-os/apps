@@ -180,3 +180,8 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   `proc/http`, and `fg-super`'s self-test; `app.toml`'s `[[test]] start` runs it under `max`
   (Ferrix's NS-10a `test-app`): a bundle built in memory and checked by its digest, nine checks
   through `fg-http`'s and `fg-files`' code. No network yet: NS-4a and NS-6a.
+* 2026-12-11, the third piece (d11f, same branch): `lib/fgconf` (the TOML reader and the MVP's plan,
+  validated whole), `proc/shm` and fgring's `Shared` (rings over VMOs as atomic words), and
+  `tools/bundle` (the host's bundle builder). Found under `max`: a shell-started program's two
+  mappings of one VMO did not share their pages (`d11f-p5-start-2`); the `start` row reports that
+  check and does not count it, and the question is the platform's.

@@ -11,6 +11,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-bundle-tool"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-pathrules",
+ "ferrix-sha256",
+]
+
+[[package]]
+name = "ferrgate-fgconf"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-pathrules",
+]
+
+[[package]]
 name = "ferrgate-files"
 version = "0.1.0"
 dependencies = [
@@ -68,6 +84,14 @@ name = "ferrgate-ring"
 version = "0.1.0"
 
 [[package]]
+name = "ferrgate-shm"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-ring",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-super"
 version = "0.1.0"
 dependencies = [
@@ -75,6 +99,8 @@ dependencies = [
  "ferrgate-heap",
  "ferrgate-http",
  "ferrgate-http1",
+ "ferrgate-ring",
+ "ferrgate-shm",
  "ferrix-restart",
  "ferrix-rt",
  "ferrix-sha256",
