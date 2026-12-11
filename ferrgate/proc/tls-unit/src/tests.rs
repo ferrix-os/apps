@@ -354,3 +354,17 @@ fn a_chain_file_reads_leaf_first() {
     assert_eq!(chain, vec![pem(LEAF), pem(CA)]);
     assert!(super::certificates("no certificate here").is_empty());
 }
+
+#[test]
+fn a_handshake_not_finished_in_time_is_closed() {
+    let mut stage = stage();
+    let mut out = Out::default();
+    stage.tick(1_000, &mut out);
+    accept(&mut stage);
+    let mut out = Out::default();
+    stage.tick(1_000 + super::HANDSHAKE_MS - 1, &mut out);
+    assert!(out.to_network.is_empty(), "not yet");
+    stage.tick(1_000 + super::HANDSHAKE_MS, &mut out);
+    assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
+    assert_eq!(stage.refused.len(), 1);
+}

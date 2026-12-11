@@ -60,6 +60,9 @@ pub struct Listener {
     pub max_connections: u32,
     /// The most from one client address.
     pub max_connections_per_ip: u32,
+    /// Seconds a keep-alive connection may stay quiet, no request in
+    /// flight, before it is closed (`idle_timeout`, 15 by default).
+    pub idle_timeout: u32,
 }
 
 /// A certificate, supplied: its chain in the bundle, its key in `fg-keys`.
@@ -482,6 +485,7 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
                 "redirect_to_https",
                 "max_connections",
                 "max_connections_per_ip",
+                "idle_timeout",
             ],
         );
         let name = reading.string(table, place, "name");
@@ -515,8 +519,9 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             (1, 10_000),
             Some(32),
         );
-        let (Some(name), Some(port), Some(max_connections), Some(per_ip)) =
-            (name, port, max_connections, per_ip)
+        let idle = reading.integer(table, place, "idle_timeout", (1, 3_600), Some(15));
+        let (Some(name), Some(port), Some(max_connections), Some(per_ip), Some(idle)) =
+            (name, port, max_connections, per_ip, idle)
         else {
             continue;
         };
@@ -537,6 +542,7 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             redirect_to_https,
             max_connections: u32::try_from(max_connections).unwrap_or(u32::MAX),
             max_connections_per_ip: u32::try_from(per_ip).unwrap_or(u32::MAX),
+            idle_timeout: u32::try_from(idle).unwrap_or(15),
         });
     }
     listeners

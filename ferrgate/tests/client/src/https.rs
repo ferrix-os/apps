@@ -37,6 +37,8 @@ const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
 /// A GET (or the big answer) slower than this, in milliseconds, is not
 /// counted served: the doorbells hold it to tens of milliseconds.
 const SLOW: u64 = 900;
+/// Idle connections it holds from its third ask.
+const HELD: usize = 20;
 /// How many times it asks.
 const ASKS: u32 = 240;
 /// The request.
@@ -105,7 +107,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // marker): one ask of each kind in turn, after the page, every 2 s, so
     // each line comes again every 8 s and stays under the limit.
     for ask in 0..ASKS {
-        hybrid(&mut wire, ask);
+        // From the third ask, 20 idle connections held open (past the
+        // per-address cap of 16): ferrgate must still serve new clients.
+        if ask == 2 {
+            wire.hold(HELD);
+        }
+        let served = hybrid(&mut wire, ask);
+        if served && wire.holding() > 0 && ask & 3 == 3 {
+            ferrix_rt::notice!(
+                "fg-test-client-tls: with {HELD} idle connections held, GET https://ferrgate.test/ still answered 200 (ask {ask})"
+            );
+        }
         match ask & 3 {
             0 => proxy(&mut wire, ask),
             1 => routing(&mut wire, ask),
@@ -317,12 +329,12 @@ fn redirect(wire: &mut Wire, ask: u32) {
 }
 
 /// One HTTPS GET with the hybrid group, and its line.
-fn hybrid(wire: &mut Wire, ask: u32) {
+fn hybrid(wire: &mut Wire, ask: u32) -> bool {
     let mut client = match Client::new(provider(false), Arc::new(KernelClock), pem(LEAF)) {
         Ok(client) => client,
         Err(why) => {
             ferrix_rt::notice!("fg-test-client-tls: client refused: {why}");
-            return;
+            return false;
         }
     };
     let started = ferrgate_unit::now();
@@ -336,7 +348,8 @@ fn hybrid(wire: &mut Wire, ask: u32) {
             let verdict = ferrgate_test_client::verdict(&answer);
             let group = client.group().unwrap_or_default();
             let suite = client.suite().unwrap_or_default();
-            if verdict.served() && millis <= SLOW {
+            let served = verdict.served() && millis <= SLOW;
+            if served {
                 ferrix_rt::notice!(
                     "fg-test-client-tls: GET https://ferrgate.test/ answered {} over TLS 1.3 {group} {suite} through fg-net, fg-tls, fg-http and fg-files, the bundle's page in {millis} ms (ask {ask})",
                     verdict.status
@@ -356,11 +369,13 @@ fn hybrid(wire: &mut Wire, ask: u32) {
                     if verdict.marked { "found" } else { "not found" }
                 );
             }
+            served
         }
         Err(why) => {
             ferrix_rt::notice!(
                 "fg-test-client-tls: GET https://ferrgate.test/ failed: {why} (ask {ask})"
             );
+            false
         }
     }
 }

@@ -103,7 +103,14 @@ struct Flow {
     peer: Endpoint,
     /// `fg-http` was told of it.
     opened: bool,
+    /// When it was accepted, milliseconds.
+    since: u64,
 }
+
+/// How long a handshake may take, milliseconds: a client that has not
+/// finished it by then is closed, so half-open handshakes free their places
+/// (apart from the keep-alive idle timeout of a connection that has).
+pub const HANDSHAKE_MS: u64 = 10_000;
 
 /// `fg-tls`'s stage: one server configuration, its connections.
 pub struct TlsStage {
@@ -114,6 +121,8 @@ pub struct TlsStage {
     /// Handshakes refused since the log last took them: the connection and
     /// rustls's reason.
     pub refused: Vec<(u32, String)>,
+    /// The latest time given, milliseconds.
+    now: u64,
 }
 
 impl core::fmt::Debug for TlsStage {
@@ -133,6 +142,7 @@ impl TlsStage {
             flows: BTreeMap::new(),
             handshakes: Vec::new(),
             refused: Vec::new(),
+            now: 0,
         }
     }
 
@@ -227,6 +237,7 @@ impl Stage for TlsStage {
                         listener,
                         peer,
                         opened: false,
+                        since: self.now,
                     },
                 );
             }
@@ -301,6 +312,23 @@ impl Stage for TlsStage {
 
     fn forget(&mut self, connection: u32) {
         self.flows.remove(&connection);
+    }
+
+    fn tick(&mut self, now_ms: u64, out: &mut Out) {
+        self.now = self.now.max(now_ms);
+        let now = self.now;
+        let late: Vec<u32> = self
+            .flows
+            .iter()
+            .filter(|(_, flow)| !flow.opened && now.saturating_sub(flow.since) >= HANDSHAKE_MS)
+            .map(|(&connection, _)| connection)
+            .collect();
+        for connection in late {
+            self.flows.remove(&connection);
+            self.refused
+                .push((connection, String::from("its handshake took too long")));
+            out.to_network.push((connection, Kind::End, Vec::new()));
+        }
     }
 }
 

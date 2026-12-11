@@ -313,6 +313,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 max_per_address: usize::try_from(listener.max_connections_per_ip)
                     .unwrap_or(usize::MAX),
                 backlog: 16,
+                idle: u64::from(listener.idle_timeout).saturating_mul(1_000),
             })
             .collect(),
         upstreams,
@@ -367,6 +368,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         frame: vec![0_u8; FRAME],
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
+        refused_said: 0,
+        refused_at: 0,
     };
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
@@ -442,6 +445,9 @@ struct State {
     frame: Vec<u8>,
     chunk: Vec<u8>,
     record: Box<[u8; MOST_PAYLOAD]>,
+    /// Refusals already said, and when the next line may be.
+    refused_said: u64,
+    refused_at: u64,
 }
 
 impl State {
@@ -496,7 +502,19 @@ impl State {
 
     /// Connections idle past [`IDLE`] closed, each peer told `Timeout`.
     fn reap(&mut self, millis: u64) -> bool {
-        let quiet = self.net.idle(millis, IDLE);
+        let mut quiet = self.net.idle(millis, IDLE);
+        // And those closed to admit a new client at a cap.
+        quiet.extend(self.net.reclaimed());
+        let refused = self.net.refused();
+        if refused > self.refused_said && millis >= self.refused_at {
+            // At most a line every 10 s: a flood must not flood the log.
+            ferrix_rt::notice!(
+                "fg-net: {} new connections refused, every place busy",
+                refused.saturating_sub(self.refused_said)
+            );
+            self.refused_said = refused;
+            self.refused_at = millis.saturating_add(10_000);
+        }
         for &id in &quiet {
             for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
                 .into_iter()

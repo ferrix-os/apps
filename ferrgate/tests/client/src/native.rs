@@ -38,6 +38,8 @@ pub struct Wire {
     link: u32,
     wire: Channel<Kernel>,
     frame: Vec<u8>,
+    /// Connections opened and left idle, never a byte sent.
+    held: Vec<SocketId>,
 }
 
 impl core::fmt::Debug for Wire {
@@ -73,6 +75,7 @@ impl Wire {
             link,
             wire,
             frame: vec![0_u8; 2048],
+            held: Vec::new(),
         }
     }
 
@@ -304,6 +307,25 @@ impl Wire {
         // SYN_SENT, as ferrix-net reports it).
         let ready = self.stack.readiness(socket);
         ready.writable || ready.hangup
+    }
+
+    /// Open `count` connections to port 443 and leave them idle: a client
+    /// holding places, as one that would deny service to the rest.
+    pub fn hold(&mut self, count: usize) {
+        for _ in 0..count {
+            let socket = self.connect(443);
+            self.held.push(socket);
+        }
+        for _ in 0..50 {
+            self.pump();
+            self.idle();
+        }
+    }
+
+    /// How many idle connections it holds.
+    #[must_use]
+    pub fn holding(&self) -> usize {
+        self.held.len()
     }
 
     /// A TCP connection being opened to the server's `port`.

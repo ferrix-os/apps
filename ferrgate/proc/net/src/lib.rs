@@ -49,6 +49,9 @@ pub struct Listener {
     pub max_per_address: usize,
     /// Its accept backlog.
     pub backlog: usize,
+    /// How long a keep-alive connection may stay quiet, no request in
+    /// flight, before it is closed, milliseconds (the plan's `idle_timeout`).
+    pub idle: Millis,
 }
 
 /// What `fg-net` is given.
@@ -147,6 +150,18 @@ struct Connection {
     connecting: bool,
     /// The clock when bytes last moved either way, or when it was made.
     active: Millis,
+    /// The clock when the client's bytes last came, and when the server's
+    /// last went: a client that spoke last has a request in flight (busy);
+    /// one the server answered last is idle, reclaimable at a cap.
+    last_in: Millis,
+    last_out: Millis,
+}
+
+impl Connection {
+    /// Whether a request is in flight: the client spoke after the server.
+    const fn busy(&self) -> bool {
+        self.last_in > self.last_out
+    }
 }
 
 /// The listener index of an outbound connection.
@@ -164,6 +179,11 @@ pub struct Net {
     uplink: Option<u32>,
     /// The latest time the stack was given.
     clock: Millis,
+    /// Connections closed to admit a new client at a cap, for the process
+    /// to tell their peers.
+    reclaimed: Vec<u32>,
+    /// New connections refused because every place was busy.
+    refused: u64,
 }
 
 /// An endpoint in `ferrgate-proto`'s terms.
@@ -232,6 +252,8 @@ impl Net {
             next: 1,
             uplink: None,
             clock: 0,
+            reclaimed: Vec::new(),
+            refused: 0,
         })
     }
 
@@ -366,7 +388,12 @@ impl Net {
                 };
                 let peer = endpoint(remote);
                 let (all, from) = self.counts(at, &peer.address);
-                if all >= listener.max_connections || from >= listener.max_per_address {
+                let full = all >= listener.max_connections;
+                if (full || from >= listener.max_per_address)
+                    && !self.reclaim(at, (!full).then_some(peer.address))
+                {
+                    // Every place is busy: refused, and counted for the log.
+                    self.refused = self.refused.saturating_add(1);
                     self.stack.close(socket);
                     continue;
                 }
@@ -380,6 +407,8 @@ impl Net {
                         address: peer.address,
                         connecting: false,
                         active: self.clock,
+                        last_in: self.clock,
+                        last_out: self.clock,
                     },
                 );
                 return Some(Accepted {
@@ -407,6 +436,7 @@ impl Net {
                 let clock = self.clock;
                 if let Some(record) = self.connections.get_mut(&connection) {
                     record.active = clock;
+                    record.last_in = clock.max(record.last_out.saturating_add(1));
                 }
                 Read::Bytes(received.bytes)
             }
@@ -425,6 +455,7 @@ impl Net {
             Ok(taken) => {
                 if taken > 0 {
                     record.active = now;
+                    record.last_out = now.max(record.last_in);
                 }
                 Some(taken)
             }
@@ -516,6 +547,8 @@ impl Net {
                 address: to.address,
                 connecting: true,
                 active: now,
+                last_in: now,
+                last_out: now,
             },
         );
         Ok(connection)
@@ -551,13 +584,58 @@ impl Net {
         let quiet: Vec<u32> = self
             .connections
             .iter()
-            .filter(|(_, record)| clock.saturating_sub(record.active) >= limit)
+            .filter(|(_, record)| {
+                let quiet = clock.saturating_sub(record.active);
+                // A keep-alive connection the server answered last waits its
+                // listener's idle timeout; any other, `limit`.
+                let idle = self
+                    .plan
+                    .listeners
+                    .get(record.listener)
+                    .filter(|_| !record.busy())
+                    .map_or(limit, |listener| listener.idle.min(limit));
+                quiet >= idle
+            })
             .map(|(&id, _)| id)
             .collect();
         for &id in &quiet {
             self.close(id);
         }
         quiet
+    }
+
+    /// Close the oldest idle connection (no request in flight) of listener
+    /// `at`, from `address` when the per-address cap is the full one, to
+    /// admit a new client: whether one was. A connection mid-request is
+    /// never taken.
+    fn reclaim(&mut self, at: usize, address: Option<[u8; 16]>) -> bool {
+        let oldest = self
+            .connections
+            .iter()
+            .filter(|(_, record)| {
+                record.listener == at
+                    && !record.busy()
+                    && address.is_none_or(|address| record.address == address)
+            })
+            .min_by_key(|(_, record)| record.last_in.max(record.last_out))
+            .map(|(&id, _)| id);
+        let Some(id) = oldest else {
+            return false;
+        };
+        self.close(id);
+        self.reclaimed.push(id);
+        true
+    }
+
+    /// The connections closed to admit new clients since last asked.
+    pub fn reclaimed(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.reclaimed)
+    }
+
+    /// How many new connections were refused, every place busy.
+    #[must_use]
+    pub const fn refused(&self) -> u64 {
+        self.refused
     }
 
     /// How many connections are open.

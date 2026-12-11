@@ -100,6 +100,11 @@ pub trait Stage {
     /// A connection ended on either side, or was reset by the child: forget
     /// it.
     fn forget(&mut self, connection: u32);
+
+    /// The time is `now_ms` (monotonic): a stage with deadlines acts on them.
+    fn tick(&mut self, now_ms: u64, out: &mut Out) {
+        let _ = (now_ms, out);
+    }
 }
 
 /// The stage of a cleartext listener: bytes pass as they are, and the
@@ -447,6 +452,22 @@ impl<S: Stage> Child<S> {
             }
         }
         self.freed = self.taken > 0 && (network_pressed || application_pressed);
+        self.settle(&mut out);
+        out
+    }
+
+    /// The time is `now_ms`: the stage's deadlines, their records queued
+    /// as a read's are.
+    pub fn tick(&mut self, now_ms: u64) -> Out {
+        let mut out = Out::default();
+        self.stage.tick(now_ms, &mut out);
+        self.settle(&mut out);
+        out
+    }
+
+    /// Queue `out`'s records on their sides; a connection a side cannot
+    /// take is forgotten and its peer told.
+    fn settle(&mut self, out: &mut Out) {
         let to_network = core::mem::take(&mut out.to_network);
         for connection in self.network.queue(to_network) {
             self.stage.forget(connection);
@@ -463,7 +484,6 @@ impl<S: Stage> Child<S> {
                 graceful: false,
             });
         }
-        out
     }
 
     /// The second half of [`Child::turn`]: write what is queued while the

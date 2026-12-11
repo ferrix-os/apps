@@ -27,6 +27,7 @@ fn listener(port: u16) -> Listener {
         max_connections: 4,
         max_per_address: 2,
         backlog: 8,
+        idle: 15_000,
     }
 }
 
@@ -263,40 +264,64 @@ fn a_port_with_no_listener_is_not_served() {
 }
 
 #[test]
-fn connections_past_an_address_limit_are_closed_at_once() {
+fn idle_connections_at_a_cap_give_way_to_a_new_client() {
+    // The box's case: idle sockets held open at the per-address cap.
     let mut world = World::new();
     let first = world.connect(80);
     let second = world.connect(80);
-    let third = world.connect(80);
+    world.settle();
     assert_eq!(world.net.open(), 2);
+    let third = world.connect(80);
+    world
+        .client
+        .send(third, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
+        .unwrap();
+    world.settle();
+    assert!(
+        String::from_utf8(world.drain(third))
+            .unwrap()
+            .starts_with("HTTP/1.1 200 OK"),
+        "the new client is served"
+    );
+    assert_eq!(world.net.open(), 2, "the oldest idle one gave way");
+    assert_eq!(world.net.refused(), 0);
+    let _ = (first, second);
+}
+
+#[test]
+fn busy_connections_at_a_cap_refuse_a_new_client() {
+    let mut world = World::new();
+    let first = world.connect(80);
+    let second = world.connect(80);
+    world.settle();
+    // Each mid-request: its head begun, not ended.
+    for socket in [first, second] {
+        world
+            .client
+            .send(socket, b"GET / HTTP/1.1\r\nHost: a\r\n", None, world.now)
+            .unwrap();
+    }
+    world.settle();
+    let third = world.connect(80);
     world
         .client
         .send(third, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
         .ok();
     world.settle();
-    assert!(world.drain(third).is_empty());
+    assert!(world.drain(third).is_empty(), "no place for it");
+    assert_eq!(world.net.refused(), 1);
+    // The busy ones are not taken: they finish and are answered.
     for socket in [first, second] {
-        world
-            .client
-            .send(
-                socket,
-                b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
-                None,
-                world.now,
-            )
-            .unwrap();
+        world.client.send(socket, b"\r\n", None, world.now).unwrap();
     }
     world.settle();
-    assert!(
-        String::from_utf8(world.drain(first))
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK")
-    );
-    assert!(
-        String::from_utf8(world.drain(second))
-            .unwrap()
-            .starts_with("HTTP/1.1 200 OK")
-    );
+    for socket in [first, second] {
+        assert!(
+            String::from_utf8(world.drain(socket))
+                .unwrap()
+                .starts_with("HTTP/1.1 200 OK")
+        );
+    }
 }
 
 #[test]
@@ -305,6 +330,7 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
     // connections nobody ends held their places until none was left.
     let mut plan = plan();
     plan.listeners = vec![Listener {
+        idle: 15_000,
         port: 80,
         max_connections: 64,
         max_per_address: 16,

@@ -288,6 +288,20 @@ memory = "2048"
 timeout = "600"
 service = "tests/proxy-idle.service.toml"
 
+# A client holding 20 idle connections open (past the per-address cap of 16)
+# cannot deny service: fg-net gives the oldest idle one up to admit each new
+# client (one with a request in flight is never taken), fg-tls closes a
+# handshake not finished in 10 s, and a keep-alive connection quiet for its
+# listener's idle_timeout (15 s by default) is closed. The https service.
+[[test]]
+name = "slots"
+guest = "sleep 40"
+expect = ["fg-test-client-tls: with 20 idle connections held, GET https://ferrgate.test/ still answered 200"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+service = "tests/https.service.toml"
+
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
 # behind fg-http (tests/proxy-https.service.toml). The client's `GET /app/hello`,
 # carrying an `X-Forwarded-For` of its own, goes through fg-net, fg-tls and

@@ -190,6 +190,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 tell(&cipher, &plain, &out);
             }
         }
+        // Handshakes past their deadline closed.
+        let ticked = child.tick(now().checked_div(1_000_000).unwrap_or(0));
+        tell(&cipher, &plain, &ticked);
+        // A closed handshake's end record must reach fg-net now.
+        moved |= !child.stage_mut().refused.is_empty();
         let out = child.read(&mut rings, 64);
         moved |= child.taken() > 0
             || !out.control_to_application.is_empty()
