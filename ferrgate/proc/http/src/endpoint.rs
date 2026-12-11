@@ -154,7 +154,15 @@ impl Endpoint {
                     self.connections.remove(&connection);
                 }
             }
-            Kind::End | Kind::Reset => {
+            // The client finished sending: so does the server, once what
+            // it answered is out, so that every process on the way ends the
+            // connection and fg-net frees its place in the address's count
+            // (a keep-alive connection a client closed was held for good).
+            Kind::End => {
+                answer.records.push((connection, Kind::End, Vec::new()));
+                self.connections.remove(&connection);
+            }
+            Kind::Reset => {
                 self.connections.remove(&connection);
             }
         }

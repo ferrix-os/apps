@@ -85,12 +85,16 @@ struct World {
 
 impl World {
     fn new() -> World {
+        World::with(plan())
+    }
+
+    fn with(plan: Plan) -> World {
         let sources = vec![Source {
             path: "index.html".into(),
             content_type: "text/html; charset=utf-8".into(),
             contents: INDEX.as_bytes().to_vec(),
         }];
-        let mut net = Net::new(plan(), 11).unwrap();
+        let mut net = Net::new(plan, 11).unwrap();
         net.lease(lease());
         let (client, link) = client();
         World {
@@ -293,6 +297,81 @@ fn connections_past_an_address_limit_are_closed_at_once() {
             .unwrap()
             .starts_with("HTTP/1.1 200 OK")
     );
+}
+
+#[test]
+fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_is_served() {
+    // The box's case: every client comes from one address (a relay), and
+    // connections nobody ends held their places until none was left.
+    let mut plan = plan();
+    plan.listeners = vec![Listener {
+        port: 80,
+        max_connections: 64,
+        max_per_address: 16,
+        backlog: 32,
+    }];
+    let mut world = World::with(plan);
+    let left: Vec<SocketId> = (0..16).map(|_| world.connect(80)).collect();
+    assert_eq!(world.net.open(), 16);
+    // The seventeenth is closed at once.
+    let refused = world.connect(80);
+    world
+        .client
+        .send(
+            refused,
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
+            None,
+            world.now,
+        )
+        .ok();
+    world.settle();
+    assert!(world.drain(refused).is_empty());
+    assert_eq!(world.net.open(), 16);
+    // Not yet idle: nothing is closed.
+    assert!(world.net.idle(world.now, 60_000).is_empty());
+    // A minute later, every one of them is.
+    world.now += 60_001;
+    let quiet = world.net.idle(world.now, 60_000);
+    assert_eq!(quiet.len(), 16);
+    for id in &quiet {
+        world.http.remove(id);
+    }
+    assert_eq!(world.net.open(), 0);
+    world.settle();
+    let good = world.connect(80);
+    world
+        .client
+        .send(good, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
+        .unwrap();
+    world.settle();
+    let answer = String::from_utf8(world.drain(good)).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    drop(left);
+}
+
+#[test]
+fn a_connection_moving_bytes_is_not_idle() {
+    let mut world = World::new();
+    let socket = world.connect(80);
+    world.now += 59_000;
+    world
+        .client
+        .send(
+            socket,
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
+            None,
+            world.now,
+        )
+        .unwrap();
+    world.settle();
+    assert!(
+        String::from_utf8(world.drain(socket))
+            .unwrap()
+            .starts_with("HTTP/1.1 200 OK")
+    );
+    world.now += 59_000;
+    assert!(world.net.idle(world.now, 60_000).is_empty());
+    assert_eq!(world.net.open(), 1);
 }
 
 #[test]

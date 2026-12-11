@@ -287,6 +287,67 @@ fn a_client_gone_mid_handshake_ends_the_connection() {
 }
 
 #[test]
+fn many_refused_handshakes_each_end_and_a_hybrid_client_is_served_after() {
+    let mut stage = stage();
+    let mut seen = Seen::default();
+    // More than an address's 16 connections, each refused: each is ended
+    // towards fg-net (which then frees its place) and none is kept.
+    for _ in 0..20 {
+        let mut client = client(true);
+        accept(&mut stage);
+        assert!(run(&mut stage, &mut client, &mut seen).is_err());
+        assert_eq!(stage.open(), 0);
+    }
+    assert_eq!(seen.network_ends, vec![Kind::End; 20]);
+    assert_eq!(stage.refused.len(), 20);
+    assert!(seen.controls.is_empty());
+    let mut client = client(false);
+    accept(&mut stage);
+    run(&mut stage, &mut client, &mut seen).unwrap();
+    assert!(client.established);
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn an_open_connection_the_client_ends_is_ended_back_through_the_plaintext_side() {
+    let mut stage = stage();
+    let mut client = client(false);
+    let mut seen = Seen::default();
+    accept(&mut stage);
+    run(&mut stage, &mut client, &mut seen).unwrap();
+    assert!(client.established);
+    // The client's stream ends: the plaintext side hears of it, and the
+    // connection waits for that side's end.
+    let mut out = Out::default();
+    stage.network_record(
+        Record {
+            connection: CONNECTION,
+            kind: Kind::End,
+            payload: &[],
+        },
+        &mut out,
+    );
+    seen.take(out, &mut client);
+    assert_eq!(seen.application_ends, vec![Kind::End]);
+    assert!(seen.network_ends.is_empty());
+    assert_eq!(stage.open(), 1);
+    // fg-http ends its side (as it now does on a client's end): the
+    // connection is ended towards fg-net and forgotten.
+    let mut out = Out::default();
+    stage.application_record(
+        Record {
+            connection: CONNECTION,
+            kind: Kind::End,
+            payload: &[],
+        },
+        &mut out,
+    );
+    seen.take(out, &mut client);
+    assert_eq!(seen.network_ends, vec![Kind::End]);
+    assert_eq!(stage.open(), 0);
+}
+
+#[test]
 fn a_chain_file_reads_leaf_first() {
     let text = include_str!("../../../tests/test-chain.pem");
     let chain = super::certificates(text);

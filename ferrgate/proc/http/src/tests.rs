@@ -324,6 +324,49 @@ mod pipeline {
     }
 
     #[test]
+    fn a_keep_alive_connection_the_client_ends_is_ended_back() {
+        let bytes = bundle_bytes();
+        let site = site(&bytes, false);
+        let date = HttpDate::from_unix(0);
+        let mut http = Endpoint::new(Options::default());
+        let opened = Message::Opened {
+            connection: 5,
+            listener: 0,
+            peer: address(40_001),
+            tls: true,
+            alpn: ferrgate_proto::Alpn::Http11,
+            sni: ferrgate_proto::Name::EMPTY,
+        };
+        assert!(http.control(&opened).control.is_empty());
+        // A keep-alive request is answered and the connection stays.
+        let answer = http.record(
+            5,
+            Kind::Data,
+            b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            &site,
+            &date,
+        );
+        assert!(
+            answer
+                .records
+                .iter()
+                .all(|(_, kind, _)| *kind == Kind::Data)
+        );
+        assert_eq!(http.open(), 1);
+        // The client finishes: the server ends its side too, so the
+        // processes before it close the connection and free its place.
+        let answer = http.record(5, Kind::End, &[], &site, &date);
+        assert_eq!(answer.records, [(5, Kind::End, Vec::new())]);
+        assert!(answer.control.is_empty());
+        assert_eq!(http.open(), 0);
+        // A reset needs no answer.
+        assert!(http.control(&opened).control.is_empty());
+        let answer = http.record(5, Kind::Reset, &[], &site, &date);
+        assert!(answer.records.is_empty());
+        assert_eq!(http.open(), 0);
+    }
+
+    #[test]
     fn bytes_of_a_connection_never_opened_are_refused() {
         let bytes = bundle_bytes();
         let site = site(&bytes, false);

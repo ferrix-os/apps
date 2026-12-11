@@ -145,6 +145,8 @@ struct Connection {
     address: [u8; 16],
     /// An outbound connection not yet established.
     connecting: bool,
+    /// The clock when bytes last moved either way, or when it was made.
+    active: Millis,
 }
 
 /// The listener index of an outbound connection.
@@ -160,6 +162,8 @@ pub struct Net {
     connections: BTreeMap<u32, Connection>,
     next: u32,
     uplink: Option<u32>,
+    /// The latest time the stack was given.
+    clock: Millis,
 }
 
 /// An endpoint in `ferrgate-proto`'s terms.
@@ -227,6 +231,7 @@ impl Net {
             connections: BTreeMap::new(),
             next: 1,
             uplink: None,
+            clock: 0,
         })
     }
 
@@ -303,6 +308,7 @@ impl Net {
 
     /// A frame from the ring.
     pub fn frame_in(&mut self, frame: &[u8], now: Millis) {
+        self.clock = self.clock.max(now);
         if self.lease.is_some() {
             self.stack.receive(self.interface, frame, now);
         }
@@ -321,6 +327,7 @@ impl Net {
 
     /// Let the clock reach `now`.
     pub fn on_timer(&mut self, now: Millis) {
+        self.clock = self.clock.max(now);
         self.stack.on_timer(now);
     }
 
@@ -372,6 +379,7 @@ impl Net {
                         listener: at,
                         address: peer.address,
                         connecting: false,
+                        active: self.clock,
                     },
                 );
                 return Some(Accepted {
@@ -395,7 +403,13 @@ impl Net {
             return Read::Empty;
         }
         match self.stack.recv(record.socket, into, false) {
-            Ok(received) if received.bytes > 0 => Read::Bytes(received.bytes),
+            Ok(received) if received.bytes > 0 => {
+                let clock = self.clock;
+                if let Some(record) = self.connections.get_mut(&connection) {
+                    record.active = clock;
+                }
+                Read::Bytes(received.bytes)
+            }
             Ok(_) => Read::Ended,
             Err(Error::WouldBlock) => Read::Empty,
             Err(_) => Read::Failed,
@@ -405,9 +419,15 @@ impl Net {
     /// Send what it can of `bytes` to `connection`'s client: how many it
     /// took, `None` when the connection is gone.
     pub fn write(&mut self, connection: u32, bytes: &[u8], now: Millis) -> Option<usize> {
-        let record = self.connections.get(&connection)?;
+        self.clock = self.clock.max(now);
+        let record = self.connections.get_mut(&connection)?;
         match self.stack.send(record.socket, bytes, None, now) {
-            Ok(taken) => Some(taken),
+            Ok(taken) => {
+                if taken > 0 {
+                    record.active = now;
+                }
+                Some(taken)
+            }
             Err(Error::WouldBlock) => Some(0),
             Err(_) => None,
         }
@@ -480,6 +500,7 @@ impl Net {
         }
         let [a, b, c, d, ..] = to.address;
         let remote = Endpoint::new(IpAddress::V4(Ipv4::new([a, b, c, d])), to.port);
+        self.clock = self.clock.max(now);
         let socket = self.stack.open_tcp(Family::V4);
         if self.stack.connect(socket, remote, now).is_err() {
             self.stack.close(socket);
@@ -494,6 +515,7 @@ impl Net {
                 listener: OUTBOUND,
                 address: to.address,
                 connecting: true,
+                active: now,
             },
         );
         Ok(connection)
@@ -516,6 +538,26 @@ impl Net {
         }
         self.close(id);
         Some((id, None))
+    }
+
+    /// Close every connection no byte has moved on, either way, for `limit`
+    /// by `now`: one whose client went quiet in its handshake or request, or
+    /// whose ends were never both closed by the processes behind it. Each
+    /// held a place in its listener's and its address's counts until then.
+    /// Answers their ids, for the process to tell their peers.
+    pub fn idle(&mut self, now: Millis, limit: Millis) -> Vec<u32> {
+        self.clock = self.clock.max(now);
+        let clock = self.clock;
+        let quiet: Vec<u32> = self
+            .connections
+            .iter()
+            .filter(|(_, record)| clock.saturating_sub(record.active) >= limit)
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &quiet {
+            self.close(id);
+        }
+        quiet
     }
 
     /// How many connections are open.

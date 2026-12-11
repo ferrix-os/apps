@@ -56,6 +56,10 @@ const UPLINK: Uplink = Uplink {
 const CEILING: u64 = 1_000_000_000;
 /// The largest frame.
 const FRAME: usize = 2048;
+/// How long a connection may move no byte either way before it is closed,
+/// milliseconds: a client quiet in its handshake or between requests, or a
+/// connection whose processes never both ended it (`Net::idle`).
+const IDLE: u64 = 60_000;
 
 /// A connection's state on its peer's rings.
 #[derive(Default)]
@@ -486,7 +490,32 @@ impl State {
             moved |= peer.records_out(&mut self.net, millis);
         }
         moved |= self.frames_out(millis)?;
+        moved |= self.reap(millis);
         Ok(moved)
+    }
+
+    /// Connections idle past [`IDLE`] closed, each peer told `Timeout`.
+    fn reap(&mut self, millis: u64) -> bool {
+        let quiet = self.net.idle(millis, IDLE);
+        for &id in &quiet {
+            for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
+                .into_iter()
+                .flatten()
+            {
+                if peer.flows.remove(&id).is_some() {
+                    let theirs = peer.theirs(id);
+                    peer.ids.remove(&id);
+                    send(
+                        &peer.link,
+                        &Message::Closed {
+                            connection: theirs,
+                            why: Why::Timeout,
+                        },
+                    );
+                }
+            }
+        }
+        !quiet.is_empty()
     }
 
     /// Frames from both wires into the stack.
