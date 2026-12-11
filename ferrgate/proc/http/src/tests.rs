@@ -352,6 +352,7 @@ impl Proxy for Echo {
     fn forward(
         &self,
         head: &RequestHead,
+        body: &[u8],
         _peer: &ferrgate_proto::Endpoint,
         _tls: bool,
         _persist: Persist,
@@ -361,7 +362,7 @@ impl Proxy for Echo {
             .as_ref()
             .map(|path| path.encode())
             .unwrap_or_default();
-        let body = format!("up {path}");
+        let body = format!("up {path} {} bytes", body.len());
         Some((
             format!(
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
@@ -494,5 +495,42 @@ fn a_routers_middlewares_strip_its_prefix_and_set_its_fields() {
         out.starts_with("HTTP/1.1 200 OK\r\nx-served-by: ferrgate-test\r\n"),
         "{out}"
     );
-    assert!(out.ends_with("up /hello"), "{out}");
+    assert!(out.ends_with("up /hello 0 bytes"), "{out}");
+}
+
+#[test]
+fn a_proxied_body_goes_up_whole_and_a_long_one_is_413() {
+    let body = "x".repeat(3000);
+    let out = routed(
+        &format!(
+            "POST /app/echo HTTP/1.1\r\nHost: ferrgate.test\r\nContent-Length: 3000\r\n\r\n{body}"
+        ),
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(out.ends_with("up /echo 3000 bytes"), "{out}");
+    let chunked = routed(
+        "POST /app/echo HTTP/1.1\r\nHost: ferrgate.test\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(chunked.ends_with("up /echo 5 bytes"), "{chunked}");
+    let long = routed(
+        &format!(
+            "POST /app/echo HTTP/1.1\r\nHost: ferrgate.test\r\nContent-Length: {}\r\n\r\n",
+            MOST_BODY + 1
+        ),
+        Some("ferrgate.test"),
+        false,
+    );
+    assert!(long.starts_with("HTTP/1.1 413 "), "{long}");
+    let mut stream = String::from(
+        "POST /app/echo HTTP/1.1\r\nHost: ferrgate.test\r\nTransfer-Encoding: chunked\r\n\r\n",
+    );
+    for _ in 0..9 {
+        stream.push_str(&format!("1000\r\n{}\r\n", "y".repeat(4096)));
+    }
+    stream.push_str("0\r\n\r\n");
+    let streamed = routed(&stream, Some("ferrgate.test"), false);
+    assert!(streamed.starts_with("HTTP/1.1 413 "), "{streamed}");
 }

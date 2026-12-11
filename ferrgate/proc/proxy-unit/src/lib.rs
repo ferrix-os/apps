@@ -13,7 +13,8 @@
 //!          whether it is IPv6 (1), the listener's port (u16), the host's
 //!          length (u8) and the host, then the request: its head written
 //!          again by ferrgate from fg-http's canonical reading, never the
-//!          client's bytes, and any body
+//!          client's bytes, then its body, gathered whole by fg-http and
+//!          framed by its length
 //! answer   0x51, flags (1 close the client), the response's length (u32)
 //! chunk    0x52, then up to CHUNK bytes of the response
 //! ```
@@ -63,14 +64,15 @@ pub struct Request {
     pub bytes: Vec<u8>,
 }
 
-/// `fg-http`'s side: the request message for `head` (and an empty body)
-/// from the client at `peer`.
+/// `fg-http`'s side: the request message for `head` and its whole `body`
+/// (empty for none) from the client at `peer`.
 ///
 /// # Errors
 ///
 /// [`Refused`] for a request that cannot be written.
 pub fn request(
     head: &RequestHead,
+    body: &[u8],
     peer: &ferrgate_proto::Endpoint,
     tls: bool,
     persist: Persist,
@@ -94,8 +96,15 @@ pub fn request(
     out.push(u8::try_from(host.len()).map_err(|_| Refused)?);
     out.extend_from_slice(host.as_bytes());
     let authority = alloc::format!("{}", head.authority);
-    ferrgate_http1::upstream::write_head(head, &authority, &[], head.framing, &mut out)
+    // The body, gathered whole by fg-http, goes with its length.
+    let framing = if body.is_empty() {
+        Framing::None
+    } else {
+        Framing::Length(u64::try_from(body.len()).map_err(|_| Refused)?)
+    };
+    ferrgate_http1::upstream::write_head(head, &authority, &[], framing, &mut out)
         .map_err(|_| Refused)?;
+    out.extend_from_slice(body);
     if out.len() > MOST_REQUEST {
         return Err(Refused);
     }

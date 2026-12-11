@@ -35,7 +35,14 @@ fn upstream() -> Upstream {
 
 #[test]
 fn a_request_crosses_and_goes_up_with_ferrgates_forwarding_fields() {
-    let message = request(&head(CLIENT_REQUEST), &peer(), true, Persist::KeepAlive).unwrap();
+    let message = request(
+        &head(CLIENT_REQUEST),
+        &[],
+        &peer(),
+        true,
+        Persist::KeepAlive,
+    )
+    .unwrap();
     let read = read_request(&message).unwrap();
     assert_eq!(read.client.address, IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)));
     assert_eq!(read.client.host, "ferrgate.test");
@@ -56,7 +63,7 @@ fn a_request_crosses_and_goes_up_with_ferrgates_forwarding_fields() {
 
 #[test]
 fn a_hostile_request_message_is_refused() {
-    let good = request(&head(CLIENT_REQUEST), &peer(), false, Persist::Close).unwrap();
+    let good = request(&head(CLIENT_REQUEST), &[], &peer(), false, Persist::Close).unwrap();
     // The fixed part and the host (`ferrgate.test`): 36 bytes.
     for cut in 0..36 {
         assert_eq!(read_request(&good[..cut]), Err(Refused), "cut at {cut}");
@@ -104,4 +111,15 @@ fn an_answer_is_read_whole_and_no_further() {
     );
     assert_eq!(Reading::head(&[ANSWER, 2, 0, 0, 0, 0]), Err(Refused));
     assert_eq!(Reading::head(&chunk(b"abcde")), Err(Refused));
+}
+
+#[test]
+fn a_body_crosses_with_its_length_and_goes_up_reframed() {
+    let post = b"POST /app/items HTTP/1.1\r\nHost: ferrgate.test\r\nContent-Length: 7\r\n\r\n";
+    let message = request(&head(post), b"{\"a\":1}", &peer(), true, Persist::KeepAlive).unwrap();
+    let read = read_request(&message).unwrap();
+    let up = upstream_request(&read, &upstream()).unwrap();
+    let (seen, body) = read_again(&up).unwrap();
+    assert_eq!(seen.method, ferrgate_http1::Method::Post);
+    assert_eq!(body, b"{\"a\":1}");
 }

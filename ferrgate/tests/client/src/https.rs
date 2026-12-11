@@ -117,49 +117,73 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
 /// must drop.
 const PROXIED: &[u8] = b"GET /app/hello HTTP/1.1\r\nHost: ferrgate.test\r\nX-Forwarded-For: 10.6.6.6\r\nConnection: close\r\n\r\n";
 
-/// One HTTPS GET on the proxied route, and its line.
+/// One HTTPS request on the proxied route: what came back, or why not.
+fn ask_proxy(wire: &mut Wire, request: &[u8]) -> Result<Vec<u8>, alloc::string::String> {
+    let mut client = Client::new(provider(false), Arc::new(KernelClock), pem(LEAF))?;
+    wire.get_tls(&mut client, request)
+}
+
+/// A POST of `length` bytes to the proxied route; with `sent` false its
+/// head alone, which says the length (refused before any body is read, so
+/// none is sent into a closing connection).
+fn post(length: usize, sent: bool) -> Vec<u8> {
+    let mut request = alloc::format!(
+        "POST /app/echo HTTP/1.1\r\nHost: ferrgate.test\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    if sent {
+        request.resize(request.len().saturating_add(length), b'b');
+    }
+    request
+}
+
+/// The proxied route: a GET, a 3000-byte body carried up whole, a 40000-
+/// byte one refused 413; one line for all, said only when all hold.
 fn proxy(wire: &mut Wire, ask: u32) {
-    let mut client = match Client::new(provider(false), Arc::new(KernelClock), pem(LEAF)) {
-        Ok(client) => client,
-        Err(why) => {
-            ferrix_rt::notice!("fg-test-client-tls: client refused: {why}");
-            return;
-        }
-    };
-    match wire.get_tls(&mut client, PROXIED) {
-        Ok(answer) => {
-            let judged = ferrgate_test_client::proxied(&answer);
-            if judged.status == "HTTP/1.1 404 Not Found" {
-                // A service with no proxied route.
-                return;
-            }
-            if judged.relayed() {
-                ferrix_rt::notice!(
-                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set (ask {ask})",
-                    judged.status
-                );
-            } else {
-                ferrix_rt::notice!(
-                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered `{}`, forwarding {}, upstream fields {}, x-served-by {} (ask {ask}): {}",
-                    judged.status,
-                    if judged.forwarded {
-                        "as sent"
-                    } else {
-                        "NOT as sent"
-                    },
-                    if judged.dropped { "dropped" } else { "KEPT" },
-                    if judged.marked { "set" } else { "MISSING" },
-                    alloc::string::String::from_utf8_lossy(
-                        answer.get(..answer.len().min(400)).unwrap_or(&[])
-                    )
-                );
-            }
-        }
+    let get = match ask_proxy(wire, PROXIED) {
+        Ok(answer) => answer,
         Err(why) => {
             ferrix_rt::notice!(
                 "fg-test-client-tls: GET https://ferrgate.test/app/hello failed: {why} (ask {ask})"
             );
+            return;
         }
+    };
+    let judged = ferrgate_test_client::proxied(&get);
+    if judged.status == "HTTP/1.1 404 Not Found" {
+        // A service with no proxied route.
+        return;
+    }
+    let carried = ask_proxy(wire, &post(3000, true)).unwrap_or_default();
+    let carried_ok = carried
+        .windows(38)
+        .any(|window| window == b"POST /echo HTTP/1.1; x-forwarded-for 1")
+        && carried
+            .windows(16)
+            .any(|window| window == b"body 3000 bytes\n");
+    let long = ask_proxy(wire, &post(40_000, false)).unwrap_or_default();
+    let refused = ferrgate_test_client::verdict(&long).status;
+    if judged.relayed() && carried_ok && refused == "HTTP/1.1 413 Content Too Large" {
+        ferrix_rt::notice!(
+            "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set; a 3000-byte body carried up whole, a 40000-byte one refused 413 (ask {ask})",
+            judged.status
+        );
+    } else {
+        ferrix_rt::notice!(
+            "fg-test-client-tls: the proxied route: GET `{}`, forwarding {}, upstream fields {}, x-served-by {}; 3000-byte body {}; 40000-byte body `{refused}` (ask {ask}): {}",
+            judged.status,
+            if judged.forwarded {
+                "as sent"
+            } else {
+                "NOT as sent"
+            },
+            if judged.dropped { "dropped" } else { "KEPT" },
+            if judged.marked { "set" } else { "MISSING" },
+            if carried_ok { "carried" } else { "NOT carried" },
+            alloc::string::String::from_utf8_lossy(
+                carried.get(..carried.len().min(300)).unwrap_or(&[])
+            )
+        );
     }
 }
 

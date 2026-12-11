@@ -111,11 +111,12 @@ impl Proxy for RemoteProxy {
     fn forward(
         &self,
         head: &RequestHead,
+        body: &[u8],
         peer: &ferrgate_proto::Endpoint,
         tls: bool,
         persist: Persist,
     ) -> Option<(Vec<u8>, bool)> {
-        let request = ferrgate_proxy_unit::request(head, peer, tls, persist).ok()?;
+        let request = ferrgate_proxy_unit::request(head, body, peer, tls, persist).ok()?;
         self.link.write(&request).ok()?;
         let deadline = now().saturating_add(PROXY_PATIENCE);
         let mut buffer = vec![0_u8; 65_536];

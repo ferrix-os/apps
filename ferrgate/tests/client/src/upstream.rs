@@ -1,7 +1,7 @@
 //! A test image of an upstream (never in a deployment): a unit of the test
 //! service on fg-net's `uplink` wire, with its own Ferrix TCP/IP stack at
 //! 10.0.3.2, answering HTTP/1.1 on port 8080. Its answer names the request
-//! line and the forwarding fields it was given, and carries a `Server` and
+//! line, the forwarding fields and the body's length it was given, and carries a `Server` and
 //! an `X-Powered-By` that ferrgate must drop, so the client can see what
 //! went up and what came back. It never ends: a unit's end ends the whole
 //! service.
@@ -122,13 +122,23 @@ fn serve(stack: &mut Stack, one: &mut Asked, chunk: &mut [u8], at: u64) {
         one.request
             .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
     }
-    if !one.request.windows(4).any(|four| four == b"\r\n\r\n") {
+    let Some(head_end) = one
+        .request
+        .windows(4)
+        .position(|four| four == b"\r\n\r\n")
+        .map(|at| at.saturating_add(4))
+    else {
+        return;
+    };
+    let text = String::from_utf8_lossy(one.request.get(..head_end).unwrap_or(&[]));
+    let length: usize = field(&text, "content-length").parse().unwrap_or(0);
+    let received = one.request.len().saturating_sub(head_end);
+    if received < length {
         return;
     }
-    let text = String::from_utf8_lossy(&one.request);
     let line = text.lines().next().unwrap_or("");
     let body = format!(
-        "upstream answered: {line}; x-forwarded-for {}; x-forwarded-proto {}\n",
+        "upstream answered: {line}; x-forwarded-for {}; x-forwarded-proto {}; body {received} bytes\n",
         field(&text, "x-forwarded-for"),
         field(&text, "x-forwarded-proto")
     );

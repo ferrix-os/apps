@@ -33,12 +33,14 @@ pub const KEEPALIVE_REQUESTS: u32 = 1000;
 /// A proxied route's upstream as `fg-http` sees it: `fg-proxy`, over its
 /// channel.
 pub trait Proxy {
-    /// The client's whole response to `head` from the client at `peer`, and
+    /// The client's whole response to `head` and its `body` (empty for
+    /// none) from the client at `peer`, and
     /// whether to close the connection after it; `None` when `fg-proxy` did
     /// not answer.
     fn forward(
         &self,
         head: &RequestHead,
+        body: &[u8],
         peer: &ferrgate_proto::Endpoint,
         tls: bool,
         persist: Persist,
@@ -126,6 +128,22 @@ pub struct Connection {
     parser: RequestParser,
     answered: u32,
     closed: bool,
+    /// A proxied request waiting for the rest of its body.
+    pending: Option<Pending>,
+}
+
+/// The longest request body carried to a proxied route: buffered whole,
+/// 413 past it.
+pub const MOST_BODY: usize = 32_768;
+
+/// A proxied request whose body is still coming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pending {
+    head: RequestHead,
+    /// Its router, by its place in the site's routes.
+    route: usize,
+    body: Vec<u8>,
+    persist: Persist,
 }
 
 impl Connection {
@@ -136,6 +154,7 @@ impl Connection {
             parser: RequestParser::new(options),
             answered: 0,
             closed: false,
+            pending: None,
         }
     }
 
@@ -160,9 +179,10 @@ impl Connection {
             match event {
                 Event::NeedMore => return After::Open,
                 Event::Head(head) => self.request(&head, site, date, out),
-                // The static route takes no body; one that is not refused
-                // is empty, and its end is the request's.
-                Event::Data(_) | Event::End => {}
+                // A proxied route's body is gathered to its end; the static
+                // route takes none, and one that is not refused is empty.
+                Event::Data(data) => self.body(data, site, date, out),
+                Event::End => self.ended(site, date, out),
                 Event::Refused(refusal) => self.refused(refusal, site, date, out),
             }
         }
@@ -181,10 +201,16 @@ impl Connection {
         };
         let start = out.len();
         let route = self.routed(head, site, date, persist, out);
-        if let Some(route) = route {
+        if let Some((at, route)) = route {
             match route.target {
                 Target::Files => self.files(head, route, site, date, persist, out),
-                Target::Proxy(proxy) => self.proxied(head, route, proxy, site, date, persist, out),
+                Target::Proxy(proxy) => {
+                    if !matches!(head.framing, Framing::None | Framing::Length(0)) {
+                        // Its body first: answered at the request's end.
+                        return self.gather(head, at, site, date, persist, out);
+                    }
+                    self.proxied(head, route, proxy, &[], site, date, persist, out);
+                }
                 Target::Redirect { to, permanent } => {
                     let path = head
                         .path
@@ -214,7 +240,7 @@ impl Connection {
         date: &HttpDate,
         persist: Persist,
         out: &mut Vec<u8>,
-    ) -> Option<Route<'s>> {
+    ) -> Option<(usize, Route<'s>)> {
         let head_only = head.method == Method::Head;
         let host = head.authority.host.as_str();
         if site.tls
@@ -227,20 +253,23 @@ impl Connection {
         }
         let segments = head.path.as_ref().map_or(&[][..], |path| path.segments());
         let route = if site.routes.is_empty() {
-            Some(Route {
-                hosts: &[],
-                prefix: &[],
-                strip: &[],
-                headers: &[],
-                target: Target::Files,
-            })
+            Some((
+                usize::MAX,
+                Route {
+                    hosts: &[],
+                    prefix: &[],
+                    strip: &[],
+                    headers: &[],
+                    target: Target::Files,
+                },
+            ))
         } else {
             site.routes
                 .iter()
-                .find(|route| route.matches(host, segments))
-                .copied()
+                .position(|route| route.matches(host, segments))
+                .and_then(|at| Some((at, *site.routes.get(at)?)))
         };
-        let Some(route) = route else {
+        let Some((at, route)) = route else {
             self.finish(error(404, site, date, persist, head_only, out), persist);
             return None;
         };
@@ -261,7 +290,7 @@ impl Connection {
             self.finish(redirect(308, &location, site, date, persist, out), persist);
             return None;
         }
-        Some(route)
+        Some((at, route))
     }
 
     /// The static target: the file `fg-files` answers.
@@ -322,8 +351,8 @@ impl Connection {
         self.finish(written, persist);
     }
 
-    /// The proxied target: `fg-proxy`'s answer, or 502 when it gave none.
-    /// A body is not carried yet: 413, as on the static route.
+    /// The proxied target: `fg-proxy`'s answer with `body`, or 502 when it
+    /// gave none.
     #[allow(
         clippy::too_many_arguments,
         reason = "one request's whole context, as the other targets take it"
@@ -333,15 +362,13 @@ impl Connection {
         head: &RequestHead,
         route: Route<'_>,
         proxy: &dyn Proxy,
+        body: &[u8],
         site: &Site<'_>,
         date: &HttpDate,
         persist: Persist,
         out: &mut Vec<u8>,
     ) {
         let head_only = head.method == Method::Head;
-        if !matches!(head.framing, Framing::None | Framing::Length(0)) {
-            return self.refused_status(413, site, date, head_only, out);
-        }
         let mut going = head.clone();
         going.path = head
             .path
@@ -352,7 +379,7 @@ impl Connection {
         }
         let answered = site
             .peer
-            .and_then(|peer| proxy.forward(&going, &peer, site.tls, persist));
+            .and_then(|peer| proxy.forward(&going, body, &peer, site.tls, persist));
         match answered {
             Some((bytes, close)) => {
                 out.extend_from_slice(&bytes);
@@ -360,6 +387,70 @@ impl Connection {
             }
             None => self.finish(error(502, site, date, persist, head_only, out), persist),
         }
+    }
+
+    /// A proxied request with a body: kept until its end, 413 when it says
+    /// it is longer than [`MOST_BODY`].
+    fn gather(
+        &mut self,
+        head: &RequestHead,
+        route: usize,
+        site: &Site<'_>,
+        date: &HttpDate,
+        persist: Persist,
+        out: &mut Vec<u8>,
+    ) {
+        if let Framing::Length(length) = head.framing
+            && !usize::try_from(length).is_ok_and(|length| length <= MOST_BODY)
+        {
+            return self.refused_status(413, site, date, false, out);
+        }
+        self.pending = Some(Pending {
+            head: head.clone(),
+            route,
+            body: Vec::new(),
+            persist,
+        });
+    }
+
+    /// A piece of a proxied request's body; 413 once past [`MOST_BODY`].
+    fn body(&mut self, data: &[u8], site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
+        let Some(pending) = self.pending.as_mut() else {
+            return;
+        };
+        if pending.body.len().saturating_add(data.len()) > MOST_BODY {
+            self.pending = None;
+            return self.refused_status(413, site, date, false, out);
+        }
+        pending.body.extend_from_slice(data);
+    }
+
+    /// A request's end: a proxied request with its body goes up.
+    fn ended(&mut self, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let Some(route) = site.routes.get(pending.route).copied() else {
+            return self.finish(
+                error(502, site, date, pending.persist, false, out),
+                pending.persist,
+            );
+        };
+        let Target::Proxy(proxy) = route.target else {
+            return;
+        };
+        let start = out.len();
+        self.proxied(
+            &pending.head,
+            route,
+            proxy,
+            &pending.body,
+            site,
+            date,
+            pending.persist,
+            out,
+        );
+        set_fields(out, start, route.headers);
     }
 
     /// After a response: close if it said so or could not be written.
