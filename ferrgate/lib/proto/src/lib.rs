@@ -169,6 +169,13 @@ pub enum Message {
         /// Whether cleanly.
         graceful: bool,
     },
+    /// The reader of a ring to its writer, with the ring's VMO as the
+    /// message's one handle: map it and write into it (`docs/PROCESSES.md`
+    /// §4.3, a ring made and charged by its reader).
+    Ring {
+        /// The ring's data capacity, in bytes.
+        capacity: u32,
+    },
     /// The reader of a ring to its writer: the connection may put this many
     /// more bytes in the ring.
     Credit {
@@ -213,6 +220,7 @@ mod tag {
     pub(super) const CLOSED: u8 = 6;
     pub(super) const CLOSE: u8 = 7;
     pub(super) const CREDIT: u8 = 8;
+    pub(super) const RING: u8 = 9;
 }
 
 /// A message being written into a buffer.
@@ -373,6 +381,10 @@ pub fn encode(message: &Message, bytes: &mut [u8]) -> Result<usize, Refused> {
             out.put(&connection.to_le_bytes())?;
             out.put(&[u8::from(*graceful)])?;
         }
+        Message::Ring { capacity } => {
+            out.put(&[tag::RING])?;
+            out.put(&capacity.to_le_bytes())?;
+        }
         Message::Credit { connection, bytes } => {
             out.put(&[tag::CREDIT])?;
             out.put(&connection.to_le_bytes())?;
@@ -441,6 +453,9 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Refused> {
         tag::CLOSE => Message::Close {
             connection: input.u32()?,
             graceful: input.flag()?,
+        },
+        tag::RING => Message::Ring {
+            capacity: input.u32()?,
         },
         tag::CREDIT => Message::Credit {
             connection: input.u32()?,

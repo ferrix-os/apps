@@ -153,5 +153,64 @@ pub fn answer<'a>(bundle: &Bundle<'a>, fetch: &Fetch<'_>) -> Answer<'a> {
     Answer::Found { file, etag }
 }
 
+pub mod wire;
+
+/// A file `fg-http` was given: owned, since it may have crossed a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// 200: the file.
+    Found {
+        /// Its content type.
+        content_type: String,
+        /// Its etag, quoted.
+        etag: [u8; 34],
+        /// Its contents.
+        contents: Vec<u8>,
+    },
+    /// 304: the client's copy is current.
+    NotModified {
+        /// The etag, quoted.
+        etag: [u8; 34],
+    },
+    /// 404.
+    NotFound,
+    /// 503: `fg-files` did not answer, or answered nothing a fetch has.
+    Unavailable,
+}
+
+/// Where `fg-http`'s static route gets its files: the bundle in the same
+/// process (tests, the self-test), or `fg-files` over its channel.
+pub trait Files {
+    /// Answer `fetch`.
+    fn fetch(&self, fetch: &Fetch<'_>) -> Fetched;
+}
+
+impl Files for Bundle<'_> {
+    fn fetch(&self, fetch: &Fetch<'_>) -> Fetched {
+        fetched(&answer(self, fetch))
+    }
+}
+
+/// An answer made owned.
+#[must_use]
+pub fn fetched(answer: &Answer<'_>) -> Fetched {
+    match answer {
+        Answer::Found { file, etag } => {
+            let mut contents = Vec::new();
+            if contents.try_reserve(file.contents.len()).is_err() {
+                return Fetched::Unavailable;
+            }
+            contents.extend_from_slice(file.contents);
+            Fetched::Found {
+                content_type: String::from(file.content_type),
+                etag: *etag,
+                contents,
+            }
+        }
+        Answer::NotModified { etag } => Fetched::NotModified { etag: *etag },
+        Answer::NotFound => Fetched::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests;

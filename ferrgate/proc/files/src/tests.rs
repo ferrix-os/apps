@@ -1,3 +1,8 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test fixtures: small known numbers"
+)]
+
 use ferrgate_bundle::{Source, build};
 
 use super::*;
@@ -147,4 +152,90 @@ fn etags_are_quoted_lower_hex() {
     let etag = quoted_etag(&[0x01, 0xAB, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF]);
     assert_eq!(&etag[..5], b"\"01ab");
     assert_eq!(&etag[31..], b"ff\"");
+}
+
+mod wire {
+    use crate::wire::{CHUNK, Reading, Refused, answer, fetch, read_fetch};
+    use crate::{Fetched, Files};
+    use ferrgate_bundle::Bundle;
+
+    #[test]
+    fn a_fetch_reads_back_as_written() {
+        let segments = vec!["docs".to_owned(), "a b.txt".to_owned()];
+        let bytes = fetch(&segments, true, false, Some(b"\"x\"")).unwrap();
+        let request = read_fetch(&bytes).unwrap();
+        assert_eq!(request.segments, segments);
+        assert!(request.directory && !request.hidden);
+        assert_eq!(request.if_none_match.as_deref(), Some(&b"\"x\""[..]));
+        let none = read_fetch(&fetch(&[], false, true, None).unwrap()).unwrap();
+        assert!(none.segments.is_empty() && none.hidden && none.if_none_match.is_none());
+        for cut in 0..bytes.len() {
+            assert_eq!(read_fetch(&bytes[..cut]), Err(Refused), "{cut}");
+        }
+        let mut long = bytes.clone();
+        long.push(0);
+        assert_eq!(read_fetch(&long), Err(Refused));
+        let many: Vec<String> = (0..65).map(|_| "a".to_owned()).collect();
+        assert_eq!(fetch(&many, false, false, None), Err(Refused));
+    }
+
+    #[test]
+    fn an_answer_crosses_in_a_head_and_chunks() {
+        let contents: Vec<u8> = (0..(CHUNK * 2 + 7)).map(|at| (at % 251) as u8).collect();
+        let found = Fetched::Found {
+            content_type: "text/plain".to_owned(),
+            etag: [b'"'; 34],
+            contents: contents.clone(),
+        };
+        let messages = answer(&found);
+        assert_eq!(messages.len(), 4);
+        let mut reading = Reading::head(&messages[0]).unwrap();
+        assert!(!reading.whole());
+        for message in &messages[1..] {
+            reading.chunk(message).unwrap();
+        }
+        assert!(reading.whole());
+        assert_eq!(reading.done(), found);
+        let missing = answer(&Fetched::NotFound);
+        assert_eq!(
+            Reading::head(&missing[0]).unwrap().done(),
+            Fetched::NotFound
+        );
+    }
+
+    #[test]
+    fn a_hostile_answer_is_refused() {
+        let messages = answer(&Fetched::Found {
+            content_type: "text/plain".to_owned(),
+            etag: [b'"'; 34],
+            contents: b"abc".to_vec(),
+        });
+        let mut reading = Reading::head(&messages[0]).unwrap();
+        assert_eq!(reading.chunk(b"\x42abcd"), Err(Refused), "past the length");
+        assert_eq!(reading.chunk(b"\x41abc"), Err(Refused), "not a chunk");
+        let mut big = messages[0].clone();
+        big[37..41].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(Reading::head(&big), Err(Refused));
+        let mut kind = messages[0].clone();
+        kind[1] = 7;
+        assert_eq!(Reading::head(&kind), Err(Refused));
+        let half = Reading::head(&messages[0]).unwrap();
+        assert_eq!(half.done(), Fetched::Unavailable);
+    }
+
+    #[test]
+    fn the_bundle_is_a_files_source() {
+        let bytes = super::bundle_bytes();
+        let bundle = Bundle::open(&bytes, &ferrix_sha256::digest(&bytes)).unwrap();
+        let segments = vec!["index.html".to_owned()];
+        let fetched = bundle.fetch(&crate::Fetch {
+            segments: &segments,
+            directory: false,
+            hidden: false,
+            if_none_match: None,
+        });
+        assert!(
+            matches!(fetched, Fetched::Found { ref contents, .. } if contents == b"<h1>home</h1>")
+        );
+    }
 }

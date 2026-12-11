@@ -39,6 +39,30 @@ from = "fg-proxy-selftest"
 to = "usr/lib/ferrgate/test/fg-proxy-selftest"
 mode = "755"
 
+# The MVP's processes as units of a native service (Ferrix's NS-4a rows),
+# which the app test `serve` starts: fg-net, fg-http, fg-files.
+[[package.files]]
+from = "fg-net"
+to = "usr/lib/ferrgate/fg-net"
+mode = "755"
+
+[[package.files]]
+from = "fg-http"
+to = "usr/lib/ferrgate/fg-http"
+mode = "755"
+
+[[package.files]]
+from = "fg-files"
+to = "usr/lib/ferrgate/fg-files"
+mode = "755"
+
+# A test image's program, for the app test `serve`: a client unit in netd's
+# place on fg-net's wire. Never a deployment's.
+[[package.files]]
+from = "fg-test-client"
+to = "usr/lib/ferrgate/test/fg-test-client"
+mode = "755"
+
 [build]
 kind = "cargo"
 
@@ -94,3 +118,16 @@ expect = ["fg-proxy-selftest: upstream request is ferrgate's, the client's forwa
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
+
+# One request served end to end under max by separate processes: fg-net,
+# fg-http and fg-files, each a unit row of one service (tests/serve.rows.toml,
+# test-app's `rows`, in this test's image alone), and a test client unit on
+# fg-net's wire in netd's place until NS-6a steers ports.
+[[test]]
+name = "serve"
+guest = "sleep 30"
+expect = ["fg-files start 0: bundle opened by its digest", "fg-http start 0: rings joined with fg-net", "fg-net start 0: rings joined with fg-http", "fg-test-client: GET / answered HTTP/1.1 200 OK through fg-net, fg-http and fg-files"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+rows = "tests/serve.rows.toml"

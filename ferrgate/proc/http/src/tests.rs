@@ -1,4 +1,4 @@
-use ferrgate_bundle::{Source, build};
+use ferrgate_bundle::{Bundle, Source, build};
 
 use super::*;
 
@@ -22,8 +22,12 @@ fn bundle_bytes() -> Vec<u8> {
 }
 
 fn site(bytes: &[u8], tls: bool) -> Site<'_> {
+    // Leaked: a test's bundle lives as long as the test needs its site.
+    let bundle: &Bundle<'_> = Box::leak(Box::new(
+        Bundle::open(bytes, &ferrix_sha256::digest(bytes)).unwrap(),
+    ));
     Site {
-        bundle: Bundle::open(bytes, &ferrix_sha256::digest(bytes)).unwrap(),
+        files: bundle,
         tls,
         policy: Policy::DEFAULT,
         hidden: false,

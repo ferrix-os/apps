@@ -15,10 +15,25 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+# The process: a unit of the service. Until Ferrix's NS-6a steers ports
+# from netd, its frames come on a `wire` channel link (a test's client unit
+# stands in for netd), and the address is a fixed test lease.
+[[bin]]
+name = "fg-net"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
 # Ferrix's own stack, the value linuxd runs (docs/PROCESSES.md §3.3).
 ferrix-net = { path = "../../../../../lib/network/net" }
 ferrgate-proto.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-ring.workspace = true
+ferrgate-unit.workspace = true
 
 [dev-dependencies]
 ferrgate-bundle.workspace = true

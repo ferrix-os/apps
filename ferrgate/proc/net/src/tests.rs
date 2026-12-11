@@ -142,8 +142,9 @@ impl World {
             moved = true;
         }
         let digest = ferrix_sha256::digest(&self.bundle);
+        let bundle = Bundle::open(&self.bundle, &digest).unwrap();
         let site = Site {
-            bundle: Bundle::open(&self.bundle, &digest).unwrap(),
+            files: &bundle,
             tls: false,
             policy: Policy::DEFAULT,
             hidden: false,

@@ -1,0 +1,16 @@
+[package]
+name = "ferrgate-unit"
+description = "A ferrgate process as a unit of a native service: its start from the partition manager read, its channel ends by name, the clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-proto.workspace = true
+ferrgate-ring.workspace = true
+ferrgate-shm.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }

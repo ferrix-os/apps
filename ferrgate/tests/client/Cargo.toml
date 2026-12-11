@@ -1,0 +1,23 @@
+[package]
+name = "ferrgate-test-client"
+description = "A test image of a client: a unit of the test service, on fg-net's wire link in netd's place, asking ferrgate for a page over its own TCP/IP stack. Never in a deployment."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-test-client"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrix-net = { path = "../../../../../lib/network/net" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true

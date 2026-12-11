@@ -3,7 +3,7 @@
 //!
 //! Requests are read by `ferrgate-http1`'s parser one at a time and answered
 //! in order. The MVP's static route answers `GET` and `HEAD` from the sealed
-//! bundle through `fg-files`'s answer ([`ferrgate_files::answer`]), with the
+//! files `fg-files` answers ([`ferrgate_files::Files`]), with the
 //! secure headers of `docs/SECURITY.md` §2; any other method is 405 with
 //! `Allow`. A request with a body the route will not take is refused with
 //! 413 and the connection closed, never by reading the body and dropping it.
@@ -20,8 +20,7 @@ pub mod endpoint;
 
 use alloc::vec::Vec;
 
-use ferrgate_bundle::Bundle;
-use ferrgate_files::{Answer, Fetch};
+use ferrgate_files::{Fetch, Fetched, Files};
 use ferrgate_http1::response::{self, Body, Context, Origin, Persist, Policy, Response};
 use ferrgate_http1::{
     Event, Framing, HttpDate, Method, Options, Refusal, RequestHead, RequestParser, Version,
@@ -31,10 +30,11 @@ use ferrgate_http1::{
 pub const KEEPALIVE_REQUESTS: u32 = 1000;
 
 /// What a static site serves, and how.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Site<'a> {
-    /// The bundle.
-    pub bundle: Bundle<'a>,
+    /// Where its files come from: `fg-files` over its channel, or a bundle
+    /// in this process.
+    pub files: &'a dyn Files,
     /// Whether the connection is TLS: the secure headers it gets.
     pub tls: bool,
     /// The secure headers' values.
@@ -128,12 +128,26 @@ impl Connection {
             hidden: site.hidden,
             if_none_match: head.field("if-none-match"),
         };
-        let written = match ferrgate_files::answer(&site.bundle, &fetch) {
-            Answer::Found { file, etag } => {
-                found(&file, &etag, site, date, persist, head_only, out)
-            }
-            Answer::NotModified { etag } => not_modified(&etag, site, date, persist, out),
-            Answer::NotFound => error(404, site, date, persist, head_only, out),
+        let written = match site.files.fetch(&fetch) {
+            Fetched::Found {
+                content_type,
+                etag,
+                contents,
+            } => found(
+                &Served {
+                    content_type: &content_type,
+                    contents: &contents,
+                    etag: &etag,
+                },
+                site,
+                date,
+                persist,
+                head_only,
+                out,
+            ),
+            Fetched::NotModified { etag } => not_modified(&etag, site, date, persist, out),
+            Fetched::NotFound => error(404, site, date, persist, head_only, out),
+            Fetched::Unavailable => error(503, site, date, persist, head_only, out),
         };
         self.finish(written, persist);
     }
@@ -165,9 +179,15 @@ impl Connection {
 }
 
 /// A file, 200.
+/// A file being answered.
+struct Served<'b> {
+    content_type: &'b str,
+    contents: &'b [u8],
+    etag: &'b [u8; 34],
+}
+
 fn found(
-    file: &ferrgate_bundle::File<'_>,
-    etag: &[u8; 34],
+    file: &Served<'_>,
     site: &Site<'_>,
     date: &HttpDate,
     persist: Persist,
@@ -176,7 +196,7 @@ fn found(
 ) -> Result<(), Refusal> {
     let mut response = Response::new(200);
     response.add("content-type", file.content_type.as_bytes())?;
-    response.add("etag", etag)?;
+    response.add("etag", file.etag)?;
     let html = file.content_type.starts_with("text/html");
     response.secure(
         &site.policy,

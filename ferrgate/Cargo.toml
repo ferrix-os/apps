@@ -31,6 +31,7 @@ members = [
     "proc/http",
     "proc/net",
     "proc/shm",
+    "proc/unit",
     "proc/super",
     "tools/bundle",
     "lib/keyproto",
@@ -43,6 +44,7 @@ members = [
     "tests/guest-glue",
     "tests/guest-tls",
     "tests/guest-proxy",
+    "tests/client",
 ]
 
 [workspace.package]
@@ -64,6 +66,7 @@ ferrgate-heap = { path = "proc/heap" }
 ferrgate-files = { path = "proc/files" }
 ferrgate-http = { path = "proc/http" }
 ferrgate-shm = { path = "proc/shm" }
+ferrgate-unit = { path = "proc/unit" }
 ferrgate-keyproto = { path = "lib/keyproto" }
 ferrgate-crypto = { path = "crypto/crypto" }
 ferrgate-provider-a = { path = "crypto/provider-a" }

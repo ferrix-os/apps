@@ -121,6 +121,13 @@ fn walk(
     Ok(())
 }
 
+/// A bundle's digest: the SHA-256 of its bytes, which the configuration
+/// names it by.
+#[must_use]
+pub fn digest(bytes: &[u8]) -> [u8; 32] {
+    ferrix_sha256::digest(bytes)
+}
+
 /// A digest in lower-case hex.
 #[must_use]
 pub fn hex(digest: &[u8; 32]) -> String {

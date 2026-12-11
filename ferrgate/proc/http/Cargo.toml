@@ -13,13 +13,26 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+# The process: a unit of the service, between fg-net's (or fg-tls's) rings
+# and fg-files' channel.
+[[bin]]
+name = "fg-http"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
-ferrgate-bundle.workspace = true
 ferrgate-files.workspace = true
 ferrgate-http1.workspace = true
 ferrgate-proto.workspace = true
 ferrgate-ring.workspace = true
 
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true
+
 [dev-dependencies]
+ferrgate-bundle.workspace = true
 ferrgate-stage.workspace = true
 ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }

@@ -1,0 +1,59 @@
+# The app test `serve`'s service (Ferrix's test-app `rows`, honoured in that
+# test's image alone): ferrgate's processes, each a unit row of one service,
+# restarted whole when any ends (NS-4a), and a test client in netd's place on
+# fg-net's wire until NS-6a steers ports. gen-partitions.py's form; images are
+# paths of the package.
+
+[[partition]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "http"
+image = "usr/lib/ferrgate/fg-http"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "client"
+image = "usr/lib/ferrgate/test/fg-test-client"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[link]]
+from = "client"
+to = "net"
+kind = "channel"
+name = "wire"
+
+[[link]]
+from = "net"
+to = "http"
+kind = "channel"
+name = "plain"
+
+[[link]]
+from = "http"
+to = "files"
+kind = "channel"
+name = "files"

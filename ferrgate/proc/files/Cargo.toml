@@ -12,9 +12,27 @@ publish.workspace = true
 [lib]
 path = "src/lib.rs"
 
+# The process: a unit of the service, answering fg-http's fetches from the
+# bundle. Its site is the test site (tests/site), built into a bundle by the
+# host's bundle builder at build time, until a handed data image carries a
+# deployment's (Ferrix's NS-5a).
+[[bin]]
+name = "fg-files"
+path = "src/main.rs"
+test = false
+bench = false
+
 [dependencies]
 ferrgate-bundle.workspace = true
 ferrgate-pathrules.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true
+
+[build-dependencies]
+ferrgate-bundle-tool = { path = "../../tools/bundle" }
 
 [dev-dependencies]
 ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }

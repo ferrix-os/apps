@@ -101,7 +101,7 @@ pub fn run() -> Vec<Check> {
         return checks;
     };
     let site = Site {
-        bundle,
+        files: &bundle,
         tls: false,
         policy: Policy::DEFAULT,
         hidden: false,
