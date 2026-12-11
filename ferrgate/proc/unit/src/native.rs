@@ -127,6 +127,10 @@ impl Bell {
     /// Sleep until a message is on one of `links` (by its place, as in
     /// [`Bell::new`]) or `deadline` passes: a ceiling, never the latency.
     pub fn wait(&mut self, links: &[&Channel<Kernel>], deadline: u64) {
+        // A link past the bell's count would never be armed: grow to it.
+        if self.armed.len() < links.len() {
+            self.armed.resize(links.len(), false);
+        }
         for (at, link) in links.iter().enumerate() {
             if let Some(armed) = self.armed.get_mut(at)
                 && !*armed

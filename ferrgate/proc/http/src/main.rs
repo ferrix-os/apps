@@ -221,7 +221,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .iter()
         .map(|listener| listener.redirect_to_https)
         .collect();
-    let Ok(mut bell) = Bell::new(peers.len()) else {
+    // Its plain links, and fg-proxy's.
+    let Ok(mut bell) = Bell::new(peers.len().saturating_add(1)) else {
         ferrix_rt::notice!("fg-http: no bell");
         return 6;
     };
