@@ -16,6 +16,7 @@ extern crate alloc;
 
 use alloc::sync::Arc;
 use alloc::vec;
+use alloc::vec::Vec;
 use core::time::Duration;
 
 use ferrgate_crypto::{Random, RandomFailed};
