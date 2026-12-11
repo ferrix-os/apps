@@ -19,6 +19,7 @@ service ferrgate: restarts 2, debug-log rate 1024 bytes a second
     channel proxy: to ferrgate-proxy
   unit ferrgate-files: image usr/lib/ferrgate/fg-files, promise 4194304 bytes, limit 33554432 bytes
     handed data etc/ferrgate/ferrgate.toml
+    handed data etc/ferrgate/site.fgb
   unit ferrgate-proxy: image usr/lib/ferrgate/fg-proxy, promise 4194304 bytes, limit 33554432 bytes
     handed data etc/ferrgate/ferrgate.toml
     channel sock: to ferrgate-net
