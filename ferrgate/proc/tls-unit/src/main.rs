@@ -39,7 +39,7 @@ const LEAF: &str = include_str!("../../tls/tests/data/leaf.pem");
 /// The test CA.
 const CA: &str = include_str!("../../tls/tests/data/ca.pem");
 /// The leaf key's id at `fg-keys`.
-const KEY: u32 = 1;
+const KEY: ferrgate_keyproto::KeyId = 1;
 /// The rings' capacity.
 const RING: usize = 65_536;
 /// The longest idle wait.
