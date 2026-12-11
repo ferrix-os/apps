@@ -95,6 +95,13 @@ from = "fg-test-client-tls"
 to = "usr/lib/ferrgate/test/fg-test-client-tls"
 mode = "755"
 
+# A test image's program, for the app test `soak`: a client asking on 1000
+# connections one after another. Never a deployment's.
+[[package.files]]
+from = "fg-test-client-soak"
+to = "usr/lib/ferrgate/test/fg-test-client-soak"
+mode = "755"
+
 [[package.files]]
 from = "fg-keys-test"
 to = "usr/lib/ferrgate/test/fg-keys-test"
@@ -317,6 +324,25 @@ profiles = ["max"]
 memory = "2048"
 timeout = "600"
 service = "tests/https.service.toml"
+
+# fg-net's memory stays flat however many connections it serves (finding
+# FG-F1: the N150's fg-net ended on `memory allocation of 2097152 bytes
+# failed` after some 85 connections through a relay, three starts running,
+# and the service stayed down). The https units with the demo site
+# (tests/soak.service.toml), each at its 32 MiB limit; the client asks on 1000
+# connections one after another with 20 idle connections held, cuts 20
+# handshakes part-way, and opens 140 connections, 14 at a time, that pipeline a thousand
+# requests each and read nothing (fg-net resets each past 1 MiB waiting).
+# Every GET answered 200 and the service never restarted; fg-net says its
+# heap's high water as it goes.
+[[test]]
+name = "soak"
+guest = "sleep 30"
+expect = ["fg-test-client-soak: 1000 sequential HTTPS connections all answered 200 with 20 idle held, 20 handshakes cut and 140 clients that read nothing; the service never restarted"]
+profiles = ["max"]
+memory = "2048"
+timeout = "900"
+service = "tests/soak.service.toml"
 
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
 # behind fg-http (tests/proxy-https.service.toml). The client's `GET /app/hello`,

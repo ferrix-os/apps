@@ -31,6 +31,11 @@ struct State {
     arena_taken: bool,
     /// Bytes mapped beyond the arena.
     mapped: usize,
+    /// Bytes handed out now, by their classes' sizes, and the most ever.
+    in_use: usize,
+    high: usize,
+    /// Requests refused: past the largest class, or no chunk left.
+    refused: usize,
 }
 
 impl State {
@@ -111,7 +116,39 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     end: 0,
     arena_taken: false,
     mapped: 0,
+    in_use: 0,
+    high: 0,
+    refused: 0,
 }));
+
+/// What the heap holds: bytes handed out now and at most, bytes taken from
+/// the system (the arena and mapped chunks), and requests refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// Bytes handed out now, by class size.
+    pub in_use: usize,
+    /// The most ever handed out at once.
+    pub high: usize,
+    /// Bytes taken from the system: the arena once used, and every chunk.
+    pub taken: usize,
+    /// Requests refused.
+    pub refused: usize,
+}
+
+/// The heap's usage now.
+#[must_use]
+pub fn usage() -> Usage {
+    // SAFETY: one thread; no other reference to the state lives now.
+    let state = unsafe { &*HEAP.0.get() };
+    Usage {
+        in_use: state.in_use,
+        high: state.high,
+        taken: state
+            .mapped
+            .saturating_add(if state.arena_taken { ARENA } else { 0 }),
+        refused: state.refused,
+    }
+}
 
 // SAFETY: a block handed out is live, unshared and of at least the layout's
 // size and alignment until it comes back through `dealloc`: chunks are
@@ -122,17 +159,29 @@ unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: one thread; no other reference to the state lives now.
         let state = unsafe { &mut *self.0.get() };
-        match class_of(layout.size(), layout.align()) {
-            Some((class, size)) => state.take(class, size),
+        let taken = match class_of(layout.size(), layout.align()) {
+            Some((class, size)) => {
+                let object = state.take(class, size);
+                if !object.is_null() {
+                    state.in_use = state.in_use.saturating_add(size);
+                    state.high = state.high.max(state.in_use);
+                }
+                object
+            }
             None => ptr::null_mut(),
+        };
+        if taken.is_null() {
+            state.refused = state.refused.saturating_add(1);
         }
+        taken
     }
 
     unsafe fn dealloc(&self, object: *mut u8, layout: Layout) {
         // SAFETY: one thread; no other reference to the state lives now.
         let state = unsafe { &mut *self.0.get() };
-        if let Some((class, _)) = class_of(layout.size(), layout.align()) {
+        if let Some((class, size)) = class_of(layout.size(), layout.align()) {
             state.release(class, object);
+            state.in_use = state.in_use.saturating_sub(size);
         }
     }
 }

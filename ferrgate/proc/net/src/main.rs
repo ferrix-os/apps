@@ -370,6 +370,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         record,
         refused_said: 0,
         refused_at: 0,
+        heap_said: 0,
+        heap_at: 0,
     };
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
@@ -448,6 +450,9 @@ struct State {
     /// Refusals already said, and when the next line may be.
     refused_said: u64,
     refused_at: u64,
+    /// The heap's high water last said, and when the next line may be.
+    heap_said: usize,
+    heap_at: u64,
 }
 
 impl State {
@@ -500,6 +505,29 @@ impl State {
         Ok(moved)
     }
 
+    /// The heap's use, when its high water rose by 256 KiB since last said,
+    /// and once a minute: at most a line every 10 s.
+    fn say_heap(&mut self, millis: u64) {
+        if millis < self.heap_at {
+            return;
+        }
+        let usage = ferrgate_heap::usage();
+        let risen = usage.high >= self.heap_said.saturating_add(262_144);
+        let minute = millis >= self.heap_at.saturating_add(50_000);
+        if !risen && !minute && self.heap_said != 0 {
+            return;
+        }
+        ferrix_rt::notice!(
+            "fg-net heap: {} KiB in use, high water {} KiB, {} KiB taken of the unit's limit, {} request(s) refused",
+            usage.in_use / 1024,
+            usage.high / 1024,
+            usage.taken / 1024,
+            usage.refused
+        );
+        self.heap_said = usage.high.max(1);
+        self.heap_at = millis.saturating_add(10_000);
+    }
+
     /// Connections idle past [`IDLE`] closed, each peer told `Timeout`.
     fn reap(&mut self, millis: u64) -> bool {
         let mut quiet = self.net.idle(millis, IDLE);
@@ -515,6 +543,7 @@ impl State {
             self.refused_said = refused;
             self.refused_at = millis.saturating_add(10_000);
         }
+        self.say_heap(millis);
         for &id in &quiet {
             for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
                 .into_iter()

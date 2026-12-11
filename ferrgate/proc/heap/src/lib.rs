@@ -16,6 +16,9 @@
 #[cfg(target_os = "none")]
 mod global;
 
+#[cfg(target_os = "none")]
+pub use global::{Usage, usage};
+
 /// The smallest class, in bytes: room for the free list's link.
 pub const SMALLEST: usize = 16;
 /// The largest class, in bytes.

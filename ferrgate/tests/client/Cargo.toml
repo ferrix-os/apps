@@ -23,6 +23,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "fg-test-client-soak"
+path = "src/soak.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "fg-test-upstream"
 path = "src/upstream.rs"
 test = false

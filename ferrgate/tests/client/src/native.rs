@@ -334,6 +334,84 @@ impl Wire {
         }
     }
 
+    /// A handshake cut: a connection to port 443, the first `part` bytes of
+    /// `client`'s ClientHello sent, then closed without a word more.
+    pub fn cut(&mut self, client: &mut Client, part: usize) {
+        let socket = self.connect(443);
+        let _ = client.step();
+        let mut hello: Vec<u8> = client
+            .outgoing
+            .get(..part.min(client.outgoing.len()))
+            .unwrap_or(&[])
+            .to_vec();
+        let deadline = now().saturating_add(1_000_000_000);
+        while now() < deadline && !hello.is_empty() {
+            self.pump();
+            let _ = self.send(socket, &mut hello);
+            self.idle();
+        }
+        self.close(socket);
+    }
+
+    /// Clients that ask and read nothing: a TLS 1.3 handshake on port 443
+    /// for each, then `count` copies of `request` pipelined on every one at
+    /// once, their receive windows left to fill, for `millis`; then all
+    /// closed. How many handshakes ended.
+    pub fn flood(&mut self, clients: &mut [Client], request: &[u8], count: usize, millis: u64) -> usize {
+        let mut chunk = vec![0_u8; 4096];
+        let mut open: Vec<(SocketId, Vec<u8>)> = Vec::new();
+        for client in clients.iter_mut() {
+            let socket = self.connect(443);
+            let deadline = now().saturating_add(ASK);
+            // The handshake: read until it ends.
+            while now() < deadline && !client.established {
+                self.pump();
+                if client.step().is_err() {
+                    break;
+                }
+                let mut outgoing = core::mem::take(&mut client.outgoing);
+                let _ = self.send(socket, &mut outgoing);
+                client.outgoing = outgoing;
+                match self.stack.recv(socket, &mut chunk, false) {
+                    Ok(received) if received.bytes > 0 => {
+                        client
+                            .incoming
+                            .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
+                        continue;
+                    }
+                    Ok(_) | Err(Error::WouldBlock) => {}
+                    Err(_) => break,
+                }
+                self.idle();
+            }
+            if !client.established {
+                self.close(socket);
+                continue;
+            }
+            let mut all = Vec::new();
+            for _ in 0..count {
+                all.extend_from_slice(request);
+            }
+            client.send = all;
+            let _ = client.step();
+            open.push((socket, core::mem::take(&mut client.outgoing)));
+        }
+        // Sent, and never read: the windows fill and stay full.
+        let until = now().saturating_add(millis.saturating_mul(1_000_000));
+        while now() < until {
+            self.pump();
+            for (socket, outgoing) in &mut open {
+                let _ = self.send(*socket, outgoing);
+            }
+            self.idle();
+        }
+        let established = open.len();
+        for (socket, _) in open {
+            self.close(socket);
+        }
+        established
+    }
+
     /// How many idle connections it holds.
     #[must_use]
     pub fn holding(&self) -> usize {
