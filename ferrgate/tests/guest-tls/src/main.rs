@@ -73,9 +73,19 @@ impl KeyChannel for LocalHolder {
     }
 }
 
-/// Write a line to standard output.
+/// Write a line to standard output. The line is copied to the stack first:
+/// it is often on the heap, in VMOs this program mapped with native calls,
+/// which the Linux side that serves `write` does not read (the first run under
+/// max, d11t-tls-max-3, printed blanks of the lines' lengths).
 fn say(line: &str) {
-    let _ = ferrix_rt::linux::write(1, line.as_bytes());
+    let mut buffer = [0_u8; 256];
+    for chunk in line.as_bytes().chunks(buffer.len() - 1) {
+        let length = chunk.len();
+        if let Some(head) = buffer.get_mut(..length) {
+            head.copy_from_slice(chunk);
+        }
+        let _ = ferrix_rt::linux::write(1, buffer.get(..length).unwrap_or_default());
+    }
     let _ = ferrix_rt::linux::write(1, b"\n");
 }
 
