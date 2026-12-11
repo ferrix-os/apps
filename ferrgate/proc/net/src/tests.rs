@@ -338,32 +338,10 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
     }];
     let mut world = World::with(plan);
     let left: Vec<SocketId> = (0..16).map(|_| world.connect(80)).collect();
-    assert_eq!(world.net.open(), 16);
-    // The seventeenth is closed at once.
-    let refused = world.connect(80);
-    world
-        .client
-        .send(
-            refused,
-            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
-            None,
-            world.now,
-        )
-        .ok();
     world.settle();
-    assert!(world.drain(refused).is_empty());
     assert_eq!(world.net.open(), 16);
-    // Not yet idle: nothing is closed.
-    assert!(world.net.idle(world.now, 60_000).is_empty());
-    // A minute later, every one of them is.
-    world.now += 60_001;
-    let quiet = world.net.idle(world.now, 60_000);
-    assert_eq!(quiet.len(), 16);
-    for id in &quiet {
-        world.http.remove(id);
-    }
-    assert_eq!(world.net.open(), 0);
-    world.settle();
+    // The seventeenth, a good client, is served at once: the oldest idle
+    // connection gives way.
     let good = world.connect(80);
     world
         .client
@@ -372,14 +350,20 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
     world.settle();
     let answer = String::from_utf8(world.drain(good)).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert_eq!(world.net.open(), 16);
+    // Past the listener's idle timeout every idle one is closed.
+    world.now += 15_001;
+    let quiet = world.net.idle(world.now, 60_000);
+    assert_eq!(quiet.len(), 16);
+    assert_eq!(world.net.open(), 0);
     drop(left);
 }
 
 #[test]
-fn a_connection_moving_bytes_is_not_idle() {
+fn a_keep_alive_connection_is_closed_at_its_idle_timeout_and_not_before() {
     let mut world = World::new();
     let socket = world.connect(80);
-    world.now += 59_000;
+    world.now += 14_000;
     world
         .client
         .send(
@@ -395,9 +379,12 @@ fn a_connection_moving_bytes_is_not_idle() {
             .unwrap()
             .starts_with("HTTP/1.1 200 OK")
     );
-    world.now += 59_000;
+    // Bytes moved: its quiet time starts again.
+    world.now += 14_000;
     assert!(world.net.idle(world.now, 60_000).is_empty());
     assert_eq!(world.net.open(), 1);
+    world.now += 1_001;
+    assert_eq!(world.net.idle(world.now, 60_000).len(), 1);
 }
 
 #[test]
