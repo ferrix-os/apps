@@ -73,6 +73,7 @@ impl Service {
                 let state = StateBody {
                     sealed: self.slots[usize::from(slot)].is_some(),
                     pcrs,
+                    epoch: 0,
                 };
                 let bytes = state.encode();
                 body[..bytes.len()].copy_from_slice(&bytes);
@@ -81,7 +82,7 @@ impl Service {
                     payload: &body[..bytes.len()],
                 }
             }
-            Request::Unseal { slot } => match &self.slots[usize::from(slot)] {
+            Request::Unseal { slot, .. } => match &self.slots[usize::from(slot)] {
                 None => Answer::bare(Status::Empty),
                 Some(_) if self.withheld => Answer::bare(Status::NotReleased),
                 Some(secret) => {
@@ -96,6 +97,7 @@ impl Service {
                 slot,
                 replace,
                 secret,
+                ..
             } => {
                 let place = &mut self.slots[usize::from(slot)];
                 if place.is_some() && !replace {
@@ -105,6 +107,7 @@ impl Service {
                     Answer::bare(Status::Done)
                 }
             }
+            Request::RaiseEpoch { .. } => Answer::bare(Status::Refused),
             Request::Random { count } => {
                 for byte in &mut body[..usize::from(count)] {
                     self.counter = self.counter.wrapping_add(1);
@@ -287,6 +290,38 @@ fn an_answer_that_is_not_one_or_not_done_is_an_error() {
     assert_eq!(tpm.state(0), Ok(SlotState::Empty));
     assert_eq!(tpm.unseal(0), Err(TpmError));
     assert_eq!(tpm.last, Some(Status::Empty));
+}
+
+#[test]
+fn an_update_key_and_an_approval_go_with_the_seal_and_the_unseal() {
+    let key = [0x5a_u8; ferrix_tpmlink::KEY_BYTES];
+    let mut approval = [0x11_u8; ferrix_tpmlink::APPROVAL_BYTES];
+    approval[..8].copy_from_slice(APPROVAL_MAGIC);
+    let mut key_file = KEY_MAGIC.to_vec();
+    key_file.extend_from_slice(&key);
+    let config: &[u8] = b"[ferrgate]";
+    let (found_key, found_approval) =
+        update_files([config, key_file.as_slice(), approval.as_slice()]);
+    assert_eq!(found_key, Some(key));
+    assert_eq!(found_approval, Some(approval));
+    assert_eq!(update_files([config]), (None, None));
+
+    let mut service = Service::default();
+    let mut tpm = LinkTpm::new(Wire(&mut service));
+    tpm.update_key = found_key;
+    tpm.approval = found_approval;
+    tpm.seal(0, &[9; 32]).unwrap();
+    let _ = tpm.unseal(0);
+    let seal = &service.asked[0];
+    assert_eq!(seal[0], 3);
+    assert_eq!(
+        seal[4] & ferrix_tpmlink::FLAG_UPDATE_KEY,
+        ferrix_tpmlink::FLAG_UPDATE_KEY
+    );
+    assert_eq!(&seal[8..8 + ferrix_tpmlink::KEY_BYTES], &key[..]);
+    let unseal = &service.asked[1];
+    assert_eq!(unseal[0], 2);
+    assert_eq!(&unseal[8..], &approval[..]);
 }
 
 #[test]

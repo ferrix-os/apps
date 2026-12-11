@@ -30,7 +30,7 @@ key = "test-key"
 [[service]]
 name = "files"
 kind = "static"
-digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
+digest = "1f7b9cb46b0caa4e6b8ecbd4c95d9956676c270bfd16d2798cbbb32596d821af"
 
 [[router]]
 name = "site"

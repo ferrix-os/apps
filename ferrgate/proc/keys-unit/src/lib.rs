@@ -37,8 +37,8 @@ use ferrgate_keys::backend::KeyBackend;
 use ferrgate_keys::provision::{ProvisionError, SlotState, Tpm, TpmError, provision};
 use ferrgate_keys::{ClientId, Grant, HeldKey, Holder, Purpose};
 use ferrix_tpmlink::{
-    ANSWER_MOST, Answer, DIGEST, RANDOM_MOST, REQUEST_MOST, Request, SLOTS, STATE_PCRS, StateBody,
-    Status,
+    ANSWER_MOST, APPROVAL_BYTES, Answer, DIGEST, KEY_BYTES, RANDOM_MOST, REQUEST_MOST, Request,
+    SLOTS, STATE_PCRS, StateBody, Status,
 };
 use zeroize::Zeroizing;
 
@@ -76,6 +76,41 @@ pub struct LinkTpm<L> {
     /// This boot's PCR 4, 7 and 9, from the slot's state, for the log: an
     /// operator sees which changed when a seal is not released.
     pub pcrs: Option<[[u8; DIGEST]; STATE_PCRS]>,
+    /// The slot's epoch counter, from its state: 0 when it is not defined.
+    pub epoch: u64,
+    /// The operator's update key (its public point): a new key is sealed under
+    /// it, so that an image the operator approves unseals it (Ferrix's NS-14,
+    /// `TPM-SEALED-KEYS.md` §14), instead of to this boot's PCR 9 alone.
+    pub update_key: Option<[u8; KEY_BYTES]>,
+    /// The operator's approval of this image, which an unseal under an update
+    /// key needs.
+    pub approval: Option<[u8; APPROVAL_BYTES]>,
+}
+
+/// An update key file's first bytes (Ferrix's `xtask tpm-approve`): x and y follow.
+pub const KEY_MAGIC: &[u8; 8] = b"FXUPDKEY";
+/// An approval's first bytes (Ferrix's `ferrix_tpm2::policy::APPROVAL_MAGIC`).
+pub const APPROVAL_MAGIC: &[u8; 8] = b"FXAPPRV\x01";
+
+/// The update key and the approval among a unit's handed files, told apart by
+/// their first bytes: a file that is neither is not theirs.
+#[must_use]
+pub fn update_files<'a>(
+    files: impl IntoIterator<Item = &'a [u8]>,
+) -> (Option<[u8; KEY_BYTES]>, Option<[u8; APPROVAL_BYTES]>) {
+    let (mut key, mut approval) = (None, None);
+    for bytes in files {
+        if let Some(rest) = bytes.strip_prefix(&KEY_MAGIC[..]) {
+            key = rest
+                .get(..KEY_BYTES)
+                .and_then(|point| point.try_into().ok());
+        } else if bytes.starts_with(APPROVAL_MAGIC) {
+            approval = bytes
+                .get(..APPROVAL_BYTES)
+                .and_then(|whole| whole.try_into().ok());
+        }
+    }
+    (key, approval)
 }
 
 impl<L: Link> LinkTpm<L> {
@@ -85,6 +120,9 @@ impl<L: Link> LinkTpm<L> {
             link,
             last: None,
             pcrs: None,
+            epoch: 0,
+            update_key: None,
+            approval: None,
         }
     }
 
@@ -127,6 +165,7 @@ impl<L: Link> Tpm for LinkTpm<L> {
             StateBody::decode(payload).map_err(|_| TpmError)
         })?;
         self.pcrs = Some(body.pcrs);
+        self.epoch = body.epoch;
         // Whether a sealed slot is released is the unseal's answer
         // (`Status::NotReleased`), not the state's.
         Ok(if body.sealed {
@@ -138,18 +177,23 @@ impl<L: Link> Tpm for LinkTpm<L> {
 
     fn unseal(&mut self, slot: u32) -> Result<Zeroizing<Vec<u8>>, TpmError> {
         let slot = link_slot(slot)?;
-        self.call(&Request::Unseal { slot }, |payload| {
-            Ok(Zeroizing::new(payload.to_vec()))
-        })
+        let approval = self.approval;
+        let request = Request::Unseal {
+            slot,
+            approval: approval.as_ref().map(|whole| &whole[..]),
+        };
+        self.call(&request, |payload| Ok(Zeroizing::new(payload.to_vec())))
     }
 
     fn seal(&mut self, slot: u32, payload: &[u8]) -> Result<(), TpmError> {
         let slot = link_slot(slot)?;
         // Never `replace`: a slot that holds a key keeps it; replacing is the
         // operator's, through the unit's public `replace-sealed-<slot>` file.
+        let key = self.update_key;
         let request = Request::Seal {
             slot,
             replace: false,
+            update_key: key.as_ref().map(|point| &point[..]),
             secret: payload,
         };
         self.call(&request, |_| Ok(()))
