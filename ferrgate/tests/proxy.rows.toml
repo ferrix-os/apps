@@ -1,0 +1,127 @@
+# The app test `proxy-https`'s service (Ferrix's test-app `rows`, honoured
+# in that test's image alone): the `https` service and fg-proxy behind
+# fg-http on the `proxy` link. fg-proxy's upstream connections are fg-net's,
+# asked for on the `sock` link and to the plan's upstream alone; the
+# upstream is a test unit on fg-net's `uplink` wire, with a stack of its own
+# at 10.0.3.2, until netd routes outbound connections (NS-6a).
+# gen-partitions.py's form; images are paths of the package.
+
+[[partition]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "http"
+image = "usr/lib/ferrgate/fg-http"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "keys"
+image = "usr/lib/ferrgate/test/fg-keys-test"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "tls"
+image = "usr/lib/ferrgate/fg-tls"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "proxy"
+image = "usr/lib/ferrgate/fg-proxy"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "upstream"
+image = "usr/lib/ferrgate/test/fg-test-upstream"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[partition]]
+name = "client"
+image = "usr/lib/ferrgate/test/fg-test-client-tls"
+role = "service"
+app = "ferrgate"
+reserve_pages = 1024
+limit_bytes = 33554432
+restarts = 2
+
+[[link]]
+from = "client"
+to = "net"
+kind = "channel"
+name = "wire"
+
+[[link]]
+from = "net"
+to = "tls"
+kind = "channel"
+name = "cipher"
+
+[[link]]
+from = "tls"
+to = "http"
+kind = "channel"
+name = "plain"
+
+[[link]]
+from = "tls"
+to = "keys"
+kind = "channel"
+name = "keys"
+
+[[link]]
+from = "http"
+to = "files"
+kind = "channel"
+name = "files"
+
+[[link]]
+from = "http"
+to = "proxy"
+kind = "channel"
+name = "proxy"
+
+[[link]]
+from = "proxy"
+to = "net"
+kind = "channel"
+name = "sock"
+
+[[link]]
+from = "upstream"
+to = "net"
+kind = "channel"
+name = "uplink"

@@ -169,6 +169,24 @@ pub enum Message {
         /// Whether cleanly.
         graceful: bool,
     },
+    /// `fg-proxy` to `fg-net`: open a TCP connection to `to`, one of the
+    /// plan's upstreams (an outbound connection is a capability, PROCESSES.md
+    /// §3.3); its bytes then go on the link's rings under `connection`, the
+    /// id `fg-proxy` chose. Anything not in the plan is answered `Closed`
+    /// with [`Why::Refused`].
+    Connect {
+        /// The id the asker gives it.
+        connection: u32,
+        /// The upstream.
+        to: Endpoint,
+    },
+    /// `fg-net` to `fg-proxy`: the connection is established.
+    Connected {
+        /// Its id.
+        connection: u32,
+        /// The address and port it left from.
+        local: Endpoint,
+    },
     /// The reader of a ring to its writer, with the ring's VMO as the
     /// message's one handle: map it and write into it (`docs/PROCESSES.md`
     /// §4.3, a ring made and charged by its reader).
@@ -221,6 +239,8 @@ mod tag {
     pub(super) const CLOSE: u8 = 7;
     pub(super) const CREDIT: u8 = 8;
     pub(super) const RING: u8 = 9;
+    pub(super) const CONNECT: u8 = 10;
+    pub(super) const CONNECTED: u8 = 11;
 }
 
 /// A message being written into a buffer.
@@ -381,6 +401,16 @@ pub fn encode(message: &Message, bytes: &mut [u8]) -> Result<usize, Refused> {
             out.put(&connection.to_le_bytes())?;
             out.put(&[u8::from(*graceful)])?;
         }
+        Message::Connect { connection, to } => {
+            out.put(&[tag::CONNECT])?;
+            out.put(&connection.to_le_bytes())?;
+            out.endpoint(to)?;
+        }
+        Message::Connected { connection, local } => {
+            out.put(&[tag::CONNECTED])?;
+            out.put(&connection.to_le_bytes())?;
+            out.endpoint(local)?;
+        }
         Message::Ring { capacity } => {
             out.put(&[tag::RING])?;
             out.put(&capacity.to_le_bytes())?;
@@ -453,6 +483,14 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Refused> {
         tag::CLOSE => Message::Close {
             connection: input.u32()?,
             graceful: input.flag()?,
+        },
+        tag::CONNECT => Message::Connect {
+            connection: input.u32()?,
+            to: input.endpoint()?,
+        },
+        tag::CONNECTED => Message::Connected {
+            connection: input.u32()?,
+            local: input.endpoint()?,
         },
         tag::RING => Message::Ring {
             capacity: input.u32()?,

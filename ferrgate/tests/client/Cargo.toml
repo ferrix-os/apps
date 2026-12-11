@@ -22,6 +22,12 @@ path = "src/https.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "fg-test-upstream"
+path = "src/upstream.rs"
+test = false
+bench = false
+
 [dependencies]
 rustls.workspace = true
 

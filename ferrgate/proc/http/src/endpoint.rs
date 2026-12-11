@@ -30,7 +30,7 @@ pub struct Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     options: Options,
-    connections: BTreeMap<u32, (Connection, bool)>,
+    connections: BTreeMap<u32, (Connection, bool, ferrgate_proto::Endpoint)>,
 }
 
 impl Endpoint {
@@ -56,7 +56,10 @@ impl Endpoint {
         let mut answer = Answer::default();
         match *message {
             Message::Opened {
-                connection, tls, ..
+                connection,
+                tls,
+                peer,
+                ..
             } => {
                 if self.connections.len() >= MOST_CONNECTIONS
                     || self.connections.contains_key(&connection)
@@ -66,8 +69,10 @@ impl Endpoint {
                         graceful: false,
                     });
                 } else {
-                    self.connections
-                        .insert(connection, (Connection::new(self.options.clone()), tls));
+                    self.connections.insert(
+                        connection,
+                        (Connection::new(self.options.clone()), tls, peer),
+                    );
                 }
             }
             Message::Closed { connection, .. } => {
@@ -88,7 +93,7 @@ impl Endpoint {
         date: &HttpDate,
     ) -> Answer {
         let mut answer = Answer::default();
-        let Some((http, tls)) = self.connections.get_mut(&connection) else {
+        let Some((http, tls, peer)) = self.connections.get_mut(&connection) else {
             // Bytes of a connection never opened: the peer is wrong.
             answer.control.push(Message::Close {
                 connection,
@@ -99,7 +104,11 @@ impl Endpoint {
         match kind {
             Kind::Data => {
                 let mut out = Vec::new();
-                let here = Site { tls: *tls, ..*site };
+                let here = Site {
+                    tls: *tls,
+                    peer: Some(*peer),
+                    ..*site
+                };
                 let after = http.receive(payload, &here, date, &mut out);
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer

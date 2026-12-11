@@ -29,6 +29,31 @@ use ferrgate_http1::{
 /// The most requests one connection is answered (`limits.keepalive_requests`).
 pub const KEEPALIVE_REQUESTS: u32 = 1000;
 
+/// A proxied route's upstream as `fg-http` sees it: `fg-proxy`, over its
+/// channel.
+pub trait Proxy {
+    /// The client's whole response to `head` from the client at `peer`, and
+    /// whether to close the connection after it; `None` when `fg-proxy` did
+    /// not answer.
+    fn forward(
+        &self,
+        head: &RequestHead,
+        peer: &ferrgate_proto::Endpoint,
+        tls: bool,
+        persist: Persist,
+    ) -> Option<(Vec<u8>, bool)>;
+}
+
+/// A proxied route: requests whose path's first segment is `prefix` go to
+/// `proxy`.
+#[derive(Clone, Copy)]
+pub struct Route<'a> {
+    /// The path's first segment.
+    pub prefix: &'a str,
+    /// Where they go.
+    pub proxy: &'a dyn Proxy,
+}
+
 /// What a static site serves, and how.
 #[derive(Clone, Copy)]
 pub struct Site<'a> {
@@ -41,6 +66,10 @@ pub struct Site<'a> {
     pub policy: Policy,
     /// Whether hidden names are served.
     pub hidden: bool,
+    /// The proxied route, if the site has one.
+    pub proxy: Option<Route<'a>>,
+    /// The client, once its connection is open.
+    pub peer: Option<ferrgate_proto::Endpoint>,
 }
 
 /// Whether the connection goes on after a turn.
@@ -113,6 +142,15 @@ impl Connection {
             Persist::KeepAlive
         };
         let head_only = head.method == Method::Head;
+        if let Some(route) = site.proxy
+            && head.path.as_ref().is_some_and(|path| {
+                path.segments()
+                    .first()
+                    .is_some_and(|first| first.as_str() == route.prefix)
+            })
+        {
+            return self.proxied(head, site, date, persist, head_only, out);
+        }
         if !matches!(head.method, Method::Get | Method::Head) {
             return self.finish(method_not_allowed(site, date, persist, out), persist);
         }
@@ -153,6 +191,33 @@ impl Connection {
     }
 
     /// After a response: close if it said so or could not be written.
+    /// A request on the proxied route: `fg-proxy`'s answer, or 502 when it
+    /// gave none. A body is not carried yet: 413, as on the static route.
+    fn proxied(
+        &mut self,
+        head: &RequestHead,
+        site: &Site<'_>,
+        date: &HttpDate,
+        persist: Persist,
+        head_only: bool,
+        out: &mut Vec<u8>,
+    ) {
+        if !matches!(head.framing, Framing::None | Framing::Length(0)) {
+            return self.refused_status(413, site, date, head_only, out);
+        }
+        let answered = match (site.proxy, site.peer) {
+            (Some(route), Some(peer)) => route.proxy.forward(head, &peer, site.tls, persist),
+            _ => None,
+        };
+        match answered {
+            Some((bytes, close)) => {
+                out.extend_from_slice(&bytes);
+                self.finish(Ok(()), if close { Persist::Close } else { persist });
+            }
+            None => self.finish(error(502, site, date, persist, head_only, out), persist),
+        }
+    }
+
     fn finish(&mut self, written: Result<(), Refusal>, persist: Persist) {
         if written.is_err() || persist == Persist::Close {
             self.closed = true;

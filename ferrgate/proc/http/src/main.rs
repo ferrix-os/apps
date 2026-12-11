@@ -2,8 +2,9 @@
 //! comes from `fg-net` (a cleartext listener) or `fg-tls` on the rings of
 //! its `plain` link, each connection announced by an `Opened`; its requests
 //! are read strictly and answered, a static route's files fetched from
-//! `fg-files` on the `files` link; the answers go back on the rings. It
-//! holds no key, no file and no socket.
+//! `fg-files` on the `files` link, a proxied route's answers from `fg-proxy`
+//! on the `proxy` link; the answers go back on the rings. It holds no key,
+//! no file and no socket.
 
 #![no_std]
 #![no_main]
@@ -17,10 +18,10 @@ use alloc::vec::Vec;
 
 use ferrgate_files::{Fetch, Fetched, Files, wire};
 use ferrgate_heap as _;
-use ferrgate_http::Site;
 use ferrgate_http::endpoint::Endpoint;
-use ferrgate_http1::response::Policy;
-use ferrgate_http1::{HttpDate, Options};
+use ferrgate_http::{Proxy, Route, Site};
+use ferrgate_http1::response::{Persist, Policy};
+use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Joined, Unit, join, now, read};
@@ -44,23 +45,21 @@ struct Remote {
     link: Channel<Kernel>,
 }
 
-impl Remote {
-    /// The next message, waiting at most to `deadline`.
-    fn next(&self, buffer: &mut [u8], deadline: u64) -> Option<usize> {
-        loop {
-            match read(&self.link, buffer) {
-                Ok(Some((length, _))) => return Some(length),
-                Ok(None) => {}
-                Err(_) => return None,
-            }
-            if now() >= deadline {
-                return None;
-            }
-            let _ = self.link.wait_one(
-                Signals::READABLE | Signals::PEER_CLOSED,
-                Deadline::At(deadline),
-            );
+/// The next message on `link`, waiting at most to `deadline`.
+fn next(link: &Channel<Kernel>, buffer: &mut [u8], deadline: u64) -> Option<usize> {
+    loop {
+        match read(link, buffer) {
+            Ok(Some((length, _))) => return Some(length),
+            Ok(None) => {}
+            Err(_) => return None,
         }
+        if now() >= deadline {
+            return None;
+        }
+        let _ = link.wait_one(
+            Signals::READABLE | Signals::PEER_CLOSED,
+            Deadline::At(deadline),
+        );
     }
 }
 
@@ -79,14 +78,14 @@ impl Files for Remote {
         }
         let deadline = now().saturating_add(FETCH_PATIENCE);
         let mut buffer = vec![0_u8; 65_536];
-        let Some(length) = self.next(&mut buffer, deadline) else {
+        let Some(length) = next(&self.link, &mut buffer, deadline) else {
             return Fetched::Unavailable;
         };
         let Ok(mut reading) = wire::Reading::head(buffer.get(..length).unwrap_or(&[])) else {
             return Fetched::Unavailable;
         };
         while !reading.whole() {
-            let Some(length) = self.next(&mut buffer, deadline) else {
+            let Some(length) = next(&self.link, &mut buffer, deadline) else {
                 return Fetched::Unavailable;
             };
             if reading.chunk(buffer.get(..length).unwrap_or(&[])).is_err() {
@@ -94,6 +93,41 @@ impl Files for Remote {
             }
         }
         reading.done()
+    }
+}
+
+/// How long fg-http waits for fg-proxy's answer: the upstream's first-byte
+/// timeout and a margin (fg-proxy answers 504 at its own deadline).
+const PROXY_PATIENCE: u64 = 40_000_000_000;
+
+/// The proxied route's prefix: `/app/...` goes to fg-proxy.
+const PROXIED: &str = "app";
+
+/// `fg-proxy` over its channel.
+struct RemoteProxy {
+    link: Channel<Kernel>,
+}
+
+impl Proxy for RemoteProxy {
+    fn forward(
+        &self,
+        head: &RequestHead,
+        peer: &ferrgate_proto::Endpoint,
+        tls: bool,
+        persist: Persist,
+    ) -> Option<(Vec<u8>, bool)> {
+        let request = ferrgate_proxy_unit::request(head, peer, tls, persist).ok()?;
+        self.link.write(&request).ok()?;
+        let deadline = now().saturating_add(PROXY_PATIENCE);
+        let mut buffer = vec![0_u8; 65_536];
+        let length = next(&self.link, &mut buffer, deadline)?;
+        let mut reading =
+            ferrgate_proxy_unit::Reading::head(buffer.get(..length).unwrap_or(&[])).ok()?;
+        while !reading.whole() {
+            let length = next(&self.link, &mut buffer, deadline)?;
+            reading.chunk(buffer.get(..length).unwrap_or(&[])).ok()?;
+        }
+        Some((reading.bytes, reading.close_client))
     }
 }
 
@@ -116,17 +150,29 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 3;
         }
     };
-    ferrix_rt::notice!(
-        "fg-http start {}: rings joined with fg-net",
-        unit.generation
-    );
     let remote = Remote { link: files };
+    // The proxied route, when the service has fg-proxy.
+    let proxy = unit.end("proxy").map(|link| RemoteProxy { link });
     let site = Site {
         files: &remote,
         tls: false,
         policy: Policy::DEFAULT,
         hidden: false,
+        proxy: proxy.as_ref().map(|proxy| Route {
+            prefix: PROXIED,
+            proxy,
+        }),
+        peer: None,
     };
+    ferrix_rt::notice!(
+        "fg-http start {}: rings joined{}",
+        unit.generation,
+        if proxy.is_some() {
+            "; /app/ goes to fg-proxy"
+        } else {
+            ""
+        }
+    );
     let Ok(buffer): Result<Box<[u8; MOST_PAYLOAD]>, _> =
         vec![0_u8; MOST_PAYLOAD].into_boxed_slice().try_into()
     else {

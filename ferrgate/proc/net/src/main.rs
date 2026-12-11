@@ -2,8 +2,14 @@
 //! Ferrix's own TCP/IP stack. Frames come and go on its `wire` link: netd's
 //! steered ring once Ferrix's NS-6a lands, a test's client unit until then;
 //! the address is a fixed test lease until netd's `ADDRESS` (NS-6a's
-//! DHCP). A cleartext listener's connections go to `fg-http` on the rings of
-//! the `plain` link, each announced with an `Opened` whose `tls` is false.
+//! DHCP). A TLS listener's connections go to `fg-tls` on the rings of the
+//! `cipher` link, each announced with an `Accepted`; a cleartext listener's
+//! to `fg-http` on the `plain` link, with an `Opened` whose `tls` is false.
+//!
+//! With a `sock` link, `fg-proxy` asks it for outbound connections with
+//! `Connect`, to the plan's upstreams alone; their bytes go on that link's
+//! rings. The upstreams are on an `uplink` wire with a fixed address until
+//! netd routes outbound connections.
 
 #![no_std]
 #![no_main]
@@ -16,8 +22,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrgate_heap as _;
-use ferrgate_net::{Lease, Listener, Net, Plan, Read};
-use ferrgate_proto::{Alpn, MOST, Message, Name, Why, decode, encode};
+use ferrgate_net::{ConnectError, Lease, Listener, Net, Plan, Read, Uplink};
+use ferrgate_proto::{Alpn, Endpoint, MOST, Message, Name, Why, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Joined, Unit, join, now, read};
 use ferrix_rt::Kernel;
@@ -27,26 +33,177 @@ use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
-/// The rings' capacity.
+/// Each ring's capacity.
 const RING: usize = 65_536;
-/// The wire's MAC: the machine's, in a real image.
+/// fg-net's MAC on the wire.
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x00, 0x00, 0x0F];
-/// The test lease's address.
+/// The fixed test lease.
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
-/// The longest idle wait, in nanoseconds.
+/// The uplink: its MAC, its address on the upstreams' network.
+const UPLINK: Uplink = Uplink {
+    mac: [0x52, 0x54, 0x00, 0x00, 0x01, 0x0F],
+    address: [10, 0, 3, 15],
+    prefix: 24,
+};
+/// The plan's one upstream, 10.0.3.2:8080.
+const UPSTREAM: Endpoint = Endpoint {
+    address: [10, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    v6: false,
+    port: 8080,
+};
+/// The longest idle wait.
 const IDLE: u64 = 10_000_000;
 /// The largest frame.
 const FRAME: usize = 2048;
 
-/// One connection, as fg-net holds it.
+/// A connection's state on its peer's rings.
 #[derive(Default)]
 struct Flow {
-    /// fg-http's answer, not yet taken by the stack.
-    to_client: Vec<u8>,
-    /// fg-http ended its side: close once `to_client` is sent.
+    /// Bytes from the peer not yet taken by the stack.
+    to_network: Vec<u8>,
+    /// The peer ended it: close once `to_network` is sent.
     ended: bool,
-    /// The client ended its side, and fg-http was told.
-    client_done: bool,
+    /// The network's side ended: nothing more to read.
+    network_done: bool,
+}
+
+/// A process on rings: the next one (fg-tls or fg-http) or fg-proxy.
+struct Peer {
+    link: Channel<Kernel>,
+    rings: Joined,
+    flows: BTreeMap<u32, Flow>,
+    /// fg-proxy's ids for its outbound connections, by fg-net's.
+    ids: BTreeMap<u32, u32>,
+}
+
+impl Peer {
+    /// Join `link`'s rings.
+    fn join(link: Channel<Kernel>) -> Result<Peer, &'static str> {
+        let rings = join(&link, RING)?;
+        Ok(Peer {
+            link,
+            rings,
+            flows: BTreeMap::new(),
+            ids: BTreeMap::new(),
+        })
+    }
+
+    /// The peer's id for fg-net's connection `id`.
+    fn theirs(&self, id: u32) -> u32 {
+        self.ids.get(&id).copied().unwrap_or(id)
+    }
+
+    /// fg-net's connection for the peer's id `theirs`.
+    fn ours(&self, theirs: u32) -> Option<u32> {
+        if self.ids.is_empty() {
+            return Some(theirs);
+        }
+        self.ids
+            .iter()
+            .find(|&(_, &id)| id == theirs)
+            .map(|(&ours, _)| ours)
+    }
+
+    /// The network's bytes to the peer's rings.
+    fn network_bytes(&mut self, net: &mut Net, chunk: &mut [u8]) -> bool {
+        let mut moved = false;
+        let mut outgoing = self.rings.outgoing();
+        let ids: Vec<u32> = self.flows.keys().copied().collect();
+        for id in ids {
+            let theirs = self.theirs(id);
+            let Some(flow) = self.flows.get_mut(&id) else {
+                continue;
+            };
+            if flow.network_done {
+                continue;
+            }
+            if self.rings.writer.room(&outgoing).unwrap_or(0) < MOST_PAYLOAD.saturating_add(64) {
+                break;
+            }
+            let (kind, length) = match net.read(id, chunk) {
+                Read::Bytes(length) => (Kind::Data, length),
+                Read::Ended => (Kind::End, 0),
+                Read::Failed => (Kind::Reset, 0),
+                Read::Empty => continue,
+            };
+            moved = true;
+            flow.network_done = kind != Kind::Data;
+            flow.ended |= kind == Kind::Reset;
+            let payload = chunk.get(..length).unwrap_or(&[]);
+            let _ = self.rings.writer.send(&mut outgoing, theirs, kind, payload);
+        }
+        moved
+    }
+
+    /// The peer's records into its flows.
+    fn records_in(&mut self, record: &mut [u8; MOST_PAYLOAD]) -> bool {
+        let mut moved = false;
+        let mut incoming = self.rings.incoming();
+        while let Ok(Some(got)) = self.rings.reader.receive(&mut incoming, record) {
+            moved = true;
+            let Some(id) = self.ours(got.connection) else {
+                continue;
+            };
+            let Some(flow) = self.flows.get_mut(&id) else {
+                continue;
+            };
+            if got.kind == Kind::Data {
+                flow.to_network
+                    .extend_from_slice(record.get(..got.length).unwrap_or(&[]));
+            } else {
+                flow.ended = true;
+            }
+        }
+        moved
+    }
+
+    /// The flows' bytes to the network; ended flows closed.
+    fn records_out(&mut self, net: &mut Net, millis: u64) -> bool {
+        let mut moved = false;
+        let mut done = Vec::new();
+        for (id, flow) in &mut self.flows {
+            if !flow.to_network.is_empty() {
+                match net.write(*id, &flow.to_network, millis) {
+                    Some(0) => {}
+                    Some(taken) => {
+                        moved = true;
+                        flow.to_network.drain(..taken.min(flow.to_network.len()));
+                    }
+                    None => {
+                        flow.to_network.clear();
+                        flow.ended = true;
+                    }
+                }
+            }
+            if flow.ended && flow.to_network.is_empty() {
+                done.push(*id);
+            }
+        }
+        for id in done {
+            moved = true;
+            net.close(id);
+            self.flows.remove(&id);
+            let theirs = self.theirs(id);
+            self.ids.remove(&id);
+            send(
+                &self.link,
+                &Message::Closed {
+                    connection: theirs,
+                    why: Why::Finished,
+                },
+            );
+        }
+        moved
+    }
+
+    /// Mark a connection the peer reset.
+    fn reset(&mut self, theirs: u32) {
+        if let Some(id) = self.ours(theirs)
+            && let Some(flow) = self.flows.get_mut(&id)
+        {
+            flow.ended = true;
+        }
+    }
 }
 
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
@@ -57,8 +214,6 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
-    // A TLS listener's connections go to fg-tls on the `cipher` link; a
-    // cleartext listener's to fg-http on the `plain` link.
     let (next, tls) = match (unit.end("cipher"), unit.end("plain")) {
         (Some(cipher), _) => (cipher, true),
         (None, Some(plain)) => (plain, false),
@@ -71,14 +226,24 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-net: no `wire` link");
         return 2;
     };
-    let plain = next;
     let port: u16 = if tls { 443 } else { 80 };
-    let rings = match join(&plain, RING) {
-        Ok(rings) => rings,
+    let next = match Peer::join(next) {
+        Ok(peer) => peer,
         Err(why) => {
             ferrix_rt::notice!("fg-net: rings: {why}");
             return 3;
         }
+    };
+    // fg-proxy's outbound connections, when the service has it.
+    let (sock, uplink) = match (unit.end("sock"), unit.end("uplink")) {
+        (Some(sock), Some(uplink)) => match Peer::join(sock) {
+            Ok(peer) => (Some(peer), Some(uplink)),
+            Err(why) => {
+                ferrix_rt::notice!("fg-net: sock rings: {why}");
+                return 3;
+            }
+        },
+        _ => (None, None),
     };
     let plan = Plan {
         mac: MAC,
@@ -90,6 +255,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             max_per_address: 16,
             backlog: 16,
         }],
+        upstreams: if sock.is_some() {
+            vec![UPSTREAM]
+        } else {
+            Vec::new()
+        },
     };
     let Ok(mut net) = Net::new(plan, now()) else {
         ferrix_rt::notice!("fg-net: the plan was refused");
@@ -100,10 +270,19 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         prefix: 24,
         router: None,
     });
+    if uplink.is_some() && !net.uplink(UPLINK) {
+        ferrix_rt::notice!("fg-net: the uplink did not come up");
+        return 4;
+    }
     ferrix_rt::notice!(
-        "fg-net start {}: rings joined with {}, listening on 10.0.2.15:{port}",
+        "fg-net start {}: rings joined with {}, listening on 10.0.2.15:{port}{}",
         unit.generation,
-        if tls { "fg-tls" } else { "fg-http" }
+        if tls { "fg-tls" } else { "fg-http" },
+        if sock.is_some() {
+            "; fg-proxy's outbound to 10.0.3.2:8080 alone, from 10.0.3.15"
+        } else {
+            ""
+        }
     );
     let Ok(record): Result<Box<[u8; MOST_PAYLOAD]>, _> =
         vec![0_u8; MOST_PAYLOAD].into_boxed_slice().try_into()
@@ -112,11 +291,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     };
     let mut state = State {
         net,
-        rings,
+        next,
+        sock,
         wire,
-        plain,
+        uplink,
         tls,
-        flows: BTreeMap::new(),
         frame: vec![0_u8; FRAME],
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
@@ -132,7 +311,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         };
         if !moved {
             // Until the stack's next timer, at most IDLE: rings carry no
-            // doorbell yet, so fg-http's answers wait at worst this long.
+            // doorbell yet, so the peers' bytes wait at worst this long.
             let timer = state.net.poll_at().map_or(IDLE, |at| {
                 at.saturating_sub(millis).saturating_mul(1_000_000)
             });
@@ -144,40 +323,53 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     }
 }
 
-/// What fg-net holds while it runs.
+/// The process's state.
 struct State {
     net: Net,
-    rings: Joined,
+    next: Peer,
+    sock: Option<Peer>,
     wire: Channel<Kernel>,
-    /// The link to fg-tls (`cipher`) or fg-http (`plain`).
-    plain: Channel<Kernel>,
-    /// Whether the next process is fg-tls.
+    uplink: Option<Channel<Kernel>>,
     tls: bool,
-    flows: BTreeMap<u32, Flow>,
     frame: Vec<u8>,
     chunk: Vec<u8>,
     record: Box<[u8; MOST_PAYLOAD]>,
 }
 
 impl State {
-    /// One turn: answers whether anything moved.
+    /// One turn: whether anything moved.
     fn turn(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = self.frames_in(millis)?;
         moved |= self.announce();
-        moved |= self.clients_bytes();
-        moved |= self.answers_in();
-        moved |= self.control_in()?;
-        moved |= self.answers_out(millis);
+        moved |= self.next_control()?;
+        moved |= self.sock_control(millis)?;
+        moved |= self.settled();
+        moved |= self.next.network_bytes(&mut self.net, &mut self.chunk);
+        moved |= self.next.records_in(&mut self.record);
+        moved |= self.next.records_out(&mut self.net, millis);
+        if let Some(sock) = &mut self.sock {
+            moved |= sock.network_bytes(&mut self.net, &mut self.chunk);
+            moved |= sock.records_in(&mut self.record);
+            moved |= sock.records_out(&mut self.net, millis);
+        }
         moved |= self.frames_out(millis)?;
         Ok(moved)
     }
 
+    /// Frames from both wires into the stack.
     fn frames_in(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = false;
         while let Some((length, _)) = read(&self.wire, &mut self.frame)? {
             self.net
                 .frame_in(self.frame.get(..length).unwrap_or(&[]), millis);
             moved = true;
+        }
+        if let Some(uplink) = &self.uplink {
+            while let Some((length, _)) = read(uplink, &mut self.frame)? {
+                self.net
+                    .uplink_frame_in(self.frame.get(..length).unwrap_or(&[]), millis);
+                moved = true;
+            }
         }
         Ok(moved)
     }
@@ -187,7 +379,7 @@ impl State {
         let mut moved = false;
         while let Some(accepted) = self.net.accept() {
             moved = true;
-            self.flows.insert(accepted.connection, Flow::default());
+            self.next.flows.insert(accepted.connection, Flow::default());
             let message = if self.tls {
                 Message::Accepted {
                     connection: accepted.connection,
@@ -205,122 +397,89 @@ impl State {
                     sni: Name::EMPTY,
                 }
             };
-            send(&self.plain, &message);
+            send(&self.next.link, &message);
         }
         moved
     }
 
-    /// The clients' bytes, into fg-http's ring as it has room.
-    fn clients_bytes(&mut self) -> bool {
-        let mut moved = false;
-        let mut outgoing = self.rings.outgoing();
-        for (id, flow) in &mut self.flows {
-            if flow.client_done {
-                continue;
-            }
-            if self.rings.writer.room(&outgoing).unwrap_or(0) < MOST_PAYLOAD.saturating_add(64) {
-                break;
-            }
-            let (kind, length) = match self.net.read(*id, &mut self.chunk) {
-                Read::Bytes(length) => (Kind::Data, length),
-                Read::Ended => (Kind::End, 0),
-                Read::Failed => (Kind::Reset, 0),
-                Read::Empty => continue,
-            };
-            moved = true;
-            flow.client_done = kind != Kind::Data;
-            flow.ended |= kind == Kind::Reset;
-            let payload = self.chunk.get(..length).unwrap_or(&[]);
-            let _ = self.rings.writer.send(&mut outgoing, *id, kind, payload);
-        }
-        moved
-    }
-
-    /// fg-http's answers, kept for their clients.
-    fn answers_in(&mut self) -> bool {
-        let mut moved = false;
-        let mut incoming = self.rings.incoming();
-        while let Ok(Some(got)) = self.rings.reader.receive(&mut incoming, &mut self.record) {
-            moved = true;
-            let Some(flow) = self.flows.get_mut(&got.connection) else {
-                continue;
-            };
-            if got.kind == Kind::Data {
-                flow.to_client
-                    .extend_from_slice(self.record.get(..got.length).unwrap_or(&[]));
-            } else {
-                flow.ended = true;
-            }
-        }
-        moved
-    }
-
-    /// The next process's control: a connection it resets.
-    fn control_in(&mut self) -> Result<bool, &'static str> {
+    /// The next process's control: a reset. A graceful end comes as an end
+    /// record after the answer's last bytes.
+    fn next_control(&mut self) -> Result<bool, &'static str> {
         let mut moved = false;
         let mut message = [0_u8; MOST];
-        while let Some((length, _)) = read(&self.plain, &mut message)? {
+        while let Some((length, _)) = read(&self.next.link, &mut message)? {
             moved = true;
-            let close = decode(message.get(..length).unwrap_or(&[]));
-            // A graceful end comes as an end record after the answer's last
-            // bytes; only a reset ends a connection at once.
             if let Ok(Message::Close {
                 connection,
                 graceful: false,
-            }) = close
-                && let Some(flow) = self.flows.get_mut(&connection)
+            }) = decode(message.get(..length).unwrap_or(&[]))
             {
-                flow.ended = true;
+                self.next.reset(connection);
             }
         }
         Ok(moved)
     }
 
-    /// Answers to the clients, and ends once sent.
-    fn answers_out(&mut self, millis: u64) -> bool {
+    /// fg-proxy's control: a connection to open, or one to reset.
+    fn sock_control(&mut self, millis: u64) -> Result<bool, &'static str> {
+        let Some(sock) = &mut self.sock else {
+            return Ok(false);
+        };
         let mut moved = false;
-        let mut done = Vec::new();
-        for (id, flow) in &mut self.flows {
-            if !flow.to_client.is_empty() {
-                match self.net.write(*id, &flow.to_client, millis) {
-                    Some(0) => {}
-                    Some(taken) => {
-                        moved = true;
-                        flow.to_client.drain(..taken.min(flow.to_client.len()));
-                    }
-                    None => {
-                        flow.to_client.clear();
-                        flow.ended = true;
-                    }
+        let mut message = [0_u8; MOST];
+        while let Some((length, _)) = read(&sock.link, &mut message)? {
+            moved = true;
+            match decode(message.get(..length).unwrap_or(&[])) {
+                Ok(Message::Connect { connection, to }) => {
+                    connect(&mut self.net, sock, connection, to, millis);
                 }
-            }
-            if flow.ended && flow.to_client.is_empty() {
-                done.push(*id);
+                Ok(Message::Close {
+                    connection,
+                    graceful: false,
+                }) => sock.reset(connection),
+                _ => {}
             }
         }
-        for id in done {
+        Ok(moved)
+    }
+
+    /// Outbound connections that settled, told to fg-proxy.
+    fn settled(&mut self) -> bool {
+        let Some(sock) = &mut self.sock else {
+            return false;
+        };
+        let mut moved = false;
+        while let Some((id, local)) = self.net.connected() {
             moved = true;
-            self.net.close(id);
-            self.flows.remove(&id);
-            send(
-                &self.plain,
-                &Message::Closed {
-                    connection: id,
-                    why: Why::Finished,
-                },
-            );
+            let theirs = sock.theirs(id);
+            let message = if let Some(local) = local {
+                sock.flows.insert(id, Flow::default());
+                Message::Connected {
+                    connection: theirs,
+                    local,
+                }
+            } else {
+                sock.ids.remove(&id);
+                Message::Closed {
+                    connection: theirs,
+                    why: Why::Refused,
+                }
+            };
+            send(&sock.link, &message);
         }
         moved
     }
 
-    /// Frames out, and the stack's timers.
+    /// Frames from the stack to their wires, and the stack's timers.
     fn frames_out(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = false;
-        while let Some(out) = self.net.frame_out(millis) {
+        while let Some((uplink, out)) = self.net.transmit(millis) {
             moved = true;
-            self.wire
-                .write(&out)
-                .map_err(|_| "the wire took no frame")?;
+            let wire = match (&self.uplink, uplink) {
+                (Some(link), true) => link,
+                _ => &self.wire,
+            };
+            wire.write(&out).map_err(|_| "the wire took no frame")?;
         }
         if self.net.poll_at().is_some_and(|at| at <= millis) {
             self.net.on_timer(millis);
@@ -330,7 +489,30 @@ impl State {
     }
 }
 
-/// Send one control message on `link`.
+/// Open fg-proxy's connection `theirs` to `to`, or tell it why not.
+fn connect(net: &mut Net, sock: &mut Peer, theirs: u32, to: Endpoint, millis: u64) {
+    match net.connect(to, millis) {
+        Ok(id) => {
+            sock.ids.insert(id, theirs);
+        }
+        Err(error) => {
+            if error == ConnectError::NotAnUpstream {
+                ferrix_rt::notice!(
+                    "fg-net: fg-proxy asked for a connection outside the plan's upstreams, refused"
+                );
+            }
+            send(
+                &sock.link,
+                &Message::Closed {
+                    connection: theirs,
+                    why: Why::Refused,
+                },
+            );
+        }
+    }
+}
+
+/// Send a control message.
 fn send(link: &Channel<Kernel>, message: &Message) {
     let mut bytes = [0_u8; MOST];
     if let Ok(length) = encode(message, &mut bytes) {

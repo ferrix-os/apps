@@ -42,6 +42,7 @@ members = [
     "proc/tls",
     "proc/proxy",
     "proc/tls-unit",
+    "proc/proxy-unit",
     "tests/guest-glue",
     "tests/guest-tls",
     "tests/guest-proxy",
@@ -77,6 +78,7 @@ ferrgate-keys = { path = "proc/keys" }
 ferrgate-tls = { path = "proc/tls" }
 ferrgate-proxy = { path = "proc/proxy" }
 ferrgate-tls-unit = { path = "proc/tls-unit" }
+ferrgate-proxy-unit = { path = "proc/proxy-unit" }
 ferrgate-test-client = { path = "tests/client" }
 ferrgate-test-keys = { path = "tests/keys-unit" }
 

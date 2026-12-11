@@ -29,12 +29,14 @@ use alloc::vec::Vec;
 use ferrix_net::iface::Address;
 use ferrix_net::route::Origin;
 use ferrix_net::{
-    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Route, SocketId,
-    Stack,
+    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Readiness, Route,
+    SocketId, Stack,
 };
 
 /// The interface's name inside the stack.
 const NAME: &[u8] = b"wire0";
+/// The uplink's interface name.
+const UPLINK: &[u8] = b"wire1";
 
 /// A listener of the plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,9 @@ pub struct Plan {
     pub steered: Vec<u16>,
     /// The listeners, in the plan's order: a listener's index is its id.
     pub listeners: Vec<Listener>,
+    /// The upstreams outbound connections may go to, and nothing else
+    /// (`docs/PROCESSES.md` §3.3: an outbound connection is a capability).
+    pub upstreams: Vec<ferrgate_proto::Endpoint>,
 }
 
 /// Why a plan is refused.
@@ -82,6 +87,28 @@ pub struct Lease {
     pub prefix: u8,
     /// The router, if the lease named one.
     pub router: Option<[u8; 4]>,
+}
+
+/// A second interface, on the trusted internal network the plan's upstreams
+/// are on, with a fixed address: a test's stand-in until netd routes
+/// outbound connections (Ferrix's NS-6a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uplink {
+    /// Its MAC.
+    pub mac: [u8; 6],
+    /// Its IPv4 address.
+    pub address: [u8; 4],
+    /// The network's prefix length.
+    pub prefix: u8,
+}
+
+/// Why an outbound connection was not opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectError {
+    /// The destination is not one of the plan's upstreams.
+    NotAnUpstream,
+    /// The stack refused it.
+    Stack,
 }
 
 /// A connection accepted and handed on.
@@ -116,7 +143,12 @@ struct Connection {
     socket: SocketId,
     listener: usize,
     address: [u8; 16],
+    /// An outbound connection not yet established.
+    connecting: bool,
 }
+
+/// The listener index of an outbound connection.
+const OUTBOUND: usize = usize::MAX;
 
 /// `fg-net`'s state.
 pub struct Net {
@@ -127,6 +159,7 @@ pub struct Net {
     listening: Vec<Option<SocketId>>,
     connections: BTreeMap<u32, Connection>,
     next: u32,
+    uplink: Option<u32>,
 }
 
 /// An endpoint in `ferrgate-proto`'s terms.
@@ -193,6 +226,7 @@ impl Net {
             listening,
             connections: BTreeMap::new(),
             next: 1,
+            uplink: None,
         })
     }
 
@@ -337,6 +371,7 @@ impl Net {
                         socket,
                         listener: at,
                         address: peer.address,
+                        connecting: false,
                     },
                 );
                 return Some(Accepted {
@@ -355,6 +390,10 @@ impl Net {
         let Some(record) = self.connections.get(&connection) else {
             return Read::Failed;
         };
+        // A socket still connecting reads as ended in ferrix-net.
+        if record.connecting {
+            return Read::Empty;
+        }
         match self.stack.recv(record.socket, into, false) {
             Ok(received) if received.bytes > 0 => Read::Bytes(received.bytes),
             Ok(_) => Read::Ended,
@@ -380,6 +419,100 @@ impl Net {
         if let Some(record) = self.connections.remove(&connection) {
             self.stack.close(record.socket);
         }
+    }
+
+    /// Bring up the uplink with its fixed address (the stack adds the
+    /// on-link route to its network). Whether it is up.
+    pub fn uplink(&mut self, uplink: Uplink) -> bool {
+        if self.uplink.is_some() {
+            return false;
+        }
+        let interface =
+            self.stack
+                .add_interface(Interface::ethernet(1, UPLINK, uplink.mac, self.plan.mtu));
+        let _ = self.stack.set_up(interface, true);
+        let address = IpAddress::V4(Ipv4::new(uplink.address));
+        if self
+            .stack
+            .add_address(
+                interface,
+                Address {
+                    cidr: IpCidr::new(address, uplink.prefix),
+                    peer: None,
+                },
+            )
+            .is_err()
+        {
+            return false;
+        }
+        self.uplink = Some(interface);
+        true
+    }
+
+    /// A frame from the uplink's wire.
+    pub fn uplink_frame_in(&mut self, frame: &[u8], now: Millis) {
+        if let Some(interface) = self.uplink {
+            self.stack.receive(interface, frame, now);
+        }
+    }
+
+    /// The next frame to send, and whether it goes out of the uplink.
+    pub fn transmit(&mut self, now: Millis) -> Option<(bool, Vec<u8>)> {
+        self.stack
+            .poll_transmit(now)
+            .map(|outgoing| (Some(outgoing.interface) == self.uplink, outgoing.frame))
+    }
+
+    /// Open a connection to `to`, if it is one of the plan's upstreams: its
+    /// id. It reads empty until [`Net::connected`] says it is established.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectError::NotAnUpstream`] for anything else; the stack's
+    /// refusal.
+    pub fn connect(
+        &mut self,
+        to: ferrgate_proto::Endpoint,
+        now: Millis,
+    ) -> Result<u32, ConnectError> {
+        if to.v6 || !self.plan.upstreams.contains(&to) {
+            return Err(ConnectError::NotAnUpstream);
+        }
+        let [a, b, c, d, ..] = to.address;
+        let remote = Endpoint::new(IpAddress::V4(Ipv4::new([a, b, c, d])), to.port);
+        let socket = self.stack.open_tcp(Family::V4);
+        if self.stack.connect(socket, remote, now).is_err() {
+            self.stack.close(socket);
+            return Err(ConnectError::Stack);
+        }
+        let connection = self.next;
+        self.next = self.next.wrapping_add(1).max(1);
+        self.connections.insert(
+            connection,
+            Connection {
+                socket,
+                listener: OUTBOUND,
+                address: to.address,
+                connecting: true,
+            },
+        );
+        Ok(connection)
+    }
+
+    /// An outbound connection that settled: established, with the address
+    /// it left from, or failed (`None`, and it is gone).
+    pub fn connected(&mut self) -> Option<(u32, Option<ferrgate_proto::Endpoint>)> {
+        let (&id, record) = self.connections.iter_mut().find(|(_, record)| {
+            record.connecting && self.stack.readiness(record.socket) != Readiness::default()
+        })?;
+        let ready = self.stack.readiness(record.socket);
+        let local = self.stack.local_endpoint(record.socket);
+        if ready.writable && !ready.error {
+            record.connecting = false;
+            return Some((id, local.map(endpoint)));
+        }
+        self.close(id);
+        Some((id, None))
     }
 
     /// How many connections are open.

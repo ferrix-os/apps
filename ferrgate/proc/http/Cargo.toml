@@ -30,6 +30,7 @@ ferrgate-ring.workspace = true
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
+ferrgate-proxy-unit.workspace = true
 ferrgate-unit.workspace = true
 
 [dev-dependencies]

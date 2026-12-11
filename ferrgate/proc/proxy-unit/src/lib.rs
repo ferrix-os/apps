@@ -1,0 +1,297 @@
+//! `fg-proxy` as a unit of the service (`docs/PROCESSES.md` §4.1, §4.2):
+//! `fg-http` hands it a request for a proxied route on their channel, and
+//! it answers with the client's whole response, made by d11t's
+//! `ferrgate-proxy` from the upstream's. Its upstream connections are
+//! `fg-net`'s, asked for on the `sock` link and to the plan's upstreams
+//! alone.
+//!
+//! The channel's wire, each side reading the other's bytes as hostile:
+//!
+//! ```text
+//! request  0x50, flags (1 TLS, 2 HEAD, 4 HTTP/1.0), persist (0 keep-alive,
+//!          1 HTTP/1.0 keep-alive, 2 close), the peer's address (16) and
+//!          whether it is IPv6 (1), the listener's port (u16), the host's
+//!          length (u8) and the host, then the request: its head written
+//!          again by ferrgate from fg-http's canonical reading, never the
+//!          client's bytes, and any body
+//! answer   0x51, flags (1 close the client), the response's length (u32)
+//! chunk    0x52, then up to CHUNK bytes of the response
+//! ```
+//!
+//! `fg-proxy` reads the request again with the strict parser: a compromised
+//! `fg-http` can send it nothing a client could not.
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use ferrgate_http1::response::{Persist, Policy};
+use ferrgate_http1::{Event, Framing, Options, RequestHead, RequestParser};
+use ferrgate_proxy::exchange::ClientSide;
+use ferrgate_proxy::forward::Client;
+use ferrgate_proxy::request::{BodyWriter, Upstream, write_head};
+
+/// The most response bytes in one chunk message.
+pub const CHUNK: usize = 60_000;
+/// The longest response `fg-http` takes back.
+pub const MOST_RESPONSE: u32 = 16_777_216;
+/// The longest request message.
+pub const MOST_REQUEST: usize = 65_536;
+
+const REQUEST: u8 = 0x50;
+const ANSWER: u8 = 0x51;
+const BODY: u8 = 0x52;
+
+/// A message that is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refused;
+
+/// A request for the upstream, as `fg-http` hands it over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Who the client is.
+    pub client: Client,
+    /// How the client's connection is answered.
+    pub side: ClientSide,
+    /// The request, written by ferrgate.
+    pub bytes: Vec<u8>,
+}
+
+/// `fg-http`'s side: the request message for `head` (and an empty body)
+/// from the client at `peer`.
+///
+/// # Errors
+///
+/// [`Refused`] for a request that cannot be written.
+pub fn request(
+    head: &RequestHead,
+    peer: &ferrgate_proto::Endpoint,
+    tls: bool,
+    persist: Persist,
+) -> Result<Vec<u8>, Refused> {
+    let host = &head.authority.host;
+    let mut out = Vec::new();
+    out.push(REQUEST);
+    out.push(
+        u8::from(tls)
+            | u8::from(head.method == ferrgate_http1::Method::Head).wrapping_shl(1)
+            | u8::from(head.version == ferrgate_http1::Version::Http10).wrapping_shl(2),
+    );
+    out.push(match persist {
+        Persist::KeepAlive => 0,
+        Persist::KeepAlive10 => 1,
+        Persist::Close => 2,
+    });
+    out.extend_from_slice(&peer.address);
+    out.push(u8::from(peer.v6));
+    out.extend_from_slice(&(if tls { 443_u16 } else { 80 }).to_le_bytes());
+    out.push(u8::try_from(host.len()).map_err(|_| Refused)?);
+    out.extend_from_slice(host.as_bytes());
+    let authority = alloc::format!("{}", head.authority);
+    ferrgate_http1::upstream::write_head(head, &authority, &[], head.framing, &mut out)
+        .map_err(|_| Refused)?;
+    if out.len() > MOST_REQUEST {
+        return Err(Refused);
+    }
+    Ok(out)
+}
+
+/// Bytes read in order, each length checked.
+struct In<'a>(&'a [u8]);
+
+impl<'a> In<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8], Refused> {
+        let (head, rest) = self.0.split_at_checked(length).ok_or(Refused)?;
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn byte(&mut self) -> Result<u8, Refused> {
+        self.take(1)?.first().copied().ok_or(Refused)
+    }
+}
+
+/// `fg-proxy`'s side: the request message read. The client is never a
+/// trusted proxy: that is the plan's to say, not `fg-http`'s.
+///
+/// # Errors
+///
+/// [`Refused`] for anything that is not a request message.
+pub fn read_request(bytes: &[u8]) -> Result<Request, Refused> {
+    if bytes.len() > MOST_REQUEST {
+        return Err(Refused);
+    }
+    let mut input = In(bytes);
+    if input.byte()? != REQUEST {
+        return Err(Refused);
+    }
+    let flags = input.byte()?;
+    if flags > 7 {
+        return Err(Refused);
+    }
+    let persist = match input.byte()? {
+        0 => Persist::KeepAlive,
+        1 => Persist::KeepAlive10,
+        2 => Persist::Close,
+        _ => return Err(Refused),
+    };
+    let address: [u8; 16] = input.take(16)?.try_into().map_err(|_| Refused)?;
+    let address = match input.byte()? {
+        0 => {
+            let [a, b, c, d, rest @ ..] = address;
+            if rest.iter().any(|&byte| byte != 0) {
+                return Err(Refused);
+            }
+            IpAddr::V4(Ipv4Addr::new(a, b, c, d))
+        }
+        1 => IpAddr::V6(Ipv6Addr::from(address)),
+        _ => return Err(Refused),
+    };
+    let port: [u8; 2] = input.take(2)?.try_into().map_err(|_| Refused)?;
+    let length = usize::from(input.byte()?);
+    let host = core::str::from_utf8(input.take(length)?).map_err(|_| Refused)?;
+    let tls = flags & 1 != 0;
+    Ok(Request {
+        client: Client {
+            address,
+            tls,
+            host: String::from(host),
+            port: u16::from_le_bytes(port),
+            trusted: false,
+        },
+        side: ClientSide {
+            tls,
+            http10: flags & 4 != 0,
+            head_request: flags & 2 != 0,
+            persist,
+            policy: Policy::DEFAULT,
+        },
+        bytes: input.0.to_vec(),
+    })
+}
+
+/// Why a request does not go up: the status the client gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Status(pub u16);
+
+/// The upstream request for `request`: its head written by
+/// `ferrgate-proxy` from the request read again strictly, the forwarding
+/// fields ferrgate's own, its body re-framed.
+///
+/// # Errors
+///
+/// The status for a request that does not read, or does not write.
+pub fn upstream_request(request: &Request, upstream: &Upstream) -> Result<Vec<u8>, Status> {
+    let (head, body) = read_again(&request.bytes)?;
+    let mut out = Vec::new();
+    let framing = write_head(&head, upstream, &request.client, &mut out)
+        .map_err(|refusal| Status(refusal.status()))?;
+    if framing != Framing::None {
+        let mut writer = BodyWriter::new(framing);
+        writer
+            .data(&body, &mut out)
+            .and_then(|()| writer.end(&mut out))
+            .map_err(|_| Status(400))?;
+    }
+    Ok(out)
+}
+
+/// The request's head and body, read with the strict parser.
+fn read_again(bytes: &[u8]) -> Result<(RequestHead, Vec<u8>), Status> {
+    let mut parser = RequestParser::new(Options::default());
+    let mut rest = bytes;
+    let mut head = None;
+    let mut body = Vec::new();
+    loop {
+        let (taken, event) = parser.advance(rest);
+        match event {
+            Event::Head(read) => head = Some(*read),
+            Event::Data(data) => body.extend_from_slice(data),
+            Event::End => break,
+            Event::NeedMore => return Err(Status(400)),
+            Event::Refused(refusal) => return Err(Status(refusal.status())),
+        }
+        rest = rest.get(taken..).unwrap_or_default();
+    }
+    Ok((head.ok_or(Status(400))?, body))
+}
+
+/// The answer's first message: whether to close the client, the
+/// response's length.
+#[must_use]
+pub fn answer(close_client: bool, length: u32) -> [u8; 6] {
+    let [a, b, c, d] = length.to_le_bytes();
+    [ANSWER, u8::from(close_client), a, b, c, d]
+}
+
+/// A chunk message of `bytes`, at most [`CHUNK`] of them.
+#[must_use]
+pub fn chunk(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
+    out.push(BODY);
+    out.extend_from_slice(bytes.get(..CHUNK.min(bytes.len())).unwrap_or(bytes));
+    out
+}
+
+/// An answer being read by `fg-http`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    /// Whether to close the client after it.
+    pub close_client: bool,
+    length: usize,
+    /// The response so far.
+    pub bytes: Vec<u8>,
+}
+
+impl Reading {
+    /// Start from the answer's first message.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] for anything else, or a length past the bound.
+    pub fn head(message: &[u8]) -> Result<Reading, Refused> {
+        let [ANSWER, flags, a, b, c, d] = message else {
+            return Err(Refused);
+        };
+        let length = u32::from_le_bytes([*a, *b, *c, *d]);
+        if *flags > 1 || length > MOST_RESPONSE {
+            return Err(Refused);
+        }
+        Ok(Reading {
+            close_client: *flags == 1,
+            length: usize::try_from(length).map_err(|_| Refused)?,
+            bytes: Vec::new(),
+        })
+    }
+
+    /// Whether the whole response is here.
+    #[must_use]
+    pub fn whole(&self) -> bool {
+        self.bytes.len() == self.length
+    }
+
+    /// The next chunk message.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused`] for anything else, or more bytes than were said.
+    pub fn chunk(&mut self, message: &[u8]) -> Result<(), Refused> {
+        let [BODY, bytes @ ..] = message else {
+            return Err(Refused);
+        };
+        if bytes.len() > CHUNK || self.bytes.len().saturating_add(bytes.len()) > self.length {
+            return Err(Refused);
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

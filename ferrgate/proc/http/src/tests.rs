@@ -31,6 +31,8 @@ fn site(bytes: &[u8], tls: bool) -> Site<'_> {
         tls,
         policy: Policy::DEFAULT,
         hidden: false,
+        proxy: None,
+        peer: None,
     }
 }
 

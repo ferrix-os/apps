@@ -206,6 +206,7 @@ dependencies = [
  "ferrgate-heap",
  "ferrgate-http1",
  "ferrgate-proto",
+ "ferrgate-proxy-unit",
  "ferrgate-ring",
  "ferrgate-stage",
  "ferrgate-unit",
@@ -282,6 +283,19 @@ name = "ferrgate-proxy"
 version = "0.1.0"
 dependencies = [
  "ferrgate-http1",
+]
+
+[[package]]
+name = "ferrgate-proxy-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-heap",
+ "ferrgate-http1",
+ "ferrgate-proto",
+ "ferrgate-proxy",
+ "ferrgate-ring",
+ "ferrgate-unit",
+ "ferrix-rt",
 ]
 
 [[package]]

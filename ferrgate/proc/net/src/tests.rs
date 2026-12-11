@@ -36,6 +36,7 @@ fn plan() -> Plan {
         mtu: 1500,
         steered: vec![80, 443],
         listeners: vec![listener(80)],
+        upstreams: vec![upstream(8080)],
     }
 }
 
@@ -148,6 +149,8 @@ impl World {
             tls: false,
             policy: Policy::DEFAULT,
             hidden: false,
+            proxy: None,
+            peer: None,
         };
         let ids: Vec<u32> = self.http.keys().copied().collect();
         for id in ids {
@@ -316,4 +319,122 @@ fn a_plan_with_a_listener_on_a_port_not_steered_is_refused() {
     let mut zero = plan();
     zero.listeners[0].max_connections = 0;
     assert_eq!(Net::new(zero, 1).err(), Some(PlanError::Limit(80)));
+}
+
+const UPLINK: Uplink = Uplink {
+    mac: [0x52, 0x54, 0, 0, 1, 15],
+    address: [10, 0, 3, 15],
+    prefix: 24,
+};
+const UPSTREAM_MAC: [u8; 6] = [0x52, 0x54, 0, 0, 1, 2];
+const UPSTREAM: [u8; 4] = [10, 0, 3, 2];
+
+fn upstream(port: u16) -> ferrgate_proto::Endpoint {
+    let mut address = [0; 16];
+    address[..4].copy_from_slice(&UPSTREAM);
+    ferrgate_proto::Endpoint {
+        address,
+        v6: false,
+        port,
+    }
+}
+
+/// An upstream on the uplink's network: its own stack, listening on 8080.
+fn upstream_stack() -> (Stack, u32, SocketId) {
+    let mut stack = Stack::new(Config::default());
+    stack.seed(9);
+    let interface = stack.add_interface(Interface::ethernet(0, b"eth0", UPSTREAM_MAC, 1500));
+    stack.set_up(interface, true).unwrap();
+    stack
+        .add_address(
+            interface,
+            Address {
+                cidr: IpCidr::new(IpAddress::V4(Ipv4::new(UPSTREAM)), 24),
+                peer: None,
+            },
+        )
+        .unwrap();
+    let listening = stack.open_tcp(Family::V4);
+    stack
+        .bind(
+            listening,
+            Endpoint::new(IpAddress::V4(Ipv4::new(UPSTREAM)), 8080),
+        )
+        .unwrap();
+    stack.listen(listening, 4).unwrap();
+    (stack, interface, listening)
+}
+
+/// Move the uplink's frames both ways for a while.
+fn pump(net: &mut Net, upstream: &mut Stack, link: u32, now: &mut Millis) {
+    for _ in 0..50 {
+        while let Some((uplink, frame)) = net.transmit(*now) {
+            assert!(uplink, "a frame for the upstream left by the client's wire");
+            upstream.receive(link, &frame, *now);
+        }
+        while let Some(outgoing) = upstream.poll_transmit(*now) {
+            net.uplink_frame_in(&outgoing.frame, *now);
+        }
+        *now += 1;
+        net.on_timer(*now);
+        upstream.on_timer(*now);
+    }
+}
+
+#[test]
+fn an_outbound_connection_goes_to_a_plan_upstream_alone_and_carries_bytes() {
+    let mut net = Net::new(plan(), 3).unwrap();
+    net.lease(lease());
+    assert!(net.uplink(UPLINK));
+    assert_eq!(
+        net.connect(upstream(8081), 1),
+        Err(ConnectError::NotAnUpstream)
+    );
+    let mut elsewhere = upstream(8080);
+    elsewhere.address[3] = 3;
+    assert_eq!(net.connect(elsewhere, 1), Err(ConnectError::NotAnUpstream));
+
+    let (mut up, link, listening) = upstream_stack();
+    let id = net.connect(upstream(8080), 1).unwrap();
+    assert_eq!(
+        net.read(id, &mut [0; 16]),
+        Read::Empty,
+        "connecting reads empty"
+    );
+    let mut now = 1;
+    pump(&mut net, &mut up, link, &mut now);
+    let (settled, local) = net.connected().expect("established");
+    assert_eq!(settled, id);
+    assert_eq!(local.unwrap().address[..4], UPLINK.address);
+    let socket = up.accept(listening).expect("the upstream accepted");
+
+    assert_eq!(net.write(id, b"GET / HTTP/1.1\r\n\r\n", now), Some(18));
+    pump(&mut net, &mut up, link, &mut now);
+    let mut got = [0_u8; 64];
+    let received = up.recv(socket, &mut got, false).unwrap();
+    assert_eq!(&got[..received.bytes], b"GET / HTTP/1.1\r\n\r\n");
+    up.send(socket, b"HTTP/1.1 204 No Content\r\n\r\n", None, now)
+        .unwrap();
+    up.close(socket);
+    pump(&mut net, &mut up, link, &mut now);
+    let mut back = [0_u8; 64];
+    let Read::Bytes(length) = net.read(id, &mut back) else {
+        panic!("no answer");
+    };
+    assert_eq!(&back[..length], b"HTTP/1.1 204 No Content\r\n\r\n");
+    assert_eq!(net.read(id, &mut back), Read::Ended);
+}
+
+#[test]
+fn an_upstream_that_refuses_fails_its_connection() {
+    let mut net = Net::new(plan(), 4).unwrap();
+    net.lease(lease());
+    assert!(net.uplink(UPLINK));
+    let (mut up, link, listening) = upstream_stack();
+    up.close(listening);
+    let id = net.connect(upstream(8080), 1).unwrap();
+    let mut now = 1;
+    pump(&mut net, &mut up, link, &mut now);
+    assert_eq!(net.connected(), Some((id, None)));
+    assert_eq!(net.open(), 0);
 }

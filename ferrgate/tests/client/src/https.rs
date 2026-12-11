@@ -3,8 +3,11 @@
 //! asking `https://ferrgate.test/` at 10.0.2.15:443 once a second with a
 //! rustls client on provider A offering `X25519MLKEM768` alone, the test
 //! chain's leaf pinned. Every third ask a second client offers classical
-//! X25519 alone and must be refused (ferrgate's TLS.md D-4). It never ends:
-//! a unit's end ends the whole service.
+//! X25519 alone and must be refused (ferrgate's TLS.md D-4). Each ask it
+//! also GETs `/app/hello`, the proxied route, with an `X-Forwarded-For` of
+//! its own that ferrgate must drop; a service with no proxied route answers
+//! 404 and nothing is said. It never ends: a unit's end ends the whole
+//! service.
 
 #![no_std]
 #![no_main]
@@ -96,6 +99,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     );
     for ask in 0..ASKS {
         hybrid(&mut wire, ask);
+        proxy(&mut wire, ask);
         if ask.is_multiple_of(3) {
             classical(&mut wire, ask);
         }
@@ -104,6 +108,55 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // A unit's end ends the service: stay, quietly.
     loop {
         sleep(60_000_000_000);
+    }
+}
+
+/// The proxied request: the client's own `X-Forwarded-For`, which ferrgate
+/// must drop.
+const PROXIED: &[u8] = b"GET /app/hello HTTP/1.1\r\nHost: ferrgate.test\r\nX-Forwarded-For: 10.6.6.6\r\nConnection: close\r\n\r\n";
+
+/// One HTTPS GET on the proxied route, and its line.
+fn proxy(wire: &mut Wire, ask: u32) {
+    let mut client = match Client::new(provider(false), Arc::new(KernelClock), pem(LEAF)) {
+        Ok(client) => client,
+        Err(why) => {
+            ferrix_rt::notice!("fg-test-client-tls: client refused: {why}");
+            return;
+        }
+    };
+    match wire.get_tls(&mut client, PROXIED) {
+        Ok(answer) => {
+            let judged = ferrgate_test_client::proxied(&answer);
+            if judged.status == "HTTP/1.1 404 Not Found" {
+                // A service with no proxied route.
+                return;
+            }
+            if judged.relayed() {
+                ferrix_rt::notice!(
+                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped (ask {ask})",
+                    judged.status
+                );
+            } else {
+                ferrix_rt::notice!(
+                    "fg-test-client-tls: GET https://ferrgate.test/app/hello answered `{}`, forwarding {}, upstream fields {} (ask {ask}): {}",
+                    judged.status,
+                    if judged.forwarded {
+                        "as sent"
+                    } else {
+                        "NOT as sent"
+                    },
+                    if judged.dropped { "dropped" } else { "KEPT" },
+                    alloc::string::String::from_utf8_lossy(
+                        answer.get(..answer.len().min(400)).unwrap_or(&[])
+                    )
+                );
+            }
+        }
+        Err(why) => {
+            ferrix_rt::notice!(
+                "fg-test-client-tls: GET https://ferrgate.test/app/hello failed: {why} (ask {ask})"
+            );
+        }
     }
 }
 

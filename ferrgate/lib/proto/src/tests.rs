@@ -55,6 +55,14 @@ fn every() -> Vec<Message> {
             bytes: 65536,
         },
         Message::Ring { capacity: 65536 },
+        Message::Connect {
+            connection: 6,
+            to: v4(10, 0, 3, 2, 8080),
+        },
+        Message::Connected {
+            connection: 6,
+            local: v4(10, 0, 3, 15, 49152),
+        },
     ]
 }
 
