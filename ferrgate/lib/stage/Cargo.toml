@@ -1,0 +1,12 @@
+[package]
+name = "ferrgate-stage"
+description = "The skeleton every ferrgate child runs: the supervisor's control, and a stage between two pairs of fgrings that fg-tls plugs into"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-proto.workspace = true
+ferrgate-ring.workspace = true

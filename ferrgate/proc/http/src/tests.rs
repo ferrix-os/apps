@@ -179,3 +179,160 @@ fn a_request_cut_anywhere_is_answered_the_same() {
         assert_eq!(out, whole, "cut at {cut}");
     }
 }
+
+mod pipeline {
+    //! fg-net's side, a child with the cleartext stage where fg-tls goes, and
+    //! fg-http's endpoint, joined by four fgrings and ferrgate-proto's
+    //! messages: the path a request takes between the MVP's processes.
+
+    use ferrgate_proto::{Endpoint as Address, Message};
+    use ferrgate_ring::{Bytes, Kind, MOST_PAYLOAD, Reader, Writer};
+    use ferrgate_stage::{Child, Cleartext, Rings, Side};
+
+    use super::{INDEX, bundle_bytes, site};
+    use crate::endpoint::Endpoint;
+    use ferrgate_http1::{HttpDate, Options};
+
+    const CAPACITY: usize = 16_384;
+    const SIZE: usize = ferrgate_ring::HEADER + CAPACITY;
+
+    fn address(port: u16) -> Address {
+        let mut address = [0; 16];
+        address[..4].copy_from_slice(&[192, 0, 2, 7]);
+        Address {
+            address,
+            v6: false,
+            port,
+        }
+    }
+
+    #[test]
+    fn a_request_crosses_the_processes_and_its_answer_comes_back() {
+        let bytes = bundle_bytes();
+        let site = site(&bytes, false);
+        let date = HttpDate::from_unix(0);
+        // The four rings: net -> child, child -> net, http -> child,
+        // child -> http, each made by its reader.
+        let mut net_in = vec![0; SIZE];
+        let mut net_out = vec![0; SIZE];
+        let mut app_in = vec![0; SIZE];
+        let mut app_out = vec![0; SIZE];
+        let child_reads_net = Reader::create(&mut Bytes(&mut net_in), CAPACITY).unwrap();
+        let mut net_reads = Reader::create(&mut Bytes(&mut net_out), CAPACITY).unwrap();
+        let child_reads_app = Reader::create(&mut Bytes(&mut app_in), CAPACITY).unwrap();
+        let mut http_reads = Reader::create(&mut Bytes(&mut app_out), CAPACITY).unwrap();
+        let mut net_writes = Writer::attach(&Bytes(&mut net_in)).unwrap();
+        let child_writes_net = Writer::attach(&Bytes(&mut net_out)).unwrap();
+        let mut http_writes = Writer::attach(&Bytes(&mut app_in)).unwrap();
+        let child_writes_app = Writer::attach(&Bytes(&mut app_out)).unwrap();
+        let mut child = Child::new(
+            Cleartext,
+            Side::new(child_reads_net, child_writes_net),
+            Side::new(child_reads_app, child_writes_app),
+        );
+        assert_eq!(child.started(), Message::Ready);
+        let mut http = Endpoint::new(Options::default());
+
+        // fg-net accepts connection 11 and its request arrives.
+        let accepted = Message::Accepted {
+            connection: 11,
+            listener: 0,
+            peer: address(40_000),
+            local: address(80),
+        };
+        let out = child.from_network_control(&accepted);
+        for message in &out.control_to_application {
+            assert!(http.control(message).control.is_empty());
+        }
+        assert_eq!(http.open(), 1);
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        assert!(
+            net_writes
+                .send(&mut Bytes(&mut net_in), 11, Kind::Data, request)
+                .unwrap()
+        );
+
+        let mut buffer = [0_u8; MOST_PAYLOAD];
+        let mut answered = Vec::new();
+        let mut ended = false;
+        let mut closes = Vec::new();
+        for _ in 0..16 {
+            let mut rings = Rings {
+                network_in: Bytes(&mut net_in),
+                network_out: Bytes(&mut net_out),
+                application_in: Bytes(&mut app_in),
+                application_out: Bytes(&mut app_out),
+            };
+            let _ = child.turn(&mut rings, 64);
+            // fg-http reads what the child passed on, and answers.
+            while let Some(record) = http_reads
+                .receive(&mut Bytes(&mut app_out), &mut buffer)
+                .unwrap()
+            {
+                let answer = http.record(
+                    record.connection,
+                    record.kind,
+                    &buffer[..record.length],
+                    &site,
+                    &date,
+                );
+                for (connection, kind, payload) in answer.records {
+                    assert!(
+                        http_writes
+                            .send(&mut Bytes(&mut app_in), connection, kind, &payload)
+                            .unwrap()
+                    );
+                }
+                for message in answer.control {
+                    closes.extend(child.from_application_control(&message).control_to_network);
+                }
+            }
+            // fg-net reads what comes back.
+            while let Some(record) = net_reads
+                .receive(&mut Bytes(&mut net_out), &mut buffer)
+                .unwrap()
+            {
+                assert_eq!(record.connection, 11);
+                match record.kind {
+                    Kind::Data => answered.extend_from_slice(&buffer[..record.length]),
+                    Kind::End => ended = true,
+                    Kind::Reset => panic!("reset"),
+                }
+            }
+        }
+        let answered = String::from_utf8(answered).unwrap();
+        assert!(answered.starts_with("HTTP/1.1 200 OK\r\n"), "{answered}");
+        assert!(answered.ends_with(INDEX));
+        assert!(ended);
+        assert_eq!(
+            closes,
+            [Message::Close {
+                connection: 11,
+                graceful: true
+            }]
+        );
+        assert_eq!(http.open(), 0);
+    }
+
+    #[test]
+    fn bytes_of_a_connection_never_opened_are_refused() {
+        let bytes = bundle_bytes();
+        let site = site(&bytes, false);
+        let mut http = Endpoint::new(Options::default());
+        let answer = http.record(
+            3,
+            Kind::Data,
+            b"GET / HTTP/1.1\r\n\r\n",
+            &site,
+            &HttpDate::from_unix(0),
+        );
+        assert!(answer.records.is_empty());
+        assert_eq!(
+            answer.control,
+            [Message::Close {
+                connection: 3,
+                graceful: false
+            }]
+        );
+    }
+}

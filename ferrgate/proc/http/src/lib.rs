@@ -16,6 +16,8 @@
 
 extern crate alloc;
 
+pub mod endpoint;
+
 use alloc::vec::Vec;
 
 use ferrgate_bundle::Bundle;
