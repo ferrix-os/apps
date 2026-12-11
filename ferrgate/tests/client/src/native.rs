@@ -357,7 +357,13 @@ impl Wire {
     /// for each, then `count` copies of `request` pipelined on every one at
     /// once, their receive windows left to fill, for `millis`; then all
     /// closed. How many handshakes ended.
-    pub fn flood(&mut self, clients: &mut [Client], request: &[u8], count: usize, millis: u64) -> usize {
+    pub fn flood(
+        &mut self,
+        clients: &mut [Client],
+        request: &[u8],
+        count: usize,
+        millis: u64,
+    ) -> usize {
         let mut chunk = vec![0_u8; 4096];
         let mut open: Vec<(SocketId, Vec<u8>)> = Vec::new();
         for client in clients.iter_mut() {
@@ -388,12 +394,19 @@ impl Wire {
                 self.close(socket);
                 continue;
             }
-            let mut all = Vec::new();
-            for _ in 0..count {
-                all.extend_from_slice(request);
+            // In batches that fit one encryption's 4 KiB.
+            let batch = (3000 / request.len().max(1)).max(1);
+            let mut left = count;
+            while left > 0 {
+                let now_sent = left.min(batch);
+                let mut some = Vec::new();
+                for _ in 0..now_sent {
+                    some.extend_from_slice(request);
+                }
+                client.send = some;
+                let _ = client.step();
+                left = left.saturating_sub(now_sent);
             }
-            client.send = all;
-            let _ = client.step();
             open.push((socket, core::mem::take(&mut client.outgoing)));
         }
         // Sent, and never read: the windows fill and stay full.

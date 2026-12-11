@@ -337,7 +337,7 @@ service = "tests/https.service.toml"
 # heap's high water as it goes.
 [[test]]
 name = "soak"
-guest = "sleep 30"
+guest = "sleep 480"
 expect = ["fg-test-client-soak: 1000 sequential HTTPS connections all answered 200 with 20 idle held, 20 handshakes cut and 140 clients that read nothing; the service never restarted"]
 profiles = ["max"]
 memory = "2048"

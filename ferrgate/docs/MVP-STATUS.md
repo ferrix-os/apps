@@ -90,3 +90,43 @@ proxy channel against hostile messages, fgconf's schema and refusals.
   of `ROUTING.md` §4 beyond `headers`, `strip_prefix` and `redirect`.
 * Platform quirk to carry into netd's work: ferrix-net reports a SYN_SENT socket readable and its
   `recv` answers 0 bytes before the handshake ends (`d11f-px-row-2`).
+
+## 5. Findings
+
+### FG-F1: fg-net ended on a 2 MiB allocation, and the service stayed down (2026-12-11)
+
+* **Seen.** On the N150 (d11z, `mk-handover/d11z/box/down-pstore.txt`), fg-net panicked with
+  `memory allocation of 2097152 bytes failed`, exit 101:
+  * first after some 85 TLS connections through the WireGuard relay;
+  * then twice more, each time after a single connection, once the service had restarted.
+  * partmgr then logged `service ferrgate stays down: no restart left`.
+* **Cause.** Each connection's bytes from fg-tls or fg-http that were waiting for TCP
+  (`Flow.to_network`) were held in one `Vec`:
+  * nothing bounded it, and fg-net filled it from the ring whether or not the client read;
+  * `ferrgate-heap` serves nothing larger than its largest class, 1 MiB. A `Vec` doubling past
+    1 MiB asks for exactly 2 MiB and fails whatever the unit's limit.
+  * A client that asks and reads nothing, or a path that stalls TCP's send queue while answers keep
+    coming, reaches that size on one connection.
+* **Fix (apps `wip/d11f-net-oom-2`).** fg-net's `Outbox` holds those bytes as the records they came
+  in:
+  * no allocation is larger than a record;
+  * each connection holds at most `MOST_UNSENT` (1 MiB), and all connections together at most
+    `MOST_UNSENT_ALL` (12 MiB), each taken fallibly;
+  * a connection past either bound, or whose room the heap refuses, is reset (fg-tls or fg-http is
+    told `Refused`) instead of fg-net ending. A log line, at most one every 10 s, counts the resets.
+* **Heap reporting.** fg-net now says its heap's use, high water, bytes taken and refused requests
+  (`ferrgate_heap::usage`), when the high water rises by 256 KiB and once a minute.
+* **The row.** `soak` (tests/soak.service.toml) runs the demo site with every unit at its 32 MiB
+  limit. The client:
+  * asks on 1000 connections one after another;
+  * holds 20 idle connections;
+  * cuts 20 handshakes part-way;
+  * opens 140 connections, 14 at a time, that each pipeline 1000 requests and read nothing.
+  The row passes only if every GET is answered 200 and the service never restarts.
+* **Left.** A connection's answer is still bounded by `MOST_UNSENT`, not flow-controlled:
+  * an answer larger than 1 MiB to a client slower than fg-http writes is reset, where flow control
+    would only slow it;
+  * before the fix, such an answer ended fg-net;
+  * flow control across fg-http, fg-tls and fg-net, as credits on the rings, is owed.
+  * Allocations elsewhere in the units still panic when they fail. `Outbox` is the path that grew
+    with a client's behaviour.

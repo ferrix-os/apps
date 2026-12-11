@@ -220,7 +220,11 @@ impl Peer {
                 &self.link,
                 &Message::Closed {
                     connection: theirs,
-                    why: if overflowed { Why::Refused } else { Why::Finished },
+                    why: if overflowed {
+                        Why::Refused
+                    } else {
+                        Why::Finished
+                    },
                 },
             );
         }
@@ -516,7 +520,9 @@ impl State {
             .into_iter()
             .flatten()
             .flat_map(|peer| peer.flows.values())
-            .fold(0_usize, |sum, flow| sum.saturating_add(flow.to_network.held()));
+            .fold(0_usize, |sum, flow| {
+                sum.saturating_add(flow.to_network.held())
+            });
         for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
             .into_iter()
             .flatten()
