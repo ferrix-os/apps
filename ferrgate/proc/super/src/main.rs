@@ -55,27 +55,21 @@ const RING: usize = 4096;
 /// fgring over a real VMO: made and mapped by the reading side, its handle
 /// duplicated and mapped again by the writing side, as two processes do, and
 /// records of every size up to a wrap passed through it and compared.
-fn ring_over_vmo() -> bool {
-    let Ok(reading) = Region::create(RING) else {
-        return false;
-    };
-    let Some(bytes) = ferrgate_shm::size_for(RING) else {
-        return false;
-    };
-    let Ok(copy) = reading.vmo().duplicate(Requested::Same) else {
-        return false;
-    };
-    let Ok(writing) = Region::map(copy, bytes) else {
-        return false;
-    };
+fn ring_over_vmo() -> Result<(), &'static str> {
+    let reading = Region::create(RING).map_err(|error| match error {
+        ferrgate_shm::Error::Size => "size",
+        ferrgate_shm::Error::Kernel => "vmo-create-or-map",
+    })?;
+    let bytes = ferrgate_shm::size_for(RING).ok_or("size")?;
+    let copy = reading
+        .vmo()
+        .duplicate(Requested::Same)
+        .map_err(|_| "vmo-duplicate")?;
+    let writing = Region::map(copy, bytes).map_err(|_| "second-map")?;
     let mut read_side = Shared(reading.words());
     let mut write_side = Shared(writing.words());
-    let Ok(mut reader) = Reader::create(&mut read_side, RING) else {
-        return false;
-    };
-    let Ok(mut writer) = Writer::attach(&write_side) else {
-        return false;
-    };
+    let mut reader = Reader::create(&mut read_side, RING).map_err(|_| "ring-create")?;
+    let mut writer = Writer::attach(&write_side).map_err(|_| "ring-attach")?;
     let mut buffer = [0_u8; MOST_PAYLOAD];
     let mut payload = [0_u8; 1000];
     for round in 0..64_u32 {
@@ -85,14 +79,14 @@ fn ring_over_vmo() -> bool {
         }
         let sent = payload.get(..length).unwrap_or(&[]);
         if writer.send(&mut write_side, round, Record::Data, sent) != Ok(true) {
-            return false;
+            return Err("ring-send");
         }
         match reader.receive(&mut read_side, &mut buffer) {
             Ok(Some(got)) if got.connection == round && buffer.get(..got.length) == Some(sent) => {}
-            _ => return false,
+            _ => return Err("ring-receive"),
         }
     }
-    true
+    Ok(())
 }
 
 /// The self-test, or what a service row would start.
@@ -124,11 +118,12 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             say(To::Shell, None, "self-test", check.name);
         }
     }
-    if ring_over_vmo() {
-        say(To::Shell, None, "self-test", "ring-over-vmo");
-    } else {
-        passed = false;
-        say(To::Shell, None, "self-test", "FAILED: ring-over-vmo");
+    match ring_over_vmo() {
+        Ok(()) => say(To::Shell, None, "self-test", "ring-over-vmo"),
+        Err(step) => {
+            passed = false;
+            say(To::Shell, None, "self-test FAILED: ring-over-vmo at", step);
+        }
     }
     if passed {
         say(To::Shell, None, "self-test", "PASS");

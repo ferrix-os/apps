@@ -1,0 +1,11 @@
+[package]
+name = "ferrgate-fgconf"
+description = "fgconf: ferrgate's bounded TOML reader, its configuration schema, the whole-file validation, and the plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-pathrules.workspace = true

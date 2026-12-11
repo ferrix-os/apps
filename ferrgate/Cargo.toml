@@ -18,6 +18,7 @@ members = [
     "lib/bundle",
     "lib/ring",
     "lib/proto",
+    "lib/fgconf",
     "proc/heap",
     "proc/files",
     "proc/http",
@@ -39,6 +40,7 @@ ferrgate-http1 = { path = "lib/http1" }
 ferrgate-bundle = { path = "lib/bundle" }
 ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }
+ferrgate-fgconf = { path = "lib/fgconf" }
 ferrgate-heap = { path = "proc/heap" }
 ferrgate-files = { path = "proc/files" }
 ferrgate-http = { path = "proc/http" }
