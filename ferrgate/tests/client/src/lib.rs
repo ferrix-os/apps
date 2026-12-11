@@ -120,6 +120,28 @@ pub fn field<'a>(answer: &'a [u8], name: &[u8]) -> Option<&'a str> {
         })
 }
 
+/// `bytes` in base64 (RFC 4648, with padding).
+#[must_use]
+pub fn base64(bytes: &[u8]) -> alloc::string::String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = alloc::string::String::new();
+    for group in bytes.chunks(3) {
+        let [a, b, c] = [0, 1, 2].map(|at| group.get(at).copied().unwrap_or(0));
+        let bits = u32::from(a).wrapping_shl(16) | u32::from(b).wrapping_shl(8) | u32::from(c);
+        for at in 0..4_u32 {
+            let shift = 18_u32.wrapping_sub(at.wrapping_mul(6));
+            let index = usize::try_from(bits.wrapping_shr(shift) & 63).unwrap_or(0);
+            let used = usize::try_from(at).unwrap_or(0) <= group.len();
+            out.push(if used {
+                char::from(ALPHABET.get(index).copied().unwrap_or(b'A'))
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +177,15 @@ mod tests {
         let answer = b"HTTP/1.1 308 Permanent Redirect\r\nLocation: https://ferrgate.test/a\r\n\r\nlocation: no";
         assert_eq!(field(answer, b"location"), Some("https://ferrgate.test/a"));
         assert_eq!(field(answer, b"server"), None);
+    }
+
+    #[test]
+    fn base64_is_rfc_4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xff, 0xfe, 0x00]), "//4A");
     }
 }
