@@ -401,9 +401,11 @@ impl Reader<'_> {
             [b'+', rest @ ..] => (false, rest),
             _ => (false, word),
         };
-        if digits
-            .iter()
-            .any(|&byte| matches!(byte, b'.' | b':' | b'e' | b'E' | b'-' | b'T'))
+        let numeric = digits.first().is_some_and(u8::is_ascii_digit);
+        if (numeric
+            && digits
+                .iter()
+                .any(|&byte| matches!(byte, b'.' | b':' | b'e' | b'E' | b'-' | b'T')))
             || digits.starts_with(b"inf")
             || digits.starts_with(b"nan")
         {

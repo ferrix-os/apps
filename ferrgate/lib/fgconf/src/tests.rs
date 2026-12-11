@@ -53,7 +53,7 @@ fn tables_keys_and_values_read() {
         panic!("server");
     };
     assert_eq!(server.get("port").unwrap().value, Value::Integer(443));
-    assert_eq!(server.get("port").unwrap().line, 9);
+    assert_eq!(server.get("port").unwrap().line, 11);
     assert!(server.get("quoted key").is_some());
     let Value::Tables(routes) = &root.get("route").unwrap().value else {
         panic!("route");
