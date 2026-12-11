@@ -167,6 +167,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         return 5;
     };
     let mut message = [0_u8; MOST];
+    let mut said: u64 = 0;
     loop {
         let mut moved = false;
         // Control first: an Accepted before its records.
@@ -202,7 +203,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             ring(&cipher);
             ring(&plain);
         }
-        log(&mut child);
+        log(&mut child, &mut said);
         if !moved {
             // A full ring frees no bell: look again soon while records wait.
             let ceiling = if child.waiting() { FLUSH } else { CEILING };
@@ -227,9 +228,15 @@ fn tell(cipher: &Channel<Kernel>, plain: &Channel<Kernel>, out: &Out) {
 }
 
 /// Say what the stage's handshakes settled.
-fn log(child: &mut Child<TlsStage>) {
+fn log(child: &mut Child<TlsStage>, said: &mut u64) {
     let stage = child.stage_mut();
     for handshake in stage.handshakes.drain(..) {
+        // The first, then one in 64: the debug log refuses a process that
+        // writes too fast.
+        *said = said.wrapping_add(1);
+        if !said.wrapping_sub(1).is_multiple_of(64) {
+            continue;
+        }
         ferrix_rt::notice!(
             "fg-tls: connection {} TLS 1.3 {} {} {} {}",
             handshake.connection,
@@ -240,6 +247,10 @@ fn log(child: &mut Child<TlsStage>) {
         );
     }
     for (connection, why) in stage.refused.drain(..) {
+        *said = said.wrapping_add(1);
+        if !said.wrapping_sub(1).is_multiple_of(64) {
+            continue;
+        }
         ferrix_rt::notice!("fg-tls: connection {connection} refused: {why}");
     }
 }

@@ -9,7 +9,7 @@ use ferrgate_unit::{now, read};
 use ferrix_net::iface::Address;
 use ferrix_net::route::Origin;
 use ferrix_net::{
-    Config, Endpoint, Family, Interface, IpAddress, IpCidr, Ipv4, Route, SocketId, Stack,
+    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Route, SocketId, Stack,
 };
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
@@ -138,7 +138,9 @@ impl Wire {
                     continue;
                 }
                 Ok(_) if pending.is_empty() => break,
-                _ => {}
+                Ok(_) | Err(Error::WouldBlock) => {}
+                // Refused or reset: no answer will come.
+                Err(_) => break,
             }
             self.idle();
         }
@@ -184,7 +186,11 @@ impl Wire {
                     outcome = ended(client);
                     break;
                 }
-                _ => {}
+                Ok(_) | Err(Error::WouldBlock) => {}
+                Err(error) => {
+                    outcome = Err(alloc::format!("the connection failed: {error:?}"));
+                    break;
+                }
             }
             if client.closed {
                 outcome = Ok(core::mem::take(&mut client.received));

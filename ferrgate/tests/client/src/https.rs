@@ -2,8 +2,8 @@
 //! service on fg-net's `wire` link in netd's place, like `fg-test-client`,
 //! asking `https://ferrgate.test/` at 10.0.2.15:443 once a second with a
 //! rustls client on provider A offering `X25519MLKEM768` alone, the test
-//! chain's leaf pinned. Every third ask a second client offers classical
-//! X25519 alone and must be refused (ferrgate's TLS.md D-4). Each ask it
+//! chain's leaf pinned. In turn with it, every fourth ask, a client offers
+//! classical X25519 alone and must be refused (ferrgate's TLS.md D-4). Each ask it
 //! also GETs `/app/hello`, the proxied route, with an `X-Forwarded-For` of
 //! its own that ferrgate must drop; a service with no proxied route answers
 //! 404 and nothing is said. It never ends: a unit's end ends the whole
@@ -35,7 +35,7 @@ ferrix_rt::entry!(main);
 /// The test chain's leaf, which the client pins.
 const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
 /// How many times it asks.
-const ASKS: u32 = 120;
+const ASKS: u32 = 240;
 /// The request.
 const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n";
 
@@ -98,15 +98,18 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         "fg-test-client-tls start {}: at 10.0.2.2 on fg-net's wire",
         unit.generation
     );
+    // The debug log refuses a process that writes too fast (its flood
+    // marker): one ask of each kind in turn, after the page, every 2 s, so
+    // each line comes again every 8 s and stays under the limit.
     for ask in 0..ASKS {
         hybrid(&mut wire, ask);
-        proxy(&mut wire, ask);
-        routing(&mut wire, ask);
-        redirect(&mut wire, ask);
-        if ask.is_multiple_of(3) {
-            classical(&mut wire, ask);
+        match ask & 3 {
+            0 => proxy(&mut wire, ask),
+            1 => routing(&mut wire, ask),
+            2 => redirect(&mut wire, ask),
+            _ => classical(&mut wire, ask),
         }
-        sleep(1_000_000_000);
+        sleep(2_000_000_000);
     }
     // A unit's end ends the service: stay, quietly.
     loop {
