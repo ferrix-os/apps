@@ -4,7 +4,7 @@
 //! the address is a fixed test lease until netd's `ADDRESS` (NS-6a's
 //! DHCP). A TLS listener's connections go to `fg-tls` on the rings of the
 //! `cipher` link, each announced with an `Accepted`; a cleartext listener's
-//! to `fg-http` on the `plain` link, with an `Opened` whose `tls` is false.
+//! to `fg-http` on the `clear` link, with an `Opened` whose `tls` is false.
 //!
 //! With a `sock` link, `fg-proxy` asks it for outbound connections with
 //! `Connect`, to the plan's upstreams alone; their bytes go on that link's
@@ -225,12 +225,12 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .map(|listener| listener.tls)
         .collect();
     // A TLS listener's connections go to fg-tls on the `cipher` link, a
-    // cleartext listener's to fg-http on the `plain` link.
+    // cleartext listener's to fg-http on the `clear` link.
     let cipher = match peer(&mut unit, "cipher", tls_of.contains(&true)) {
         Ok(peer) => peer,
         Err(code) => return code,
     };
-    let plain = match peer(&mut unit, "plain", tls_of.contains(&false)) {
+    let plain = match peer(&mut unit, "clear", tls_of.contains(&false)) {
         Ok(peer) => peer,
         Err(code) => return code,
     };

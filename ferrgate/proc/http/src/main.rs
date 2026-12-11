@@ -1,7 +1,7 @@
 //! `fg-http` (`docs/PROCESSES.md` §4.1): a unit of the service. Plaintext
-//! comes from `fg-net` (a cleartext listener) or `fg-tls` on the rings of
-//! its `plain` link, each connection announced by an `Opened`; its requests
-//! are read strictly and answered, a static route's files fetched from
+//! comes from `fg-tls` on the rings of its `plain` link or from `fg-net` (a
+//! cleartext listener) on its `clear` link, each connection announced by an
+//! `Opened`; its requests are read strictly and answered, a static route's files fetched from
 //! `fg-files` on the `files` link, a proxied route's answers from `fg-proxy`
 //! on the `proxy` link; the answers go back on the rings. It holds no key,
 //! no file and no socket.
@@ -145,10 +145,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-http: no `files` link");
         return 2;
     };
-    // Every `plain` link: fg-tls's for the TLS listeners, fg-net's for the
-    // cleartext ones. Connection ids are fg-net's on all of them.
+    // fg-tls's `plain` link for the TLS listeners, fg-net's `clear` link for
+    // the cleartext ones. Connection ids are fg-net's on both.
     let mut peers = Vec::new();
-    while let Some(plain) = unit.end("plain") {
+    for plain in [unit.end("plain"), unit.end("clear")].into_iter().flatten() {
         match join(&plain, RING) {
             Ok(rings) => peers.push(Peer {
                 plain,
@@ -162,7 +162,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         }
     }
     if peers.is_empty() {
-        ferrix_rt::notice!("fg-http: no `plain` link");
+        ferrix_rt::notice!("fg-http: no `plain` or `clear` link");
         return 2;
     }
     let remote = Remote { link: files };
@@ -211,7 +211,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         redirect: false,
     };
     ferrix_rt::notice!(
-        "fg-http start {}: {} plain link(s) joined; the plan's {} router(s){}",
+        "fg-http start {}: {} link(s) joined; the plan's {} router(s){}",
         unit.generation,
         peers.len(),
         routes.len(),

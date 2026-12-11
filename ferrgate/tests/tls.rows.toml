@@ -89,7 +89,7 @@ name = "plain"
 from = "net"
 to = "http"
 kind = "channel"
-name = "plain"
+name = "clear"
 
 [[link]]
 from = "tls"

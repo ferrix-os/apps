@@ -230,5 +230,5 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   TLS connection a Host that is not the handshake's SNI is 421. A cleartext listener with
   `redirect_to_https` answers a routed host 308 to https on that host, never on an unchecked one. The
   MVP's middlewares (PHASES.md §2.1) are in: `strip_prefix` before the target and `headers` on its
-  responses; the `redirect` service is a target. `fg-http` reads every `plain` link (fg-tls's, and a
-  cleartext listener's fg-net). The other middlewares of ROUTING.md §4 are after the MVP.
+  responses; the `redirect` service is a target. `fg-http` reads fg-tls's `plain` link and a cleartext
+  listener's `clear` link from fg-net (link names are unique within an app). The other middlewares of ROUTING.md §4 are after the MVP.
