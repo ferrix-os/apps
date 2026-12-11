@@ -1,8 +1,8 @@
 //! `fg-net` (`docs/PROCESSES.md` §3.3): a unit of the service running
-//! Ferrix's own TCP/IP stack. Frames come and go on its `wire` link: netd's
-//! steered ring once Ferrix's NS-6a lands, a test's client unit until then;
-//! the address is a fixed test lease until netd's `ADDRESS` (NS-6a's
-//! DHCP). A TLS listener's connections go to `fg-tls` on the rings of the
+//! Ferrix's own TCP/IP stack. Frames come and go on netd's steered ring
+//! (its `net` end, NS-6a), at the address of netd's DHCP lease; or, in a
+//! test with no declared ports, on a `wire` link to a client unit in netd's
+//! place, at a fixed test address. A TLS listener's connections go to `fg-tls` on the rings of the
 //! `cipher` link, each announced with an `Accepted`; a cleartext listener's
 //! to `fg-http` on the `clear` link, with an `Opened` whose `tls` is false.
 //!
@@ -32,6 +32,10 @@ use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
+
+mod ring;
+
+use ring::Ring;
 
 ferrix_rt::entry!(main);
 
@@ -219,9 +223,27 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(config) = ferrgate_unit::plan(&unit, "fg-net") else {
         return 7;
     };
-    let Some(wire) = unit.end("wire") else {
-        ferrix_rt::notice!("fg-net: no `wire` link");
-        return 2;
+    let Ok(mut bell) = Bell::new(5) else {
+        ferrix_rt::notice!("fg-net: no bell");
+        return 5;
+    };
+    // The real network when the service declared ports (its `net` end,
+    // netd's), else a test's `wire` in netd's place.
+    let wire = match unit.net_end() {
+        Some(end) => match Ring::take(end, bell.port()) {
+            Ok(ring) => Wire::Netd(ring),
+            Err(why) => {
+                ferrix_rt::notice!("fg-net: {why}");
+                return 2;
+            }
+        },
+        None => match unit.end("wire") {
+            Some(wire) => Wire::Test(wire),
+            None => {
+                ferrix_rt::notice!("fg-net: no `net` end and no `wire` link");
+                return 2;
+            }
+        },
     };
     let tls_of: Vec<bool> = config
         .listeners
@@ -267,8 +289,14 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         }
     };
     let plan = Plan {
-        mac: MAC,
-        mtu: 1500,
+        mac: match &wire {
+            Wire::Netd(ring) => ring.mac,
+            Wire::Test(_) => MAC,
+        },
+        mtu: match &wire {
+            Wire::Netd(ring) => ring.mtu,
+            Wire::Test(_) => 1500,
+        },
         steered: ferrgate_unit::config::STEERED.to_vec(),
         listeners: config
             .listeners
@@ -292,18 +320,25 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-net: the plan was refused");
         return 4;
     };
-    net.lease(Lease {
-        address: ADDRESS,
-        prefix: 24,
-        router: None,
-    });
+    // netd's lease comes as ADDRESS; a test's wire has a fixed one.
+    if matches!(wire, Wire::Test(_)) {
+        net.lease(Lease {
+            address: ADDRESS,
+            prefix: 24,
+            router: None,
+        });
+    }
     if uplink.is_some() && !net.uplink(UPLINK) {
         ferrix_rt::notice!("fg-net: the uplink did not come up");
         return 4;
     }
     ferrix_rt::notice!(
-        "fg-net start {}: the plan's listeners on 10.0.2.15 at {ports:?}{}",
+        "fg-net start {}: the plan's listeners at {ports:?} on {}{}",
         unit.generation,
+        match &wire {
+            Wire::Netd(_) => "netd's ring, at its lease's address",
+            Wire::Test(_) => "a test's wire, at 10.0.2.15",
+        },
         if sock.is_some() {
             "; fg-proxy's outbound to the plan's upstream alone, from 10.0.3.15"
         } else {
@@ -327,10 +362,6 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
     };
-    let Ok(mut bell) = Bell::new(5) else {
-        ferrix_rt::notice!("fg-net: no bell");
-        return 5;
-    };
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
         let moved = match state.turn(millis) {
@@ -346,11 +377,20 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             let timer = state.net.poll_at().map_or(CEILING, |at| {
                 at.saturating_sub(millis).saturating_mul(1_000_000)
             });
+            // netd's ring: no sleep if it has completed something already.
+            if let Wire::Netd(ring) = &mut state.wire
+                && ring.pending()
+            {
+                continue;
+            }
             let links = state.links();
             bell.wait(
                 &links,
                 now().saturating_add(timer.clamp(1_000_000, CEILING)),
             );
+            if let Wire::Netd(ring) = &mut state.wire {
+                ring.woke();
+            }
         }
     }
 }
@@ -373,6 +413,14 @@ fn peer(unit: &mut Unit, name: &str, needed: bool) -> Result<Option<Peer>, i32> 
     }
 }
 
+/// Where frames come and go.
+enum Wire {
+    /// A test's client unit, in netd's place.
+    Test(Channel<Kernel>),
+    /// netd's ring (NS-6a).
+    Netd(Ring),
+}
+
 /// The process's state.
 struct State {
     net: Net,
@@ -383,7 +431,7 @@ struct State {
     /// Whether each listener, by the plan's index, is TLS.
     tls_of: Vec<bool>,
     sock: Option<Peer>,
-    wire: Channel<Kernel>,
+    wire: Wire,
     uplink: Option<Channel<Kernel>>,
     frame: Vec<u8>,
     chunk: Vec<u8>,
@@ -391,18 +439,26 @@ struct State {
 }
 
 impl State {
+    /// The wire's channel: a test's wire, or netd's end.
+    fn base(&self) -> &Channel<Kernel> {
+        match &self.wire {
+            Wire::Test(wire) => wire,
+            Wire::Netd(ring) => ring.end(),
+        }
+    }
+
     /// Every link it sleeps on, in a fixed order: the wire, the uplink,
     /// fg-tls, fg-http, fg-proxy (a missing one's place kept by the wire).
     fn links(&self) -> Vec<&Channel<Kernel>> {
         [
-            Some(&self.wire),
+            Some(self.base()),
             self.uplink.as_ref(),
             self.cipher.as_ref().map(|peer| &peer.link),
             self.plain.as_ref().map(|peer| &peer.link),
             self.sock.as_ref().map(|peer| &peer.link),
         ]
         .into_iter()
-        .map(|link| link.unwrap_or(&self.wire))
+        .map(|link| link.unwrap_or(self.base()))
         .collect()
     }
 
@@ -434,10 +490,18 @@ impl State {
     /// Frames from both wires into the stack.
     fn frames_in(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = false;
-        while let Some((length, _)) = read(&self.wire, &mut self.frame)? {
-            self.net
-                .frame_in(self.frame.get(..length).unwrap_or(&[]), millis);
-            moved = true;
+        match &mut self.wire {
+            Wire::Netd(ring) => {
+                moved |= ring.lease(&mut self.net);
+                moved |= ring.frames_in(&mut self.net, millis)?;
+            }
+            Wire::Test(wire) => {
+                while let Some((length, _)) = read(wire, &mut self.frame)? {
+                    self.net
+                        .frame_in(self.frame.get(..length).unwrap_or(&[]), millis);
+                    moved = true;
+                }
+            }
         }
         if let Some(uplink) = &self.uplink {
             while let Some((length, _)) = read(uplink, &mut self.frame)? {
@@ -544,11 +608,16 @@ impl State {
     /// Frames from the stack to their wires, and the stack's timers.
     fn frames_out(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = false;
+        if let Wire::Netd(ring) = &mut self.wire {
+            moved |= ring.frames_out(&mut self.net, millis);
+        }
         while let Some((uplink, out)) = self.net.transmit(millis) {
             moved = true;
-            let wire = match (&self.uplink, uplink) {
-                (Some(link), true) => link,
-                _ => &self.wire,
+            let wire = match (&self.uplink, &self.wire, uplink) {
+                (Some(link), _, true) => link,
+                (_, Wire::Test(wire), _) => wire,
+                // netd's ring took every frame above.
+                (_, Wire::Netd(_), _) => continue,
             };
             wire.write(&out).map_err(|_| "the wire took no frame")?;
         }

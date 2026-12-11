@@ -34,7 +34,7 @@ pub struct Unit {
     pub generation: u32,
     /// The handed files, sealed.
     pub handed: Vec<Vmo<Kernel>>,
-    ends: Vec<(String, bool, Option<Channel<Kernel>>)>,
+    ends: Vec<(String, u8, Option<Channel<Kernel>>)>,
 }
 
 impl Unit {
@@ -83,8 +83,16 @@ impl Unit {
         })
     }
 
-    /// Take the channel end of the link named `name`: link names are unique
-    /// within an app (NS-5a's reader holds to it).
+    /// Take the unit's network end: the kernel's pair with netd (NS-6a),
+    /// when its service declared ports.
+    pub fn net_end(&mut self) -> Option<Channel<Kernel>> {
+        self.ends
+            .iter_mut()
+            .find(|(_, side, end)| *side == 2 && end.is_some())
+            .and_then(|(_, _, end)| end.take())
+    }
+
+    /// Take the channel end of the link named `name`.
     pub fn end(&mut self, name: &str) -> Option<Channel<Kernel>> {
         self.ends
             .iter_mut()
@@ -122,6 +130,13 @@ impl Bell {
             port,
             armed: alloc::vec![false; links],
         })
+    }
+
+    /// Its port: for netd's ring's doorbells too (NS-6a's READY gives netd
+    /// a duplicate).
+    #[must_use]
+    pub const fn port(&self) -> &ferrix_rt::native::port::Port<Kernel> {
+        &self.port
     }
 
     /// Sleep until a message is on one of `links` (by its place, as in

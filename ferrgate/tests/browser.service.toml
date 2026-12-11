@@ -1,6 +1,7 @@
-# The app test `demo`'s service (Ferrix's NATIVE-SERVICES-MANIFEST.md §7): its units, test
+# The app test `browser`'s service: the real network (Ferrix's NATIVE-SERVICES-MANIFEST.md §7): its units, test
 # programs among them, its configuration and bundle as sealed data images, in this test's image
-# alone. The `wire` is a channel between the test client and fg-net, in netd's place.
+# alone. fg-net declares TCP 80 and 443 (`[[service.port]]`), so netd steers
+# those ports to it and its DHCP lease's address is fg-net's (NS-6a); there is no test client.
 
 [service]
 restart = "up-to 2"
@@ -39,15 +40,9 @@ promise = "4MiB"
 limit = "32MiB"
 handed = ["config"]
 
-[[service.unit]]
-name = "client"
-image = "usr/lib/ferrgate/test/fg-demo-client"
-promise = "4MiB"
-limit = "32MiB"
-
 [[service.image]]
 name = "config"
-file = "usr/lib/ferrgate/test/demo.toml"
+file = "usr/lib/ferrgate/test/browser.toml"
 kind = "data"
 
 [[service.image]]
@@ -60,10 +55,15 @@ name = "chain"
 file = "usr/lib/ferrgate/test/test-chain.pem"
 kind = "public"
 
-[[service.link]]
-from = "client"
-to = "net"
-name = "wire"
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "443"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "80"
 
 [[service.link]]
 from = "net"
@@ -74,6 +74,11 @@ name = "cipher"
 from = "tls"
 to = "http"
 name = "plain"
+
+[[service.link]]
+from = "net"
+to = "http"
+name = "clear"
 
 [[service.link]]
 from = "tls"
