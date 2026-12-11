@@ -69,13 +69,13 @@ impl World {
         child.turn(&mut rings, 64)
     }
 
-    fn from_network(&mut self, connection: u32, kind: Kind, payload: &[u8]) -> bool {
+    fn network_sends(&mut self, connection: u32, kind: Kind, payload: &[u8]) -> bool {
         self.net_writer
             .send(&mut Bytes(&mut self.network_in), connection, kind, payload)
             .unwrap()
     }
 
-    fn from_application(&mut self, connection: u32, kind: Kind, payload: &[u8]) -> bool {
+    fn application_sends(&mut self, connection: u32, kind: Kind, payload: &[u8]) -> bool {
         self.app_writer
             .send(
                 &mut Bytes(&mut self.application_in),
@@ -139,20 +139,17 @@ fn the_supervisor_hears_ready_and_pong() {
     assert_eq!(child.started(), Message::Ready);
     assert_eq!(child.life(), Life::Ready);
     assert_eq!(
-        child.from_supervisor(&Message::Ping { nonce: 9 }),
-        ToSupervisor::Say(Message::Pong { nonce: 9 })
+        child.supervisor_said(&Message::Ping { nonce: 9 }),
+        Some(Message::Pong { nonce: 9 })
     );
-    assert_eq!(
-        child.from_supervisor(&Message::Ready),
-        ToSupervisor::Nothing
-    );
+    assert_eq!(child.supervisor_said(&Message::Ready), None);
 }
 
 #[test]
 fn a_cleartext_connection_is_opened_and_its_bytes_pass_both_ways() {
     let (mut world, mut child) = world();
     let _ = child.started();
-    let out = child.from_network_control(&accepted(7));
+    let out = child.network_control(&accepted(7));
     assert_eq!(
         out.control_to_application,
         [Message::Opened {
@@ -164,9 +161,9 @@ fn a_cleartext_connection_is_opened_and_its_bytes_pass_both_ways() {
             sni: Name::EMPTY,
         }]
     );
-    assert!(world.from_network(7, Kind::Data, b"GET / HTTP/1.1\r\n"));
-    assert!(world.from_application(7, Kind::Data, b"HTTP/1.1 200 OK\r\n"));
-    assert!(world.from_application(7, Kind::End, b""));
+    assert!(world.network_sends(7, Kind::Data, b"GET / HTTP/1.1\r\n"));
+    assert!(world.application_sends(7, Kind::Data, b"HTTP/1.1 200 OK\r\n"));
+    assert!(world.application_sends(7, Kind::End, b""));
     let _ = world.turn(&mut child);
     let up = world.at_application();
     assert_eq!(up.len(), 1);
@@ -186,7 +183,7 @@ fn control_messages_cross_the_child() {
         why: Why::Finished,
     };
     assert_eq!(
-        child.from_network_control(&closed).control_to_application,
+        child.network_control(&closed).control_to_application,
         [closed]
     );
     let close = Message::Close {
@@ -194,12 +191,12 @@ fn control_messages_cross_the_child() {
         graceful: true,
     };
     assert_eq!(
-        child.from_application_control(&close).control_to_network,
+        child.application_control(&close).control_to_network,
         [close]
     );
     child.stop();
     assert_eq!(
-        child.from_network_control(&accepted(4)).control_to_network,
+        child.network_control(&accepted(4)).control_to_network,
         [Message::Close {
             connection: 4,
             graceful: false
@@ -215,7 +212,7 @@ fn a_full_ring_queues_within_its_bound_then_resets_the_connection() {
     // The application never reads: its ring fills, then the queue, then the
     // connection is reset rather than buffered further.
     for _ in 0..400 {
-        while world.from_network(5, Kind::Data, &chunk) {}
+        while world.network_sends(5, Kind::Data, &chunk) {}
         let out = world.turn(&mut child);
         if out.control_to_network.contains(&Message::Close {
             connection: 5,

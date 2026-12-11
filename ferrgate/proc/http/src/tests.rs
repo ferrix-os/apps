@@ -240,7 +240,7 @@ mod pipeline {
             peer: address(40_000),
             local: address(80),
         };
-        let out = child.from_network_control(&accepted);
+        let out = child.network_control(&accepted);
         for message in &out.control_to_application {
             assert!(http.control(message).control.is_empty());
         }
@@ -284,7 +284,7 @@ mod pipeline {
                     );
                 }
                 for message in answer.control {
-                    closes.extend(child.from_application_control(&message).control_to_network);
+                    closes.extend(child.application_control(&message).control_to_network);
                 }
             }
             // fg-net reads what comes back.

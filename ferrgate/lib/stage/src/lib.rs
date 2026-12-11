@@ -94,9 +94,9 @@ pub trait Stage {
     /// The network side accepted `accepted` (a [`Message::Accepted`]).
     fn accepted(&mut self, accepted: &Message, out: &mut Out);
     /// A record from the network side.
-    fn from_network(&mut self, record: Record<'_>, out: &mut Out);
+    fn network_record(&mut self, record: Record<'_>, out: &mut Out);
     /// A record from the application side.
-    fn from_application(&mut self, record: Record<'_>, out: &mut Out);
+    fn application_record(&mut self, record: Record<'_>, out: &mut Out);
     /// A connection ended on either side, or was reset by the child: forget
     /// it.
     fn forget(&mut self, connection: u32);
@@ -127,12 +127,12 @@ impl Stage for Cleartext {
         }
     }
 
-    fn from_network(&mut self, record: Record<'_>, out: &mut Out) {
+    fn network_record(&mut self, record: Record<'_>, out: &mut Out) {
         out.to_application
             .push((record.connection, record.kind, record.payload.to_vec()));
     }
 
-    fn from_application(&mut self, record: Record<'_>, out: &mut Out) {
+    fn application_record(&mut self, record: Record<'_>, out: &mut Out) {
         out.to_network
             .push((record.connection, record.kind, record.payload.to_vec()));
     }
@@ -254,15 +254,6 @@ pub struct Child<S: Stage> {
     life: Life,
 }
 
-/// What the child says to its supervisor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToSupervisor {
-    /// A message on the supervisor's channel.
-    Say(Message),
-    /// Nothing.
-    Nothing,
-}
-
 impl<S: Stage> Child<S> {
     /// A child running `stage` between its two sides.
     pub const fn new(stage: S, network: Side, application: Side) -> Child<S> {
@@ -290,17 +281,17 @@ impl<S: Stage> Child<S> {
         Message::Ready
     }
 
-    /// A message from the supervisor: PONG for PING; anything else is not
-    /// the supervisor's to send, and is refused with nothing said.
-    pub fn from_supervisor(&mut self, message: &Message) -> ToSupervisor {
+    /// A message from the supervisor, and the answer: PONG for PING;
+    /// anything else is not the supervisor's to send, and gets no answer.
+    pub fn supervisor_said(&mut self, message: &Message) -> Option<Message> {
         match *message {
-            Message::Ping { nonce } => ToSupervisor::Say(Message::Pong { nonce }),
-            _ => ToSupervisor::Nothing,
+            Message::Ping { nonce } => Some(Message::Pong { nonce }),
+            _ => None,
         }
     }
 
     /// A control message from the network side.
-    pub fn from_network_control(&mut self, message: &Message) -> Out {
+    pub fn network_control(&mut self, message: &Message) -> Out {
         let mut out = Out::default();
         match *message {
             Message::Accepted { connection, .. } => {
@@ -324,7 +315,7 @@ impl<S: Stage> Child<S> {
     }
 
     /// A control message from the application side.
-    pub fn from_application_control(&mut self, message: &Message) -> Out {
+    pub fn application_control(&mut self, message: &Message) -> Out {
         let mut out = Out::default();
         match *message {
             Message::Close {
@@ -374,7 +365,7 @@ impl<S: Stage> Child<S> {
                         kind: received.kind,
                         payload: buffer.get(..received.length).unwrap_or(&[]),
                     };
-                    self.stage.from_network(record, &mut out);
+                    self.stage.network_record(record, &mut out);
                 }
                 Ok(None) => break,
                 Err(_) => self.network.dead = true,
@@ -395,7 +386,7 @@ impl<S: Stage> Child<S> {
                         kind: received.kind,
                         payload: buffer.get(..received.length).unwrap_or(&[]),
                     };
-                    self.stage.from_application(record, &mut out);
+                    self.stage.application_record(record, &mut out);
                 }
                 Ok(None) => break,
                 Err(_) => self.application.dead = true,
