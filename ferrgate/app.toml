@@ -38,6 +38,10 @@ host-tests = true
 [[test]]
 name = "start"
 guest = "/sbin/ferrgate"
-expect = ["ferrgate[super]: self-test get-index-from-the-bundle", "ferrgate[super]: self-test PASS"]
+expect = [
+    "ferrgate[super]: self-test get-index-from-the-bundle",
+    "ferrgate[super]: self-test ring-over-vmo",
+    "ferrgate[super]: self-test PASS",
+]
 profiles = ["max"]
 memory = "2048"

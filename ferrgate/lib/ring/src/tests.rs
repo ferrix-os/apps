@@ -209,3 +209,87 @@ fn credits_bound_what_a_connection_holds() {
     assert_eq!(credits.left(), 1000);
     assert!(!credits.spend(usize::MAX));
 }
+
+#[test]
+fn two_threads_pass_records_through_shared_words() {
+    use core::sync::atomic::AtomicU64;
+    let words: Vec<AtomicU64> = (0..(HEADER + CAPACITY) / 8)
+        .map(|_| AtomicU64::new(0))
+        .collect();
+    let mut reader = Reader::create(&mut Shared(&words), CAPACITY).unwrap();
+    let mut writer = Writer::attach(&Shared(&words)).unwrap();
+    const RECORDS: u32 = 20_000;
+    std::thread::scope(|scope| {
+        let words = &words;
+        scope.spawn(move || {
+            let mut memory = Shared(words);
+            for record in 0..RECORDS {
+                let payload: Vec<u8> = (0..record % 211).map(|at| (record ^ at) as u8).collect();
+                while !writer
+                    .send(&mut memory, record, Kind::Data, &payload)
+                    .unwrap()
+                {
+                    std::thread::yield_now();
+                }
+            }
+            while !writer.send(&mut memory, RECORDS, Kind::End, &[]).unwrap() {
+                std::thread::yield_now();
+            }
+        });
+        let mut memory = Shared(words);
+        let mut buffer = [0_u8; MOST_PAYLOAD];
+        let mut expected = 0_u32;
+        loop {
+            match reader.receive(&mut memory, &mut buffer).unwrap() {
+                None => std::thread::yield_now(),
+                Some(received) if received.kind == Kind::End => break,
+                Some(received) => {
+                    assert_eq!(received.connection, expected);
+                    let want: Vec<u8> = (0..expected % 211)
+                        .map(|at| (expected ^ at) as u8)
+                        .collect();
+                    assert_eq!(
+                        &buffer[..received.length],
+                        want.as_slice(),
+                        "record {expected}"
+                    );
+                    expected += 1;
+                }
+            }
+        }
+        assert_eq!(expected, RECORDS);
+    });
+}
+
+#[test]
+fn shared_words_and_bytes_read_the_same_ring() {
+    use core::sync::atomic::AtomicU64;
+    let words: Vec<AtomicU64> = (0..(HEADER + CAPACITY) / 8)
+        .map(|_| AtomicU64::new(0))
+        .collect();
+    let _reader = Reader::create(&mut Shared(&words), CAPACITY).unwrap();
+    let mut writer = Writer::attach(&Shared(&words)).unwrap();
+    assert!(
+        writer
+            .send(&mut Shared(&words), 5, Kind::Data, b"hello")
+            .unwrap()
+    );
+    let mut bytes: Vec<u8> = words
+        .iter()
+        .flat_map(|word| {
+            word.load(core::sync::atomic::Ordering::Relaxed)
+                .to_le_bytes()
+        })
+        .collect();
+    let mut buffer = [0_u8; MOST_PAYLOAD];
+    let mut reader = Reader {
+        capacity: CAPACITY,
+        read: 0,
+    };
+    let received = reader
+        .receive(&mut Bytes(&mut bytes), &mut buffer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.connection, 5);
+    assert_eq!(&buffer[..5], b"hello");
+}

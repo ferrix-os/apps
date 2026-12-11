@@ -14,7 +14,10 @@
 #![no_main]
 
 use ferrgate_heap as _;
+use ferrgate_ring::{Kind as Record, MOST_PAYLOAD, Reader, Shared, Writer};
+use ferrgate_shm::Region;
 use ferrgate_super::{Kind, line, selftest};
+use ferrix_rt::native::Requested;
 
 ferrix_rt::entry!(main);
 
@@ -46,6 +49,52 @@ fn say(to: To, kind: Option<Kind>, event: &str, detail: &str) {
     }
 }
 
+/// The ring's capacity in the VMO check.
+const RING: usize = 4096;
+
+/// fgring over a real VMO: made and mapped by the reading side, its handle
+/// duplicated and mapped again by the writing side, as two processes do, and
+/// records of every size up to a wrap passed through it and compared.
+fn ring_over_vmo() -> bool {
+    let Ok(reading) = Region::create(RING) else {
+        return false;
+    };
+    let Some(bytes) = ferrgate_shm::size_for(RING) else {
+        return false;
+    };
+    let Ok(copy) = reading.vmo().duplicate(Requested::Same) else {
+        return false;
+    };
+    let Ok(writing) = Region::map(copy, bytes) else {
+        return false;
+    };
+    let mut read_side = Shared(reading.words());
+    let mut write_side = Shared(writing.words());
+    let Ok(mut reader) = Reader::create(&mut read_side, RING) else {
+        return false;
+    };
+    let Ok(mut writer) = Writer::attach(&write_side) else {
+        return false;
+    };
+    let mut buffer = [0_u8; MOST_PAYLOAD];
+    let mut payload = [0_u8; 1000];
+    for round in 0..64_u32 {
+        let length = usize::try_from(round.wrapping_mul(37) % 1000).unwrap_or(0);
+        for (at, byte) in payload.iter_mut().enumerate() {
+            *byte = u8::try_from(at % 251).unwrap_or(0) ^ u8::try_from(round % 256).unwrap_or(0);
+        }
+        let sent = payload.get(..length).unwrap_or(&[]);
+        if writer.send(&mut write_side, round, Record::Data, sent) != Ok(true) {
+            return false;
+        }
+        match reader.receive(&mut read_side, &mut buffer) {
+            Ok(Some(got)) if got.connection == round && buffer.get(..got.length) == Some(sent) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// The self-test, or what a service row would start.
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     if bootstrap.is_some() {
@@ -74,6 +123,12 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         if !check.passed {
             say(To::Shell, None, "self-test", check.name);
         }
+    }
+    if ring_over_vmo() {
+        say(To::Shell, None, "self-test", "ring-over-vmo");
+    } else {
+        passed = false;
+        say(To::Shell, None, "self-test", "FAILED: ring-over-vmo");
     }
     if passed {
         say(To::Shell, None, "self-test", "PASS");

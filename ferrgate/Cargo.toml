@@ -22,6 +22,7 @@ members = [
     "proc/files",
     "proc/http",
     "proc/net",
+    "proc/shm",
     "proc/super",
 ]
 
@@ -41,6 +42,7 @@ ferrgate-proto = { path = "lib/proto" }
 ferrgate-heap = { path = "proc/heap" }
 ferrgate-files = { path = "proc/files" }
 ferrgate-http = { path = "proc/http" }
+ferrgate-shm = { path = "proc/shm" }
 
 [profile.dev]
 panic = "abort"

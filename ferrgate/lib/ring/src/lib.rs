@@ -37,6 +37,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 use core::fmt;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// The magic a ring begins with.
 pub const MAGIC: &[u8; 8] = b"FGRING01";
@@ -65,6 +66,12 @@ pub trait Memory {
     fn read(&self, at: usize, into: &mut [u8]);
     /// Copy `bytes` in at `at`; nothing outside it is written.
     fn write(&mut self, at: usize, bytes: &[u8]);
+    /// An index at `at` (eight-aligned), read whole, and every write the
+    /// peer made before publishing it visible after (acquire).
+    fn load_index(&self, at: usize) -> u64;
+    /// Publish an index at `at` (eight-aligned), whole, every write before it
+    /// visible to a peer that loads it (release).
+    fn store_index(&mut self, at: usize, value: u64);
 }
 
 /// A mutable byte slice as [`Memory`]: a ring over bytes the caller owns.
@@ -87,6 +94,73 @@ impl Memory for Bytes<'_> {
         let end = at.saturating_add(bytes.len());
         if let Some(into) = self.0.get_mut(at..end) {
             into.copy_from_slice(bytes);
+        }
+    }
+
+    fn load_index(&self, at: usize) -> u64 {
+        let mut bytes = [0; 8];
+        self.read(at, &mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+
+    fn store_index(&mut self, at: usize, value: u64) {
+        self.write(at, &value.to_le_bytes());
+    }
+}
+
+/// Shared memory as words: what a mapped VMO is between two processes. Every
+/// access is atomic, so a peer writing at the same time is a value read,
+/// never undefined behaviour; the indices are whole words, published with
+/// release and read with acquire, so a record is visible before its index
+/// says so. Records are eight-aligned and whole words apart, so a byte write
+/// that reads and writes back its word touches only its own side's bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Shared<'a>(pub &'a [AtomicU64]);
+
+impl Shared<'_> {
+    /// The word holding byte `at`, and the byte's place in it.
+    fn word(&self, at: usize) -> Option<(&AtomicU64, usize)> {
+        let word = self.0.get(at.checked_div(8)?)?;
+        Some((word, at.checked_rem(8)?))
+    }
+}
+
+impl Memory for Shared<'_> {
+    fn size(&self) -> usize {
+        self.0.len().saturating_mul(8)
+    }
+
+    fn read(&self, at: usize, into: &mut [u8]) {
+        for (offset, slot) in into.iter_mut().enumerate() {
+            if let Some((word, place)) = self.word(at.saturating_add(offset)) {
+                let bytes = word.load(Ordering::Relaxed).to_le_bytes();
+                *slot = bytes.get(place).copied().unwrap_or(0);
+            }
+        }
+    }
+
+    fn write(&mut self, at: usize, bytes: &[u8]) {
+        for (offset, &byte) in bytes.iter().enumerate() {
+            if let Some((word, place)) = self.word(at.saturating_add(offset)) {
+                let mut value = word.load(Ordering::Relaxed).to_le_bytes();
+                if let Some(slot) = value.get_mut(place) {
+                    *slot = byte;
+                }
+                word.store(u64::from_le_bytes(value), Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn load_index(&self, at: usize) -> u64 {
+        match self.word(at) {
+            Some((word, 0)) => word.load(Ordering::Acquire),
+            _ => 0,
+        }
+    }
+
+    fn store_index(&mut self, at: usize, value: u64) {
+        if let Some((word, 0)) = self.word(at) {
+            word.store(value, Ordering::Release);
         }
     }
 }
@@ -222,8 +296,8 @@ pub fn create<M: Memory>(memory: &mut M, capacity: usize) -> Result<(), Corrupt>
         8,
         u64::try_from(capacity).map_err(|_| Corrupt::Header)?,
     );
-    store(memory, WRITTEN, 0);
-    store(memory, READ, 0);
+    memory.store_index(WRITTEN, 0);
+    memory.store_index(READ, 0);
     memory.write(32, &[0; 32]);
     Ok(())
 }
@@ -246,13 +320,13 @@ impl Writer {
         let capacity = capacity_of(memory)?;
         Ok(Writer {
             capacity,
-            written: load(memory, WRITTEN),
+            written: memory.load_index(WRITTEN),
         })
     }
 
     /// The reader's index, read once and checked against ours.
     fn peer<M: Memory>(&self, memory: &M) -> Result<u64, Corrupt> {
-        let read = load(memory, READ);
+        let read = memory.load_index(READ);
         let behind = self.written.checked_sub(read).ok_or(Corrupt::Index)?;
         if behind > u64::try_from(self.capacity).unwrap_or(u64::MAX) {
             return Err(Corrupt::Index);
@@ -305,7 +379,7 @@ impl Writer {
         self.written = self
             .written
             .saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
-        store(memory, WRITTEN, self.written);
+        memory.store_index(WRITTEN, self.written);
         Ok(true)
     }
 }
@@ -343,7 +417,7 @@ impl Reader {
 
     /// The writer's index, read once and checked against ours.
     fn peer<M: Memory>(&self, memory: &M) -> Result<u64, Corrupt> {
-        let written = load(memory, WRITTEN);
+        let written = memory.load_index(WRITTEN);
         let ahead = written.checked_sub(self.read).ok_or(Corrupt::Index)?;
         if ahead > u64::try_from(self.capacity).unwrap_or(u64::MAX) {
             return Err(Corrupt::Index);
@@ -387,7 +461,7 @@ impl Reader {
         self.read = self
             .read
             .saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
-        store(memory, READ, self.read);
+        memory.store_index(READ, self.read);
         Ok(Some(Received {
             connection,
             kind,
