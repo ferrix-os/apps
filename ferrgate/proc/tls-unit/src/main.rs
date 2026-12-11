@@ -23,7 +23,7 @@ use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
 use ferrgate_tls::Site;
 use ferrgate_tls_unit::{TlsStage, certificates};
-use ferrgate_unit::{Unit, join, now, read};
+use ferrgate_unit::{Bell, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
@@ -40,8 +40,10 @@ const MOST_CHAIN: usize = 65_536;
 const KEY: ferrgate_keyproto::KeyId = 1;
 /// The rings' capacity.
 const RING: usize = 65_536;
-/// The longest idle wait.
-const IDLE: u64 = 10_000_000;
+/// The longest sleep with nothing to do: the bell wakes it before.
+const CEILING: u64 = 1_000_000_000;
+/// The wait while records wait for room in a peer's ring.
+const FLUSH: u64 = 2_000_000;
 
 /// The kernel's generator.
 #[derive(Debug)]
@@ -160,6 +162,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         "fg-tls start {}: TLS 1.3 on provider A, X25519MLKEM768 only, its key at fg-keys; rings joined with fg-net and fg-http",
         unit.generation
     );
+    let Ok(mut bell) = Bell::new(2) else {
+        ferrix_rt::notice!("fg-tls: no bell");
+        return 5;
+    };
     let mut message = [0_u8; MOST];
     loop {
         let mut moved = false;
@@ -186,12 +192,21 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         }
         let out = child.read(&mut rings, 64);
-        moved |= !out.control_to_application.is_empty() || !out.control_to_network.is_empty();
+        moved |= child.taken() > 0
+            || !out.control_to_application.is_empty()
+            || !out.control_to_network.is_empty();
         tell(&cipher, &plain, &out);
         child.flush(&mut rings);
+        if moved {
+            // Records may be in either ring: ring both peers' bells.
+            ring(&cipher);
+            ring(&plain);
+        }
         log(&mut child);
         if !moved {
-            let _ = cipher.wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
+            // A full ring frees no bell: look again soon while records wait.
+            let ceiling = if child.waiting() { FLUSH } else { CEILING };
+            bell.wait(&[&cipher, &plain], now().saturating_add(ceiling));
         }
     }
 }

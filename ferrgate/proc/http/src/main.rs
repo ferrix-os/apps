@@ -26,7 +26,7 @@ use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Joined, Unit, join, now, read};
+use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
@@ -36,9 +36,10 @@ ferrix_rt::entry!(main);
 
 /// The rings' capacity.
 const RING: usize = 65_536;
-/// How long fg-http waits on its link when nothing moved: rings carry no
-/// doorbell yet, so this is their latency at worst.
-const IDLE: u64 = 10_000_000;
+/// The longest sleep with nothing to do: a peer's bell wakes it before.
+const CEILING: u64 = 1_000_000_000;
+/// The wait while answers wait for room in a peer's ring.
+const FLUSH: u64 = 2_000_000;
 /// How long a fetch may take before it is answered 503.
 const FETCH_PATIENCE: u64 = 2_000_000_000;
 
@@ -232,6 +233,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .iter()
         .map(|listener| listener.redirect_to_https)
         .collect();
+    let Ok(mut bell) = Bell::new(peers.len()) else {
+        ferrix_rt::notice!("fg-http: no bell");
+        return 6;
+    };
     let mut state = State {
         endpoint: Endpoint::new(Options::default()).with_redirects(redirects),
         peers,
@@ -246,10 +251,15 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 4;
             }
         };
-        if !moved && let Some(first) = state.peers.first() {
-            let _ = first
-                .plain
-                .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
+        if !moved {
+            // A full ring frees no bell: look again soon while answers wait.
+            let ceiling = if state.peers.iter().any(|peer| !peer.waiting.is_empty()) {
+                FLUSH
+            } else {
+                CEILING
+            };
+            let links: Vec<&Channel<Kernel>> = state.peers.iter().map(|peer| &peer.plain).collect();
+            bell.wait(&links, now().saturating_add(ceiling));
         }
     }
 }
@@ -312,7 +322,11 @@ impl State {
         for at in 0..self.peers.len() {
             moved |= self.control(at)?;
             moved |= self.records(at, site);
-            moved |= self.flush(at)?;
+            let flushed = self.flush(at)?;
+            if flushed && let Some(peer) = self.peers.get(at) {
+                ring(&peer.plain);
+            }
+            moved |= flushed;
         }
         Ok(moved)
     }

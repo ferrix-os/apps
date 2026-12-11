@@ -29,7 +29,7 @@ use ferrgate_proxy::pool::{ConnectionId, Pool, Take};
 use ferrgate_proxy::request::Upstream;
 use ferrgate_proxy_unit::{CHUNK, MOST_REQUEST, answer, chunk, read_request, upstream_request};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Joined, Unit, join, now, read};
+use ferrgate_unit::{Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
@@ -41,8 +41,12 @@ ferrix_rt::entry!(main);
 const RING: usize = 65_536;
 /// The most upstream connections at once.
 const POOL: usize = 4;
-/// The longest wait for anything, in nanoseconds.
-const IDLE: u64 = 10_000_000;
+/// The longest sleep with nothing to do: fg-http's request or fg-net's bell
+/// (a message on the link) wakes it before.
+const CEILING: u64 = 1_000_000_000;
+/// The longest sleep while an upstream answer is awaited: its timeouts are
+/// checked this often.
+const TICK: u64 = 100_000_000;
 
 /// Milliseconds on the monotonic clock.
 fn millis() -> u64 {
@@ -112,7 +116,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 state.drain();
                 let _ = proxy.wait_one(
                     Signals::READABLE | Signals::PEER_CLOSED,
-                    Deadline::At(now().saturating_add(IDLE)),
+                    Deadline::At(now().saturating_add(CEILING)),
                 );
             }
             Err(why) => {
@@ -190,6 +194,7 @@ impl State {
             self.end(id);
             return finished(exchange.connect_failed(&date, &mut out), out);
         }
+        ring(&self.sock);
         exchange.request_sent(millis());
         let outcome = self.answer(id, &mut exchange, &date, &mut out);
         self.end(id);
@@ -231,7 +236,7 @@ impl State {
                 Ok(None) => {
                     let _ = self
                         .sock
-                        .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
+                        .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(TICK)));
                 }
                 Err(_) => return Err("the sock link failed"),
             }
@@ -293,10 +298,9 @@ impl State {
                 return outcome;
             }
             if !moved {
-                let _ = self.sock.wait_one(
-                    Signals::READABLE,
-                    Deadline::At(now().saturating_add(1_000_000)),
-                );
+                let _ = self
+                    .sock
+                    .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(TICK)));
                 self.drain_control();
             }
         }
@@ -306,6 +310,7 @@ impl State {
     fn end(&mut self, id: ConnectionId) {
         let mut outgoing = self.rings.outgoing();
         let _ = self.rings.writer.send(&mut outgoing, id.0, Kind::End, &[]);
+        ring(&self.sock);
         let _ = self.pool.give_back(id, false, millis());
     }
 

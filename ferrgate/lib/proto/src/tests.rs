@@ -18,6 +18,7 @@ fn every() -> Vec<Message> {
     };
     vec![
         Message::Ready,
+        Message::Wake,
         Message::Ping { nonce: u64::MAX },
         Message::Pong { nonce: 7 },
         Message::Accepted {
