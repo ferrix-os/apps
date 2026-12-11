@@ -26,6 +26,7 @@ members = [
     "lib/proto",
     "lib/fgconf",
     "lib/stage",
+    "lib/live",
     "proc/heap",
     "proc/files",
     "proc/http",
@@ -66,6 +67,7 @@ ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }
 ferrgate-fgconf = { path = "lib/fgconf" }
 ferrgate-stage = { path = "lib/stage" }
+ferrgate-live = { path = "lib/live" }
 ferrgate-heap = { path = "proc/heap" }
 ferrgate-files = { path = "proc/files" }
 ferrgate-http = { path = "proc/http" }

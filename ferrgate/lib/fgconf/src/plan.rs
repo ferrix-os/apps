@@ -63,6 +63,30 @@ pub struct Listener {
     /// Seconds a keep-alive connection may stay quiet, no request in
     /// flight, before it is closed (`idle_timeout`, 15 by default).
     pub idle_timeout: u32,
+    /// Whether it is the admin listener, which takes signed site bundles
+    /// (`docs/LIVE-CONTENT.md`) and serves nothing else.
+    pub admin: bool,
+    /// The only source addresses it accepts, an IPv4 prefix (`allow_from`,
+    /// required on the admin listener): `fg-net` closes any other client's
+    /// connection at accept, before `fg-http` hears of it.
+    pub allow_from: Option<([u8; 4], u8)>,
+}
+
+/// Live signed site updates (`[live]`, `docs/LIVE-CONTENT.md`): what
+/// `fg-files` verifies an uploaded bundle against. All of it is plan data,
+/// so measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    /// The site's id, its name zero-padded to 32 bytes.
+    pub site: String,
+    /// The release key's public point, uncompressed (65 bytes): the key the
+    /// image's NS-14 update key file holds.
+    pub release_key: [u8; 65],
+    /// The baked-in bundle's version: an upload must be above it.
+    pub min_version: u64,
+    /// The lowest delegation serial accepted: raising it in a measured
+    /// update revokes every content key delegated under a lower one.
+    pub min_serial: u64,
 }
 
 /// A certificate, supplied: its chain in the bundle, its key in `fg-keys`.
@@ -178,6 +202,8 @@ pub struct Plan {
     pub middlewares: Vec<Middleware>,
     /// The routers, in the order they are tried.
     pub routers: Vec<Router>,
+    /// Live signed site updates, when the plan takes them.
+    pub live: Option<Live>,
 }
 
 /// The bytes a connection costs at its worst, across `fg-net` (129 KiB of
@@ -379,6 +405,99 @@ fn socket_of(address: &str) -> Option<([u8; 4], u16)> {
     Some((octets, port.parse().ok().filter(|&port: &u16| port != 0)?))
 }
 
+/// An IPv4 prefix, `a.b.c.d/n`, with no bits set past the prefix.
+fn cidr_of(text: &str) -> Option<([u8; 4], u8)> {
+    let (address, prefix) = text.split_once('/')?;
+    if prefix.is_empty() || prefix.len() > 2 || !prefix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let prefix: u8 = prefix.parse().ok().filter(|&prefix: &u8| prefix <= 32)?;
+    let (octets, _) = socket_of(&format!("{address}:1"))?;
+    let mask = u32::MAX.checked_shl(32_u32.saturating_sub(u32::from(prefix))).unwrap_or(0);
+    (u32::from_be_bytes(octets) & !mask == 0).then_some((octets, prefix))
+}
+
+/// Hex digits, exactly `N` bytes' worth.
+fn hex_of<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != N.saturating_mul(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0_u8; N];
+    for (slot, pair) in out.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let pair = core::str::from_utf8(pair).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// `[live]`: the site, the release key, the baked minimums.
+fn read_live(root: &Table, reading: &mut Reading) -> Option<Live> {
+    let item = root.get("live")?;
+    let Value::Table(table) = &item.value else {
+        reading.problem(item.line, "[live] is a table".to_string());
+        return None;
+    };
+    let place = "[live]";
+    reading.keys(table, place, &["site", "release_key", "min_version", "min_serial"]);
+    let site = reading.string(table, place, "site");
+    let key = reading.string(table, place, "release_key");
+    let most = i64::MAX;
+    let min_version = reading.integer(table, place, "min_version", (0, most), None);
+    let min_serial = reading.integer(table, place, "min_serial", (0, most), None);
+    if let Some(site) = &site
+        && (site.is_empty() || site.len() > 32 || !is_host(site))
+    {
+        reading.problem(table.line, format!("{place}: `site` is a host name of at most 32 bytes"));
+        return None;
+    }
+    let release_key = match key.as_deref().map(hex_of::<65>) {
+        Some(Some(point)) if point.first() == Some(&4) => Some(point),
+        Some(_) => {
+            reading.problem(
+                table.line,
+                format!("{place}: `release_key` is 130 hex digits, an uncompressed P-256 point (04...)"),
+            );
+            None
+        }
+        None => None,
+    };
+    let (Some(site), Some(release_key), Some(min_version), Some(min_serial)) =
+        (site, release_key, min_version, min_serial)
+    else {
+        return None;
+    };
+    Some(Live {
+        site,
+        release_key,
+        min_version: u64::try_from(min_version).unwrap_or(0),
+        min_serial: u64::try_from(min_serial).unwrap_or(0),
+    })
+}
+
+/// An admin listener needs `[live]` and a static service, and there is at
+/// most one; `[live]` needs an admin listener.
+fn check_live(plan: &Plan, root: &Table, reading: &mut Reading) {
+    let admins: Vec<&Listener> = plan.listeners.iter().filter(|listener| listener.admin).collect();
+    let line = root.get("live").map_or(1, |item| item.line);
+    if admins.len() > 1 {
+        reading.problem(line, "at most one listener is the admin listener".to_string());
+    }
+    if !admins.is_empty() && plan.live.is_none() {
+        reading.problem(line, "an admin listener needs [live]".to_string());
+    }
+    if plan.live.is_some() && admins.is_empty() {
+        reading.problem(line, "[live] needs an admin listener to take its bundles".to_string());
+    }
+    if plan.live.is_some()
+        && !plan
+            .services
+            .iter()
+            .any(|service| matches!(service.kind, ServiceKind::Static { .. }))
+    {
+        reading.problem(line, "[live] needs a static service whose bundle it replaces".to_string());
+    }
+}
+
 /// 64 hex digits.
 fn digest_of(text: &str) -> Option<[u8; 32]> {
     if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -436,6 +555,7 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
             "service",
             "middleware",
             "router",
+            "live",
         ],
     );
     match root.get("ferrgate") {
@@ -453,13 +573,16 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
     let services = read_services(root, &mut reading);
     let middlewares = read_middlewares(root, &mut reading);
     let routers = read_routers(root, &services, &middlewares, &mut reading);
+    let live = read_live(root, &mut reading);
     let plan = Plan {
         listeners,
         certificates,
         services,
         middlewares,
         routers,
+        live,
     };
+    check_live(&plan, root, &mut reading);
     check_coverage(&plan, root, &mut reading);
     check_ambiguity(&plan, root, &mut reading);
     check_budget(&plan, grants, root, &mut reading);
@@ -486,6 +609,8 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
                 "max_connections",
                 "max_connections_per_ip",
                 "idle_timeout",
+                "admin",
+                "allow_from",
             ],
         );
         let name = reading.string(table, place, "name");
@@ -520,6 +645,33 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             Some(32),
         );
         let idle = reading.integer(table, place, "idle_timeout", (1, 3_600), Some(15));
+        let admin = reading.boolean(table, place, "admin", false);
+        let allow_from = match table.get("allow_from") {
+            None => None,
+            Some(_) => {
+                let text = reading.string(table, place, "allow_from");
+                let cidr = text.as_deref().and_then(cidr_of);
+                if text.is_some() && cidr.is_none() {
+                    reading.problem(
+                        table.line,
+                        format!("{place}: `allow_from` is an IPv4 prefix like 10.8.0.0/24"),
+                    );
+                }
+                cidr
+            }
+        };
+        if admin && table.get("allow_from").is_none() {
+            reading.problem(
+                table.line,
+                format!("{place}: the admin listener needs `allow_from`, the deploy network's prefix"),
+            );
+        }
+        if admin && redirect_to_https {
+            reading.problem(
+                table.line,
+                format!("{place}: the admin listener does not redirect"),
+            );
+        }
         let (Some(name), Some(port), Some(max_connections), Some(per_ip), Some(idle)) =
             (name, port, max_connections, per_ip, idle)
         else {
@@ -543,6 +695,8 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             max_connections: u32::try_from(max_connections).unwrap_or(u32::MAX),
             max_connections_per_ip: u32::try_from(per_ip).unwrap_or(u32::MAX),
             idle_timeout: u32::try_from(idle).unwrap_or(15),
+            admin,
+            allow_from,
         });
     }
     listeners

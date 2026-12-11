@@ -305,3 +305,70 @@ fn hosts_and_wildcards() {
     assert!(!covers("*.example.org", "a.b.example.org"));
     assert!(covers("example.org", "example.org"));
 }
+
+const KEY: &str = "04\
+6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296\
+4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
+
+/// The good configuration with an admin listener on 9180 and `[live]`.
+fn live(admin: &str, live: &str) -> Result<crate::plan::Plan, Vec<String>> {
+    let text = format!(
+        "{}\n[[listener]]\nname = \"admin\"\naddress = \"0.0.0.0:9180\"\n{admin}\n\n{live}",
+        good()
+    );
+    let grants = Grants {
+        steered: vec![80, 443, 9180],
+        promise: 1_536 * 1_048_576,
+    };
+    read(&parse(&text).unwrap(), &grants)
+        .map_err(|problems| problems.into_iter().map(|problem| problem.what).collect())
+}
+
+const ADMIN: &str = "admin = true\nallow_from = \"10.8.0.0/24\"";
+
+fn live_table(site: &str, key: &str) -> String {
+    format!("[live]\nsite = \"{site}\"\nrelease_key = \"{key}\"\nmin_version = 4\nmin_serial = 2\n")
+}
+
+#[test]
+fn an_admin_listener_and_live_become_the_plans() {
+    let plan = live(ADMIN, &live_table("example.org", KEY)).unwrap();
+    let admin = plan.listeners.iter().find(|listener| listener.admin).unwrap();
+    assert_eq!(admin.port, 9180);
+    assert_eq!(admin.allow_from, Some(([10, 8, 0, 0], 24)));
+    let live = plan.live.unwrap();
+    assert_eq!(live.site, "example.org");
+    assert_eq!((live.min_version, live.min_serial), (4, 2));
+    assert_eq!(live.release_key[0], 4);
+    assert_eq!(live.release_key[64], 0xf5);
+    assert!(plan.listeners.iter().filter(|listener| !listener.admin).all(|listener| listener.allow_from.is_none()));
+}
+
+#[test]
+fn live_and_the_admin_listener_refuse_with_a_sentence() {
+    let table = live_table("example.org", KEY);
+    let cases: [(&str, String, &str); 8] = [
+        ("admin = true", table.clone(), "the admin listener needs `allow_from`"),
+        (ADMIN, String::new(), "an admin listener needs [live]"),
+        ("", table.clone(), "[live] needs an admin listener"),
+        (
+            "admin = true\nallow_from = \"10.8.0.1/24\"",
+            table.clone(),
+            "`allow_from` is an IPv4 prefix",
+        ),
+        ("admin = true\nallow_from = \"10.8.0.0/33\"", table.clone(), "`allow_from` is an IPv4 prefix"),
+        (ADMIN, live_table("example.org", &KEY[2..]), "`release_key` is 130 hex digits"),
+        (ADMIN, live_table("example.org", &KEY.replacen("04", "02", 1)), "`release_key` is 130 hex digits"),
+        (ADMIN, live_table("a.very.long.name.that.is.past.32.bytes.example", KEY), "`site` is a host name"),
+    ];
+    for (admin, live_text, expected) in cases {
+        let problems = live(admin, &live_text).expect_err(expected);
+        assert!(
+            problems.iter().any(|problem| problem.contains(expected)),
+            "{expected}: {problems:?}"
+        );
+    }
+    let missing = "[live]\nsite = \"example.org\"\nrelease_key = \"KEY\"\nmin_version = 4\n".replace("KEY", KEY);
+    let problems = live(ADMIN, &missing).unwrap_err();
+    assert!(problems.iter().any(|problem| problem.contains("`min_serial` is missing")), "{problems:?}");
+}

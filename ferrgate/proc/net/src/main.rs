@@ -60,6 +60,8 @@ const FRAME: usize = 2048;
 /// milliseconds: a client quiet in its handshake or between requests, or a
 /// connection whose processes never both ended it (`Net::idle`).
 const IDLE: u64 = 60_000;
+/// The admin listener's rate: connections accepted per 10 s.
+const ADMIN_RATE: u32 = 8;
 
 /// A connection's state on its peer's rings.
 #[derive(Default)]
@@ -314,6 +316,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                     .unwrap_or(usize::MAX),
                 backlog: 16,
                 idle: u64::from(listener.idle_timeout).saturating_mul(1_000),
+                allow_from: listener.allow_from,
+                rate: listener.admin.then_some(ADMIN_RATE),
             })
             .collect(),
         upstreams,
@@ -370,6 +374,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         record,
         refused_said: 0,
         refused_at: 0,
+        kept_said: (0, 0),
+        kept_at: 0,
     };
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
@@ -448,6 +454,10 @@ struct State {
     /// Refusals already said, and when the next line may be.
     refused_said: u64,
     refused_at: u64,
+    /// Connections kept out (source address, rate) already said, and when
+    /// the next line may be.
+    kept_said: (u64, u64),
+    kept_at: u64,
 }
 
 impl State {
@@ -514,6 +524,16 @@ impl State {
             );
             self.refused_said = refused;
             self.refused_at = millis.saturating_add(10_000);
+        }
+        let kept = self.net.kept_out();
+        if kept != self.kept_said && millis >= self.kept_at {
+            ferrix_rt::notice!(
+                "fg-net: {} connection(s) from outside a listener's allowed range and {} past its rate closed at accept",
+                kept.0.saturating_sub(self.kept_said.0),
+                kept.1.saturating_sub(self.kept_said.1)
+            );
+            self.kept_said = kept;
+            self.kept_at = millis.saturating_add(10_000);
         }
         for &id in &quiet {
             for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
