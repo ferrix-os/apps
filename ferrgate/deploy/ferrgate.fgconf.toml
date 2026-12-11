@@ -32,25 +32,7 @@ name = "files"
 kind = "static"
 digest = "1f7b9cb46b0caa4e6b8ecbd4c95d9956676c270bfd16d2798cbbb32596d821af"
 
-# The demo's proxied route (fg-proxy back in the deployment): /app/ on the site's hosts goes,
-# its prefix stripped, to a plain HTTP upstream on the box's LAN (home-pi, 192.168.178.61:8081).
-[[service]]
-name = "app"
-kind = "proxy"
-upstream = "192.168.178.61:8081"
-
-[[middleware]]
-name = "strip-app"
-kind = "strip_prefix"
-prefix = "/app/"
-
 [[router]]
 name = "site"
 rule = { host = ["ferrgate.test", "ferrgate.10.8.0.8.sslip.io", "ferrgate.10.8.0.2.sslip.io"] }
 service = "files"
-
-[[router]]
-name = "app"
-rule = { host = ["ferrgate.test", "ferrgate.10.8.0.8.sslip.io", "ferrgate.10.8.0.2.sslip.io"], path_prefix = "/app/" }
-middlewares = ["strip-app"]
-service = "app"
