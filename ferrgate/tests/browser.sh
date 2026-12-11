@@ -45,12 +45,19 @@ if [ -n "$http" ]; then
     echo "browser: curl http://$name:$http/: $redirect"
 fi
 
+# Playwright: where node finds it, else the first node_modules holding it.
+if ! node -e "require('playwright')" 2>/dev/null; then
+    found=$(find "$HOME" /usr/lib /usr/local/lib -maxdepth 6 -type d -name playwright -path '*node_modules/playwright' 2>/dev/null | head -1)
+    [ -n "$found" ] && export NODE_PATH="$(dirname "$found")${NODE_PATH:+:$NODE_PATH}"
+fi
 shot=/tmp/ferrgate-browser-$(date -u +%Y%m%dT%H%M%SZ).png
 if node - "$url" "$host" "$shot" <<'JS'
 const { chromium } = require('playwright');
 const [url, host, shot] = process.argv.slice(2);
 (async () => {
-  const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ferrgate.test ${host}`] });
+  const args = [`--host-resolver-rules=MAP ferrgate.test ${host}`];
+  // Playwright's own Chromium, else the host's Google Chrome.
+  const browser = await chromium.launch({ args }).catch(() => chromium.launch({ args, channel: 'chrome' }));
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 900 } });
   const page = await context.newPage();
   const response = await page.goto(url, { waitUntil: 'load' });
