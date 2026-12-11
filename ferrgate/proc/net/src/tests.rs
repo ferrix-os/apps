@@ -153,6 +153,7 @@ impl World {
             peer: None,
             sni: None,
             redirect: false,
+            connection: 0,
         };
         let ids: Vec<u32> = self.http.keys().copied().collect();
         for id in ids {

@@ -202,6 +202,97 @@ impl Wire {
         outcome
     }
 
+    /// Requests over TLS 1.3 to port 443 at once, each with its own client
+    /// on its own connection: each's answer (or why not) and how long it
+    /// took, in milliseconds, within 8 s.
+    pub fn get_tls_all(
+        &mut self,
+        clients: &mut [Client],
+        requests: &[&[u8]],
+    ) -> Vec<(Result<Vec<u8>, String>, u64)> {
+        let started = now();
+        let mut sessions: Vec<Session> = clients
+            .iter_mut()
+            .zip(requests)
+            .map(|(client, request)| {
+                client.send = request.to_vec();
+                Session {
+                    socket: self.connect(443),
+                    open: false,
+                    done: None,
+                }
+            })
+            .collect();
+        let mut chunk = vec![0_u8; 4096];
+        let deadline = started.saturating_add(8_000_000_000);
+        while now() < deadline && sessions.iter().any(|session| session.done.is_none()) {
+            self.pump();
+            let mut moved = false;
+            for (session, client) in sessions.iter_mut().zip(clients.iter_mut()) {
+                moved |= self.advance(session, client, &mut chunk, started);
+            }
+            if !moved {
+                self.idle();
+            }
+        }
+        sessions
+            .into_iter()
+            .map(|session| {
+                self.close(session.socket);
+                session
+                    .done
+                    .unwrap_or_else(|| (Err(String::from("no answer within 8 s")), 8_000))
+            })
+            .collect()
+    }
+
+    /// One step of one session: whether it moved.
+    fn advance(
+        &mut self,
+        session: &mut Session,
+        client: &mut Client,
+        chunk: &mut [u8],
+        started: u64,
+    ) -> bool {
+        if session.done.is_some() {
+            return false;
+        }
+        let took = now()
+            .saturating_sub(started)
+            .checked_div(1_000_000)
+            .unwrap_or(0);
+        if let Err(why) = client.step() {
+            session.done = Some((Err(why), took));
+            return true;
+        }
+        let mut outgoing = core::mem::take(&mut client.outgoing);
+        session.open |= self.send(session.socket, &mut outgoing);
+        client.outgoing = outgoing;
+        let result = match self.stack.recv(session.socket, chunk, false) {
+            Ok(received) if received.bytes > 0 => {
+                client
+                    .incoming
+                    .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
+                return true;
+            }
+            Ok(_) if session.open => Some(ended(client)),
+            Ok(_) | Err(Error::WouldBlock) => None,
+            Err(error) => Some(Err(alloc::format!("the connection failed: {error:?}"))),
+        };
+        let result = result.or_else(|| {
+            client
+                .closed
+                .then(|| Ok(core::mem::take(&mut client.received)))
+        });
+        match result {
+            Some(result) => {
+                session.done = Some((result, took));
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A TCP connection being opened to the server's `port`.
     fn connect(&mut self, port: u16) -> SocketId {
         let socket = self.stack.open_tcp(Family::V4);
@@ -221,4 +312,11 @@ fn ended(client: &mut Client) -> Result<Vec<u8>, String> {
     } else {
         Err(String::from("the server closed before the handshake ended"))
     }
+}
+
+/// One TLS session of [`Wire::get_tls_all`].
+struct Session {
+    socket: SocketId,
+    open: bool,
+    done: Option<(Result<Vec<u8>, String>, u64)>,
 }

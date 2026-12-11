@@ -136,6 +136,7 @@ impl Peer {
     fn records_in(&mut self, record: &mut [u8; MOST_PAYLOAD]) -> bool {
         let mut moved = false;
         let mut incoming = self.rings.incoming();
+        let pressed = self.rings.reader.pressed(&incoming).unwrap_or(false);
         while let Ok(Some(got)) = self.rings.reader.receive(&mut incoming, record) {
             moved = true;
             let Some(id) = self.ours(got.connection) else {
@@ -150,6 +151,10 @@ impl Peer {
             } else {
                 flow.ended = true;
             }
+        }
+        // Room is free in a ring that was full: the writer's bell.
+        if pressed && moved {
+            ring(&self.link);
         }
         moved
     }

@@ -47,6 +47,10 @@ pub const HEADER: usize = 64;
 pub const RECORD: usize = 8;
 /// The longest payload of one record.
 pub const MOST_PAYLOAD: usize = 16_384;
+/// The room a writer needs for the largest record and its header: less
+/// left and the ring is pressed ([`Reader::pressed`]).
+pub const SLACK: usize = MOST_PAYLOAD + 64;
+
 /// The smallest capacity.
 pub const SMALLEST: usize = 4096;
 /// The largest capacity.
@@ -423,6 +427,20 @@ impl Reader {
             return Err(Corrupt::Index);
         }
         Ok(written)
+    }
+
+    /// Whether the ring is nearly full: too little room for the largest
+    /// record, so its writer may be waiting. A reader that takes records
+    /// from a pressed ring rings the writer's bell: room is free.
+    ///
+    /// # Errors
+    ///
+    /// [`Corrupt::Index`] for a writer's index that cannot be.
+    pub fn pressed<M: Memory>(&self, memory: &M) -> Result<bool, Corrupt> {
+        let written = self.peer(memory)?;
+        let used =
+            usize::try_from(written.saturating_sub(self.read)).map_err(|_| Corrupt::Index)?;
+        Ok(self.capacity.saturating_sub(used) < SLACK)
     }
 
     /// Read the next record into `buffer` ([`MOST_PAYLOAD`] bytes is always

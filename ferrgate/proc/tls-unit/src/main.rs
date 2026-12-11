@@ -42,8 +42,6 @@ const KEY: ferrgate_keyproto::KeyId = 1;
 const RING: usize = 65_536;
 /// The longest sleep with nothing to do: the bell wakes it before.
 const CEILING: u64 = 1_000_000_000;
-/// The wait while records wait for room in a peer's ring.
-const FLUSH: u64 = 2_000_000;
 
 /// The kernel's generator.
 #[derive(Debug)]
@@ -198,16 +196,16 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             || !out.control_to_network.is_empty();
         tell(&cipher, &plain, &out);
         child.flush(&mut rings);
-        if moved {
-            // Records may be in either ring: ring both peers' bells.
+        if moved || child.freed() {
+            // Records may be in either ring, or room freed in one: ring both
+            // peers' bells.
             ring(&cipher);
             ring(&plain);
         }
         log(&mut child, &mut said);
         if !moved {
-            // A full ring frees no bell: look again soon while records wait.
-            let ceiling = if child.waiting() { FLUSH } else { CEILING };
-            bell.wait(&[&cipher, &plain], now().saturating_add(ceiling));
+            // A peer that frees room in a full ring rings this bell too.
+            bell.wait(&[&cipher, &plain], now().saturating_add(CEILING));
         }
     }
 }

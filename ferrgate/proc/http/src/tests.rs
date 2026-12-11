@@ -35,6 +35,7 @@ fn site(bytes: &[u8], tls: bool) -> Site<'_> {
         peer: None,
         sni: None,
         redirect: false,
+        connection: 0,
     }
 }
 
@@ -345,32 +346,30 @@ mod pipeline {
     }
 }
 
-/// A proxy that answers with the path it was asked for.
-struct Echo;
+/// A proxy that keeps what it was sent, for the test to answer later
+/// with the path and the body's length.
+struct Echo(std::sync::Mutex<Vec<(u32, String)>>);
 
 impl Proxy for Echo {
-    fn forward(
+    fn send(
         &self,
+        id: u32,
         head: &RequestHead,
         body: &[u8],
         _peer: &ferrgate_proto::Endpoint,
         _tls: bool,
         _persist: Persist,
-    ) -> Option<(Vec<u8>, bool)> {
+    ) -> bool {
         let path = head
             .path
             .as_ref()
             .map(|path| path.encode())
             .unwrap_or_default();
-        let body = format!("up {path} {} bytes", body.len());
-        Some((
-            format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
-                body.len()
-            )
-            .into_bytes(),
-            false,
-        ))
+        self.0
+            .lock()
+            .unwrap()
+            .push((id, format!("up {path} {} bytes", body.len())));
+        true
     }
 }
 
@@ -388,13 +387,14 @@ fn routed(input: &str, sni: Option<&str>, redirect: bool) -> String {
         String::from("x-served-by"),
         String::from("ferrgate-test"),
     )]));
+    let echo: &'static Echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
     let routes: &'static [Route<'static>] = Box::leak(Box::new([
         Route {
             hosts: &hosts[..1],
             prefix: app,
             strip: app,
             headers,
-            target: Target::Proxy(&Echo),
+            target: Target::Proxy(echo),
         },
         Route {
             hosts: &hosts[..1],
@@ -412,9 +412,31 @@ fn routed(input: &str, sni: Option<&str>, redirect: bool) -> String {
     });
     here.sni = sni.map(|name| ferrgate_proto::Name::new(name.as_bytes()).unwrap());
     here.redirect = redirect;
+    here.connection = 5;
     let mut connection = Connection::new(Options::default());
     let mut out = Vec::new();
     let _ = connection.receive(input.as_bytes(), &here, &HttpDate::NO_CLOCK, &mut out);
+    // fg-proxy's answers, as they come back, each letting held bytes on.
+    loop {
+        let sent: Vec<(u32, String)> = echo.0.lock().unwrap().drain(..).collect();
+        if sent.is_empty() {
+            break;
+        }
+        for (id, body) in sent {
+            assert_eq!(id, 5);
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = connection.answered(
+                answer.as_bytes(),
+                false,
+                &here,
+                &HttpDate::NO_CLOCK,
+                &mut out,
+            );
+        }
+    }
     String::from_utf8(out).unwrap()
 }
 
@@ -533,4 +555,19 @@ fn a_proxied_body_goes_up_whole_and_a_long_one_is_413() {
     stream.push_str("0\r\n\r\n");
     let streamed = routed(&stream, Some("ferrgate.test"), false);
     assert!(streamed.starts_with("HTTP/1.1 413 "), "{streamed}");
+}
+
+#[test]
+fn a_pipelined_request_waits_for_the_proxied_answer_before_it() {
+    let out = routed(
+        "GET /app/one HTTP/1.1\r\nHost: ferrgate.test\r\n\r\nGET / HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n",
+        Some("ferrgate.test"),
+        false,
+    );
+    let proxied = out.find("up /one 0 bytes").expect(&out);
+    let page = out.find("<!doctype html>").expect(&out);
+    assert!(
+        proxied < page,
+        "the answers in their requests' order: {out}"
+    );
 }

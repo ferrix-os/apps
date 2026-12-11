@@ -36,6 +36,7 @@ fn upstream() -> Upstream {
 #[test]
 fn a_request_crosses_and_goes_up_with_ferrgates_forwarding_fields() {
     let message = request(
+        9,
         &head(CLIENT_REQUEST),
         &[],
         &peer(),
@@ -44,6 +45,7 @@ fn a_request_crosses_and_goes_up_with_ferrgates_forwarding_fields() {
     )
     .unwrap();
     let read = read_request(&message).unwrap();
+    assert_eq!(read.id, 9);
     assert_eq!(read.client.address, IpAddr::V4(Ipv4Addr::new(10, 0, 2, 2)));
     assert_eq!(read.client.host, "ferrgate.test");
     assert_eq!(read.client.port, 443);
@@ -63,22 +65,30 @@ fn a_request_crosses_and_goes_up_with_ferrgates_forwarding_fields() {
 
 #[test]
 fn a_hostile_request_message_is_refused() {
-    let good = request(&head(CLIENT_REQUEST), &[], &peer(), false, Persist::Close).unwrap();
-    // The fixed part and the host (`ferrgate.test`): 36 bytes.
-    for cut in 0..36 {
+    let good = request(
+        9,
+        &head(CLIENT_REQUEST),
+        &[],
+        &peer(),
+        false,
+        Persist::Close,
+    )
+    .unwrap();
+    // The fixed part and the host (`ferrgate.test`): 40 bytes.
+    for cut in 0..40 {
         assert_eq!(read_request(&good[..cut]), Err(Refused), "cut at {cut}");
     }
     let mut tag = good.clone();
     tag[0] = 0x40;
     assert_eq!(read_request(&tag), Err(Refused));
     let mut flags = good.clone();
-    flags[1] = 8;
+    flags[5] = 8;
     assert_eq!(read_request(&flags), Err(Refused));
     let mut persist = good.clone();
-    persist[2] = 3;
+    persist[6] = 3;
     assert_eq!(read_request(&persist), Err(Refused));
     let mut v4 = good.clone();
-    v4[3 + 15] = 1;
+    v4[7 + 15] = 1;
     assert_eq!(
         read_request(&v4),
         Err(Refused),
@@ -98,25 +108,39 @@ fn a_hostile_request_message_is_refused() {
 #[test]
 fn an_answer_is_read_whole_and_no_further() {
     let response = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
-    let mut reading = Reading::head(&answer(true, u32::try_from(response.len()).unwrap())).unwrap();
+    let mut reading =
+        Reading::head(&answer(3, true, u32::try_from(response.len()).unwrap())).unwrap();
     assert!(reading.close_client && !reading.whole());
-    reading.chunk(&chunk(&response[..10])).unwrap();
-    reading.chunk(&chunk(&response[10..])).unwrap();
+    reading.chunk(&chunk(3, &response[..10])).unwrap();
+    reading.chunk(&chunk(3, &response[10..])).unwrap();
     assert!(reading.whole());
     assert_eq!(reading.bytes, response);
-    assert_eq!(reading.chunk(&chunk(b"x")), Err(Refused));
+    assert_eq!(reading.chunk(&chunk(3, b"x")), Err(Refused));
+    assert_eq!(answer_id(&chunk(3, b"x")), Some(3));
+    assert_eq!(answer_id(&answer(4, false, 0)), Some(4));
     assert_eq!(
-        Reading::head(&answer(false, MOST_RESPONSE + 1)),
+        Reading::head(&answer(3, false, MOST_RESPONSE + 1)),
         Err(Refused)
     );
-    assert_eq!(Reading::head(&[ANSWER, 2, 0, 0, 0, 0]), Err(Refused));
-    assert_eq!(Reading::head(&chunk(b"abcde")), Err(Refused));
+    assert_eq!(
+        Reading::head(&[ANSWER, 0, 0, 0, 0, 2, 0, 0, 0, 0]),
+        Err(Refused)
+    );
+    assert_eq!(Reading::head(&chunk(3, b"abcde")), Err(Refused));
 }
 
 #[test]
 fn a_body_crosses_with_its_length_and_goes_up_reframed() {
     let post = b"POST /app/items HTTP/1.1\r\nHost: ferrgate.test\r\nContent-Length: 7\r\n\r\n";
-    let message = request(&head(post), b"{\"a\":1}", &peer(), true, Persist::KeepAlive).unwrap();
+    let message = request(
+        9,
+        &head(post),
+        b"{\"a\":1}",
+        &peer(),
+        true,
+        Persist::KeepAlive,
+    )
+    .unwrap();
     let read = read_request(&message).unwrap();
     let up = upstream_request(&read, &upstream()).unwrap();
     let (seen, body) = read_again(&up).unwrap();

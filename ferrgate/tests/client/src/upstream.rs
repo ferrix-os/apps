@@ -1,7 +1,10 @@
 //! A test image of an upstream (never in a deployment): a unit of the test
 //! service on fg-net's `uplink` wire, with its own Ferrix TCP/IP stack at
-//! 10.0.3.2, answering HTTP/1.1 on port 8080. Its answer names the request
-//! line, the forwarding fields and the body's length it was given, and carries a `Server` and
+//! 10.0.3.2, answering HTTP/1.1 on port 8080, its connections kept alive.
+//! Its answer names the request line, the forwarding fields and the body's
+//! length it was given, the connection's number and requests, and how many
+//! connections are open; `/slow` answers after 1.5 s, `/big` with 200000
+//! bytes, and carries a `Server` and
 //! an `X-Powered-By` that ferrgate must drop, so the client can see what
 //! went up and what came back. It never ends: a unit's end ends the whole
 //! service.
@@ -40,9 +43,25 @@ fn millis() -> u64 {
 /// A connection: what it sent, and whether it was answered.
 struct Asked {
     socket: SocketId,
+    /// The connection's number, from 1, in the order accepted.
+    number: u32,
+    /// Bytes read, not yet a whole request.
     request: Vec<u8>,
-    answered: bool,
+    /// Requests answered on it.
+    served: u32,
+    /// An answer held until its time (the slow path).
+    held: Option<(u64, Vec<u8>)>,
+    /// Bytes of answers not yet taken by the stack.
+    out: Vec<u8>,
+    /// Close once `out` is sent: the client asked, or ended.
+    closing: bool,
+    gone: bool,
 }
+
+/// How long the slow path holds its answer, in milliseconds.
+const SLOW: u64 = 1_500;
+/// The big path's body, in bytes.
+const BIG: usize = 200_000;
 
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut unit = match Unit::start(bootstrap) {
@@ -84,22 +103,30 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut frame = vec![0_u8; 2048];
     let mut chunk = vec![0_u8; 4096];
     let mut asked: Vec<Asked> = Vec::new();
+    let mut accepted: u32 = 0;
     loop {
         let at = millis();
         while let Ok(Some((length, _))) = read(&wire, &mut frame) {
             stack.receive(link, frame.get(..length).unwrap_or(&[]), at);
         }
         while let Ok(socket) = stack.accept(listening) {
+            accepted = accepted.saturating_add(1);
             asked.push(Asked {
                 socket,
+                number: accepted,
                 request: Vec::new(),
-                answered: false,
+                served: 0,
+                held: None,
+                out: Vec::new(),
+                closing: false,
+                gone: false,
             });
         }
+        let open = u32::try_from(asked.len()).unwrap_or(u32::MAX);
         for one in &mut asked {
-            serve(&mut stack, one, &mut chunk, at);
+            serve(&mut stack, one, &mut chunk, at, open);
         }
-        asked.retain(|one| !one.answered);
+        asked.retain(|one| !one.gone);
         while let Some(out) = stack.poll_transmit(at) {
             let _ = wire.write(&out.frame);
         }
@@ -113,15 +140,47 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     }
 }
 
-/// Read what `one` sent; once its head is whole, answer and close.
-fn serve(stack: &mut Stack, one: &mut Asked, chunk: &mut [u8], at: u64) {
-    while let Ok(received) = stack.recv(one.socket, chunk, false) {
-        if received.bytes == 0 {
-            break;
+/// Read what `one` sent; answer each whole request (the slow path at its
+/// time); send what is pending; close when asked to or when the client has.
+fn serve(stack: &mut Stack, one: &mut Asked, chunk: &mut [u8], at: u64, open: u32) {
+    loop {
+        match stack.recv(one.socket, chunk, false) {
+            Ok(received) if received.bytes > 0 => one
+                .request
+                .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[])),
+            Ok(_) => {
+                one.closing = true;
+                break;
+            }
+            Err(_) => break,
         }
-        one.request
-            .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
     }
+    if let Some((due, answer)) = one.held.take() {
+        if at < due {
+            one.held = Some((due, answer));
+        } else {
+            one.out.extend_from_slice(&answer);
+        }
+    }
+    if one.held.is_none() {
+        answer(one, at, open);
+    }
+    if !one.out.is_empty()
+        && let Ok(taken) = stack.send(one.socket, &one.out, None, at)
+    {
+        let _ = one.out.drain(..taken.min(one.out.len()));
+    }
+    if one.closing && one.out.is_empty() && one.held.is_none() {
+        stack.close(one.socket);
+        one.gone = true;
+    }
+}
+
+/// The next whole request in `one`'s bytes, answered: what it was asked,
+/// the forwarding fields, the body's length, the connection's number and
+/// its requests, and how many connections are open; the slow path held
+/// [`SLOW`] ms, the big path [`BIG`] bytes.
+fn answer(one: &mut Asked, at: u64, open: u32) {
     let Some(head_end) = one
         .request
         .windows(4)
@@ -130,25 +189,37 @@ fn serve(stack: &mut Stack, one: &mut Asked, chunk: &mut [u8], at: u64) {
     else {
         return;
     };
-    let text = String::from_utf8_lossy(one.request.get(..head_end).unwrap_or(&[]));
+    let text = String::from_utf8_lossy(one.request.get(..head_end).unwrap_or(&[])).into_owned();
     let length: usize = field(&text, "content-length").parse().unwrap_or(0);
     let received = one.request.len().saturating_sub(head_end);
     if received < length {
         return;
     }
+    let _ = one.request.drain(..head_end.saturating_add(length));
+    one.served = one.served.saturating_add(1);
+    one.closing |= field(&text, "connection").eq_ignore_ascii_case("close");
     let line = text.lines().next().unwrap_or("");
-    let body = format!(
-        "upstream answered: {line}; x-forwarded-for {}; x-forwarded-proto {}; body {received} bytes\n",
-        field(&text, "x-forwarded-for"),
-        field(&text, "x-forwarded-proto")
-    );
+    let path = line.split(' ').nth(1).unwrap_or("");
+    let body = if path == "/big" {
+        "z".repeat(BIG)
+    } else {
+        format!(
+            "upstream answered: {line}; x-forwarded-for {}; x-forwarded-proto {}; body {length} bytes; conn {} req {} open {open}\n",
+            field(&text, "x-forwarded-for"),
+            field(&text, "x-forwarded-proto"),
+            one.number,
+            one.served
+        )
+    };
     let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: test-upstream\r\nX-Powered-By: test\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nServer: test-upstream\r\nX-Powered-By: test\r\n\r\n{body}",
         body.len()
     );
-    let _ = stack.send(one.socket, response.as_bytes(), None, at);
-    stack.close(one.socket);
-    one.answered = true;
+    if path == "/slow" {
+        one.held = Some((at.saturating_add(SLOW), response.into_bytes()));
+    } else {
+        one.out.extend_from_slice(response.as_bytes());
+    }
 }
 
 /// A field's value in a request's text, lower-case name; `-` when absent.

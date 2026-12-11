@@ -8,15 +8,25 @@
 //! The channel's wire, each side reading the other's bytes as hostile:
 //!
 //! ```text
-//! request  0x50, flags (1 TLS, 2 HEAD, 4 HTTP/1.0), persist (0 keep-alive,
+//! request  0x50, its id (u32, fg-http's connection), flags (1 TLS, 2 HEAD,
+//!          4 HTTP/1.0), persist (0 keep-alive,
 //!          1 HTTP/1.0 keep-alive, 2 close), the peer's address (16) and
 //!          whether it is IPv6 (1), the listener's port (u16), the host's
 //!          length (u8) and the host, then the request: its head written
 //!          again by ferrgate from fg-http's canonical reading, never the
 //!          client's bytes, then its body, gathered whole by fg-http and
 //!          framed by its length
-//! answer   0x51, flags (1 close the client), the response's length (u32)
-//! chunk    0x52, then up to CHUNK bytes of the response
+//! answer   0x51, the request's id (u32), flags (1 close the client), the
+//!          response's length (u32)
+//! chunk    0x52, the request's id (u32), then up to CHUNK bytes of the
+//!          response
+//! ```
+//!
+//! Requests are concurrent: fg-http sends each and goes on with its other
+//! connections, and fg-proxy answers each when its upstream has; one
+//! answer's messages are written together, never interleaved with another's.
+//!
+//! ```text
 //! ```
 //!
 //! `fg-proxy` reads the request again with the strict parser: a compromised
@@ -56,6 +66,8 @@ pub struct Refused;
 /// A request for the upstream, as `fg-http` hands it over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
+    /// Its id, which its answer carries.
+    pub id: u32,
     /// Who the client is.
     pub client: Client,
     /// How the client's connection is answered.
@@ -71,6 +83,7 @@ pub struct Request {
 ///
 /// [`Refused`] for a request that cannot be written.
 pub fn request(
+    id: u32,
     head: &RequestHead,
     body: &[u8],
     peer: &ferrgate_proto::Endpoint,
@@ -80,6 +93,7 @@ pub fn request(
     let host = &head.authority.host;
     let mut out = Vec::new();
     out.push(REQUEST);
+    out.extend_from_slice(&id.to_le_bytes());
     out.push(
         u8::from(tls)
             | u8::from(head.method == ferrgate_http1::Method::Head).wrapping_shl(1)
@@ -140,6 +154,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Request, Refused> {
     if input.byte()? != REQUEST {
         return Err(Refused);
     }
+    let id: [u8; 4] = input.take(4)?.try_into().map_err(|_| Refused)?;
     let flags = input.byte()?;
     if flags > 7 {
         return Err(Refused);
@@ -167,6 +182,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Request, Refused> {
     let host = core::str::from_utf8(input.take(length)?).map_err(|_| Refused)?;
     let tls = flags & 1 != 0;
     Ok(Request {
+        id: u32::from_le_bytes(id),
         client: Client {
             address,
             tls,
@@ -231,21 +247,33 @@ fn read_again(bytes: &[u8]) -> Result<(RequestHead, Vec<u8>), Status> {
     Ok((head.ok_or(Status(400))?, body))
 }
 
-/// The answer's first message: whether to close the client, the
-/// response's length.
+/// The answer's first message: the request's id, whether to close the
+/// client, the response's length.
 #[must_use]
-pub fn answer(close_client: bool, length: u32) -> [u8; 6] {
-    let [a, b, c, d] = length.to_le_bytes();
-    [ANSWER, u8::from(close_client), a, b, c, d]
+pub fn answer(id: u32, close_client: bool, length: u32) -> [u8; 10] {
+    let [a, b, c, d] = id.to_le_bytes();
+    let [e, f, g, h] = length.to_le_bytes();
+    [ANSWER, a, b, c, d, u8::from(close_client), e, f, g, h]
 }
 
-/// A chunk message of `bytes`, at most [`CHUNK`] of them.
+/// A chunk message of the answer to `id`: `bytes`, at most [`CHUNK`] of
+/// them.
 #[must_use]
-pub fn chunk(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len().saturating_add(1));
+pub fn chunk(id: u32, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(5));
     out.push(BODY);
+    out.extend_from_slice(&id.to_le_bytes());
     out.extend_from_slice(bytes.get(..CHUNK.min(bytes.len())).unwrap_or(bytes));
     out
+}
+
+/// The id an answer's message is for: its head's or a chunk's.
+#[must_use]
+pub fn answer_id(message: &[u8]) -> Option<u32> {
+    match message {
+        [ANSWER | BODY, a, b, c, d, ..] => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+        _ => None,
+    }
 }
 
 /// An answer being read by `fg-http`.
@@ -265,7 +293,7 @@ impl Reading {
     ///
     /// [`Refused`] for anything else, or a length past the bound.
     pub fn head(message: &[u8]) -> Result<Reading, Refused> {
-        let [ANSWER, flags, a, b, c, d] = message else {
+        let [ANSWER, _, _, _, _, flags, a, b, c, d] = message else {
             return Err(Refused);
         };
         let length = u32::from_le_bytes([*a, *b, *c, *d]);
@@ -291,7 +319,7 @@ impl Reading {
     ///
     /// [`Refused`] for anything else, or more bytes than were said.
     pub fn chunk(&mut self, message: &[u8]) -> Result<(), Refused> {
-        let [BODY, bytes @ ..] = message else {
+        let [BODY, _, _, _, _, bytes @ ..] = message else {
             return Err(Refused);
         };
         if bytes.len() > CHUNK || self.bytes.len().saturating_add(bytes.len()) > self.length {

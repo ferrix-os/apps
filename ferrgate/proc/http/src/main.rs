@@ -25,6 +25,7 @@ use ferrgate_http::{Proxy, Route, Site, Target};
 use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, decode, encode};
+use ferrgate_proxy_unit::{Reading, answer_id};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
@@ -38,8 +39,6 @@ ferrix_rt::entry!(main);
 const RING: usize = 65_536;
 /// The longest sleep with nothing to do: a peer's bell wakes it before.
 const CEILING: u64 = 1_000_000_000;
-/// The wait while answers wait for room in a peer's ring.
-const FLUSH: u64 = 2_000_000;
 /// How long a fetch may take before it is answered 503.
 const FETCH_PATIENCE: u64 = 2_000_000_000;
 
@@ -99,36 +98,24 @@ impl Files for Remote {
     }
 }
 
-/// How long fg-http waits for fg-proxy's answer: the upstream's first-byte
-/// timeout and a margin (fg-proxy answers 504 at its own deadline).
-const PROXY_PATIENCE: u64 = 40_000_000_000;
-
-/// `fg-proxy` over its channel.
+/// `fg-proxy` over its channel: requests sent without waiting, answers
+/// read each turn.
 struct RemoteProxy {
     link: Channel<Kernel>,
 }
 
 impl Proxy for RemoteProxy {
-    fn forward(
+    fn send(
         &self,
+        id: u32,
         head: &RequestHead,
         body: &[u8],
         peer: &ferrgate_proto::Endpoint,
         tls: bool,
         persist: Persist,
-    ) -> Option<(Vec<u8>, bool)> {
-        let request = ferrgate_proxy_unit::request(head, body, peer, tls, persist).ok()?;
-        self.link.write(&request).ok()?;
-        let deadline = now().saturating_add(PROXY_PATIENCE);
-        let mut buffer = vec![0_u8; 65_536];
-        let length = next(&self.link, &mut buffer, deadline)?;
-        let mut reading =
-            ferrgate_proxy_unit::Reading::head(buffer.get(..length).unwrap_or(&[])).ok()?;
-        while !reading.whole() {
-            let length = next(&self.link, &mut buffer, deadline)?;
-            reading.chunk(buffer.get(..length).unwrap_or(&[])).ok()?;
-        }
-        Some((reading.bytes, reading.close_client))
+    ) -> bool {
+        ferrgate_proxy_unit::request(id, head, body, peer, tls, persist)
+            .is_ok_and(|request| self.link.write(&request).is_ok())
     }
 }
 
@@ -211,6 +198,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         peer: None,
         sni: None,
         redirect: false,
+        connection: 0,
     };
     ferrix_rt::notice!(
         "fg-http start {}: {} link(s) joined; the plan's {} router(s){}",
@@ -242,9 +230,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         peers,
         owners: BTreeMap::new(),
         buffer,
+        readings: BTreeMap::new(),
+        message: vec![0_u8; 65_536],
     };
     loop {
-        let moved = match state.turn(&site) {
+        let moved = match state.turn(&site, proxy.as_ref()) {
             Ok(moved) => moved,
             Err(why) => {
                 ferrix_rt::notice!("fg-http: {why}");
@@ -252,13 +242,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         };
         if !moved {
-            // A full ring frees no bell: look again soon while answers wait.
-            let ceiling = if state.peers.iter().any(|peer| !peer.waiting.is_empty()) {
-                FLUSH
-            } else {
-                CEILING
-            };
-            let links: Vec<&Channel<Kernel>> = state.peers.iter().map(|peer| &peer.plain).collect();
+            // A peer that frees room in a full ring rings this bell too.
+            let ceiling = CEILING;
+            let mut links: Vec<&Channel<Kernel>> =
+                state.peers.iter().map(|peer| &peer.plain).collect();
+            links.extend(proxy.as_ref().map(|proxy| &proxy.link));
             bell.wait(&links, now().saturating_add(ceiling));
         }
     }
@@ -313,12 +301,18 @@ struct State {
     /// Which peer each open connection is on.
     owners: BTreeMap<u32, usize>,
     buffer: Box<[u8; MOST_PAYLOAD]>,
+    /// fg-proxy's answers being read, by request id.
+    readings: BTreeMap<u32, Reading>,
+    message: Vec<u8>,
 }
 
 impl State {
     /// One turn: answers whether anything moved.
-    fn turn(&mut self, site: &Site<'_>) -> Result<bool, &'static str> {
-        let mut moved = false;
+    fn turn(&mut self, site: &Site<'_>, proxy: Option<&RemoteProxy>) -> Result<bool, &'static str> {
+        let mut moved = match proxy {
+            Some(proxy) => self.answers(proxy, site)?,
+            None => false,
+        };
         for at in 0..self.peers.len() {
             moved |= self.control(at)?;
             moved |= self.records(at, site);
@@ -329,6 +323,62 @@ impl State {
             moved |= flushed;
         }
         Ok(moved)
+    }
+
+    /// fg-proxy's answers: each, once whole, written on its connection.
+    fn answers(&mut self, proxy: &RemoteProxy, site: &Site<'_>) -> Result<bool, &'static str> {
+        let mut moved = false;
+        while let Some((length, _)) = read(&proxy.link, &mut self.message)? {
+            moved = true;
+            let message = core::mem::take(&mut self.message);
+            let whole = self.take(message.get(..length).unwrap_or(&[]));
+            self.message = message;
+            if let Some((id, reading)) = whole {
+                self.deliver(id, &reading, site);
+            }
+        }
+        Ok(moved)
+    }
+
+    /// One answer message read: its answer, once whole.
+    fn take(&mut self, message: &[u8]) -> Option<(u32, Reading)> {
+        let id = answer_id(message)?;
+        let whole = match self.readings.get_mut(&id) {
+            Some(reading) => reading.chunk(message).is_ok().then(|| reading.whole()),
+            None => Reading::head(message).ok().map(|reading| {
+                let whole = reading.whole();
+                self.readings.insert(id, reading);
+                whole
+            }),
+        };
+        match whole {
+            Some(true) => self.readings.remove(&id).map(|reading| (id, reading)),
+            Some(false) => None,
+            None => {
+                self.readings.remove(&id);
+                None
+            }
+        }
+    }
+
+    /// A whole answer to connection `id`, written to its peer's ring.
+    fn deliver(&mut self, id: u32, reading: &Reading, site: &Site<'_>) {
+        let answer = self.endpoint.answered(
+            id,
+            &reading.bytes,
+            reading.close_client,
+            site,
+            &HttpDate::NO_CLOCK,
+        );
+        if let Some(peer) = self
+            .owners
+            .get(&id)
+            .copied()
+            .and_then(|at| self.peers.get_mut(at))
+        {
+            peer.waiting.extend(answer.records);
+            send(&peer.plain, &answer.control);
+        }
     }
 
     /// Control from peer `at`: connections opened and closed.
@@ -365,6 +415,7 @@ impl State {
         let mut moved = false;
         let date = HttpDate::NO_CLOCK;
         let mut incoming = peer.rings.incoming();
+        let pressed = peer.rings.reader.pressed(&incoming).unwrap_or(false);
         while let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer) {
             moved = true;
             // A record for a connection another peer opened is not this
@@ -378,6 +429,10 @@ impl State {
                 .record(record.connection, record.kind, payload, site, &date);
             peer.waiting.extend(answer.records);
             send(&peer.plain, &answer.control);
+        }
+        // Room is free in a ring that was full: the writer's bell.
+        if pressed && moved {
+            ring(&peer.plain);
         }
         moved
     }

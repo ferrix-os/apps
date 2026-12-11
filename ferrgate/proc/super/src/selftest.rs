@@ -109,6 +109,7 @@ pub fn run() -> Vec<Check> {
         peer: None,
         sni: None,
         redirect: false,
+        connection: 0,
     };
     let index = answers(&site, "/", "", "200", |out| {
         out.ends_with(INDEX)

@@ -33,18 +33,18 @@ pub const KEEPALIVE_REQUESTS: u32 = 1000;
 /// A proxied route's upstream as `fg-http` sees it: `fg-proxy`, over its
 /// channel.
 pub trait Proxy {
-    /// The client's whole response to `head` and its `body` (empty for
-    /// none) from the client at `peer`, and
-    /// whether to close the connection after it; `None` when `fg-proxy` did
-    /// not answer.
-    fn forward(
+    /// Send `head` and its `body` (empty for none) from the client at `peer`
+    /// as request `id`, without waiting: its answer comes later, to
+    /// [`Connection::answered`]. Whether it went.
+    fn send(
         &self,
+        id: u32,
         head: &RequestHead,
         body: &[u8],
         peer: &ferrgate_proto::Endpoint,
         tls: bool,
         persist: Persist,
-    ) -> Option<(Vec<u8>, bool)>;
+    ) -> bool;
 }
 
 /// Where a router sends its requests.
@@ -110,6 +110,9 @@ pub struct Site<'a> {
     pub sni: Option<ferrgate_proto::Name>,
     /// Whether the connection's listener redirects every request to https.
     pub redirect: bool,
+    /// The connection's id: a proxied request's, whose answer comes back
+    /// under it.
+    pub connection: u32,
 }
 
 /// Whether the connection goes on after a turn.
@@ -130,6 +133,18 @@ pub struct Connection {
     closed: bool,
     /// A proxied request waiting for the rest of its body.
     pending: Option<Pending>,
+    /// A proxied request sent, its answer not yet back: the connection's
+    /// next bytes wait in `held`, so answers keep their requests' order.
+    awaiting: Option<Awaiting>,
+    held: Vec<u8>,
+}
+
+/// A proxied request whose answer is awaited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Awaiting {
+    /// Its router, by its place in the site's routes.
+    route: usize,
+    persist: Persist,
 }
 
 /// The longest request body carried to a proxied route: buffered whole,
@@ -155,6 +170,8 @@ impl Connection {
             answered: 0,
             closed: false,
             pending: None,
+            awaiting: None,
+            held: Vec::new(),
         }
     }
 
@@ -174,6 +191,12 @@ impl Connection {
     ) -> After {
         let mut rest = input;
         while !self.closed {
+            if self.awaiting.is_some() {
+                // Pipelined bytes after a proxied request: read once its
+                // answer is written.
+                self.held.extend_from_slice(rest);
+                return After::Open;
+            }
             let (taken, event) = self.parser.advance(rest);
             rest = rest.get(taken..).unwrap_or(&[]);
             match event {
@@ -204,13 +227,8 @@ impl Connection {
         if let Some((at, route)) = route {
             match route.target {
                 Target::Files => self.files(head, route, site, date, persist, out),
-                Target::Proxy(proxy) => {
-                    if !matches!(head.framing, Framing::None | Framing::Length(0)) {
-                        // Its body first: answered at the request's end.
-                        return self.gather(head, at, site, date, persist, out);
-                    }
-                    self.proxied(head, route, proxy, &[], site, date, persist, out);
-                }
+                // Its body, if any, first: sent at the request's end.
+                Target::Proxy(_) => return self.gather(head, at, site, date, persist, out),
                 Target::Redirect { to, permanent } => {
                     let path = head
                         .path
@@ -351,8 +369,8 @@ impl Connection {
         self.finish(written, persist);
     }
 
-    /// The proxied target: `fg-proxy`'s answer with `body`, or 502 when it
-    /// gave none.
+    /// The proxied target: the request and its `body` sent to `fg-proxy`,
+    /// its answer awaited; 502 when it could not be sent.
     #[allow(
         clippy::too_many_arguments,
         reason = "one request's whole context, as the other targets take it"
@@ -360,6 +378,7 @@ impl Connection {
     fn proxied(
         &mut self,
         head: &RequestHead,
+        at: usize,
         route: Route<'_>,
         proxy: &dyn Proxy,
         body: &[u8],
@@ -377,16 +396,49 @@ impl Connection {
         if going.path.is_none() {
             return self.finish(error(404, site, date, persist, head_only, out), persist);
         }
-        let answered = site
-            .peer
-            .and_then(|peer| proxy.forward(&going, body, &peer, site.tls, persist));
-        match answered {
-            Some((bytes, close)) => {
-                out.extend_from_slice(&bytes);
-                self.finish(Ok(()), if close { Persist::Close } else { persist });
-            }
-            None => self.finish(error(502, site, date, persist, head_only, out), persist),
+        let sent = site.peer.is_some_and(|peer| {
+            proxy.send(site.connection, &going, body, &peer, site.tls, persist)
+        });
+        if sent {
+            self.awaiting = Some(Awaiting { route: at, persist });
+        } else {
+            self.finish(error(502, site, date, persist, head_only, out), persist);
         }
+    }
+
+    /// The answer to the proxied request this connection awaits: written,
+    /// the route's fields set on it, and the bytes held since read. Whether
+    /// the connection goes on.
+    pub fn answered(
+        &mut self,
+        bytes: &[u8],
+        close: bool,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> After {
+        let Some(awaiting) = self.awaiting.take() else {
+            return if self.closed {
+                After::Close
+            } else {
+                After::Open
+            };
+        };
+        let start = out.len();
+        out.extend_from_slice(bytes);
+        if let Some(route) = site.routes.get(awaiting.route) {
+            set_fields(out, start, route.headers);
+        }
+        self.finish(
+            Ok(()),
+            if close {
+                Persist::Close
+            } else {
+                awaiting.persist
+            },
+        );
+        let held = core::mem::take(&mut self.held);
+        self.receive(&held, site, date, out)
     }
 
     /// A proxied request with a body: kept until its end, 413 when it says
@@ -439,9 +491,9 @@ impl Connection {
         let Target::Proxy(proxy) = route.target else {
             return;
         };
-        let start = out.len();
         self.proxied(
             &pending.head,
+            pending.route,
             route,
             proxy,
             &pending.body,
@@ -450,7 +502,6 @@ impl Connection {
             pending.persist,
             out,
         );
-        set_fields(out, start, route.headers);
     }
 
     /// After a response: close if it said so or could not be written.

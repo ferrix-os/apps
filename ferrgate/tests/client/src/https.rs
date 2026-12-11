@@ -34,8 +34,8 @@ ferrix_rt::entry!(main);
 
 /// The test chain's leaf, which the client pins.
 const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
-/// A GET slower than this, in milliseconds, is not counted served: the
-/// doorbells hold it to tens of milliseconds.
+/// A GET (or the big answer) slower than this, in milliseconds, is not
+/// counted served: the doorbells hold it to tens of milliseconds.
 const SLOW: u64 = 900;
 /// How many times it asks.
 const ASKS: u32 = 240;
@@ -144,10 +144,47 @@ fn post(length: usize, sent: bool) -> Vec<u8> {
     request
 }
 
-/// The proxied route: a GET, a 3000-byte body carried up whole, a 40000-
-/// byte one refused 413; one line for all, said only when all hold.
+/// A GET of `path` on the proxied route.
+fn get(path: &str) -> Vec<u8> {
+    alloc::format!("GET {path} HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n")
+        .into_bytes()
+}
+
+/// The upstream connection's number its answer names (`conn K`).
+fn upstream_connection(answer: &[u8]) -> Option<u32> {
+    number_after(answer, b"; conn ")
+}
+
+/// The number after `marker` in `answer`.
+fn number_after(answer: &[u8], marker: &[u8]) -> Option<u32> {
+    let at = answer
+        .windows(marker.len())
+        .position(|window| window == marker)?
+        .saturating_add(marker.len());
+    let digits: Vec<u8> = answer
+        .get(at..)?
+        .iter()
+        .copied()
+        .take_while(u8::is_ascii_digit)
+        .collect();
+    core::str::from_utf8(&digits).ok()?.parse().ok()
+}
+
+/// Fresh clients, one per request.
+fn clients(count: usize) -> Vec<Client> {
+    (0..count)
+        .filter_map(|_| Client::new(provider(false), Arc::new(KernelClock), pem(LEAF)).ok())
+        .collect()
+}
+
+/// The proxied route, its checks one line, said only when all hold: a GET
+/// relayed as ferrgate must; a second GET on the first's upstream
+/// connection (the pool's reuse); a 3000-byte body carried up whole and a
+/// 40000-byte one refused 413; a fast request answered while a slow one
+/// waits (concurrency); three slow ones on at most two upstream
+/// connections (the pool's cap); a 200000-byte answer within the bound.
 fn proxy(wire: &mut Wire, ask: u32) {
-    let get = match ask_proxy(wire, PROXIED) {
+    let first = match ask_proxy(wire, PROXIED) {
         Ok(answer) => answer,
         Err(why) => {
             ferrix_rt::notice!(
@@ -156,28 +193,65 @@ fn proxy(wire: &mut Wire, ask: u32) {
             return;
         }
     };
-    let judged = ferrgate_test_client::proxied(&get);
+    let judged = ferrgate_test_client::proxied(&first);
     if judged.status == "HTTP/1.1 404 Not Found" {
         // A service with no proxied route.
         return;
     }
+    let again = ask_proxy(wire, &get("/app/hello")).unwrap_or_default();
+    let reused = upstream_connection(&first).is_some()
+        && upstream_connection(&first) == upstream_connection(&again);
     let carried = ask_proxy(wire, &post(3000, true)).unwrap_or_default();
     let carried_ok = carried
         .windows(38)
         .any(|window| window == b"POST /echo HTTP/1.1; x-forwarded-for 1")
         && carried
             .windows(16)
-            .any(|window| window == b"body 3000 bytes\n");
+            .any(|window| window == b"body 3000 bytes;");
     let long = ask_proxy(wire, &post(40_000, false)).unwrap_or_default();
     let refused = ferrgate_test_client::verdict(&long).status;
-    if judged.relayed() && carried_ok && refused == "HTTP/1.1 413 Content Too Large" {
+    // A slow request and a fast one at once: the fast one does not wait.
+    let both = wire.get_tls_all(&mut clients(2), &[&get("/app/slow"), &get("/app/hello")]);
+    let (slow_ms, fast_ms) = match both.as_slice() {
+        [(Ok(_), slow), (Ok(_), fast)] => (*slow, *fast),
+        _ => (0, u64::MAX),
+    };
+    let apart = fast_ms < 1_000 && fast_ms < slow_ms;
+    // Three slow requests at once: at most two upstream connections.
+    let three = wire.get_tls_all(
+        &mut clients(3),
+        &[&get("/app/slow"), &get("/app/slow"), &get("/app/slow")],
+    );
+    let most_open = three
+        .iter()
+        .filter_map(|(answer, _)| answer.as_ref().ok())
+        .filter_map(|answer| number_after(answer, b" open "))
+        .max()
+        .unwrap_or(0);
+    let capped = three.iter().all(|(answer, _)| answer.is_ok()) && most_open > 0 && most_open <= 2;
+    // A big answer through every ring: within the bound only if each
+    // reader rings its writer when it frees room.
+    let big = wire.get_tls_all(&mut clients(1), &[&get("/app/big")]);
+    let (big_bytes, big_ms) = match big.as_slice() {
+        [(Ok(answer), took)] => (answer.iter().filter(|&&byte| byte == b'z').count(), *took),
+        _ => (0, u64::MAX),
+    };
+    let quick = big_bytes == 200_000 && big_ms <= SLOW;
+    if judged.relayed()
+        && reused
+        && carried_ok
+        && refused == "HTTP/1.1 413 Content Too Large"
+        && apart
+        && capped
+        && quick
+    {
         ferrix_rt::notice!(
-            "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set; a 3000-byte body carried up whole, a 40000-byte one refused 413 (ask {ask})",
+            "fg-test-client-tls: GET https://ferrgate.test/app/hello answered {} by the upstream through fg-proxy as GET /hello, forwarded for 10.0.2.2 over https alone, its Server and X-Powered-By dropped, x-served-by set; a 3000-byte body carried up whole, a 40000-byte one refused 413; reused, apart, capped, 200000 bytes in {big_ms} ms (ask {ask})",
             judged.status
         );
     } else {
         ferrix_rt::notice!(
-            "fg-test-client-tls: the proxied route: GET `{}`, forwarding {}, upstream fields {}, x-served-by {}; 3000-byte body {}; 40000-byte body `{refused}` (ask {ask}): {}",
+            "fg-test-client-tls: the proxied route: GET `{}`, forwarding {}, upstream fields {}, x-served-by {}; 3000-byte body {}; 40000-byte body `{refused}`; {} (connections {:?} then {:?}); {} (slow {slow_ms} ms, fast {fast_ms} ms); {} (at most {most_open} open); 200000-byte answer {} ({big_bytes} bytes in {big_ms} ms) (ask {ask})",
             judged.status,
             if judged.forwarded {
                 "as sent"
@@ -187,9 +261,12 @@ fn proxy(wire: &mut Wire, ask: u32) {
             if judged.dropped { "dropped" } else { "KEPT" },
             if judged.marked { "set" } else { "MISSING" },
             if carried_ok { "carried" } else { "NOT carried" },
-            alloc::string::String::from_utf8_lossy(
-                carried.get(..carried.len().min(300)).unwrap_or(&[])
-            )
+            if reused { "reused" } else { "NOT reused" },
+            upstream_connection(&first),
+            upstream_connection(&again),
+            if apart { "apart" } else { "NOT apart" },
+            if capped { "capped" } else { "NOT capped" },
+            if quick { "quick" } else { "NOT quick" },
         );
     }
 }

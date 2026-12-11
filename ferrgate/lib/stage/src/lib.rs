@@ -254,6 +254,8 @@ pub struct Child<S: Stage> {
     life: Life,
     /// Records the last read took.
     taken: usize,
+    /// Whether the last read took records from a ring that was full.
+    freed: bool,
 }
 
 impl<S: Stage> Child<S> {
@@ -265,6 +267,7 @@ impl<S: Stage> Child<S> {
             application,
             life: Life::Starting,
             taken: 0,
+            freed: false,
         }
     }
 
@@ -273,6 +276,13 @@ impl<S: Stage> Child<S> {
     #[must_use]
     pub fn waiting(&self) -> bool {
         self.network.queued > 0 || self.application.queued > 0
+    }
+
+    /// Whether the last [`Child::read`] took records from a ring that was
+    /// full: its writer may wait for room, and is rung.
+    #[must_use]
+    pub const fn freed(&self) -> bool {
+        self.freed
     }
 
     /// How many records the last [`Child::read`] took, both sides.
@@ -382,6 +392,16 @@ impl<S: Stage> Child<S> {
         let mut out = Out::default();
         let mut buffer = [0_u8; MOST_PAYLOAD];
         self.taken = 0;
+        let network_pressed = self
+            .network
+            .incoming
+            .pressed(&rings.network_in)
+            .unwrap_or(false);
+        let application_pressed = self
+            .application
+            .incoming
+            .pressed(&rings.application_in)
+            .unwrap_or(false);
         for _ in 0..budget {
             if self.network.dead {
                 break;
@@ -426,6 +446,7 @@ impl<S: Stage> Child<S> {
                 Err(_) => self.application.dead = true,
             }
         }
+        self.freed = self.taken > 0 && (network_pressed || application_pressed);
         let to_network = core::mem::take(&mut out.to_network);
         for connection in self.network.queue(to_network) {
             self.stage.forget(connection);

@@ -293,3 +293,25 @@ fn shared_words_and_bytes_read_the_same_ring() {
     assert_eq!(received.connection, 5);
     assert_eq!(&buffer[..5], b"hello");
 }
+
+#[test]
+fn a_ring_without_room_for_the_largest_record_is_pressed() {
+    let mut bytes = vec![0_u8; HEADER + 65_536];
+    let mut reader = Reader::create(&mut Bytes(&mut bytes), 65_536).unwrap();
+    let mut writer = Writer::attach(&Bytes(&mut bytes)).unwrap();
+    let payload = vec![7_u8; MOST_PAYLOAD];
+    assert_eq!(reader.pressed(&Bytes(&mut bytes)), Ok(false));
+    while writer
+        .send(&mut Bytes(&mut bytes), 1, Kind::Data, &payload)
+        .unwrap()
+    {}
+    assert_eq!(reader.pressed(&Bytes(&mut bytes)), Ok(true));
+    let mut buffer = [0_u8; MOST_PAYLOAD];
+    assert!(
+        reader
+            .receive(&mut Bytes(&mut bytes), &mut buffer)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(reader.pressed(&Bytes(&mut bytes)), Ok(false));
+}

@@ -138,13 +138,7 @@ impl Endpoint {
         match kind {
             Kind::Data => {
                 let mut out = Vec::new();
-                let here = Site {
-                    tls: open.tls,
-                    peer: Some(open.peer),
-                    sni: open.tls.then_some(open.sni),
-                    redirect: open.redirect,
-                    ..*site
-                };
+                let here = here(open, connection, site);
                 let after = open.http.receive(payload, &here, date, &mut out);
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer
@@ -165,5 +159,50 @@ impl Endpoint {
             }
         }
         answer
+    }
+
+    /// `fg-proxy`'s answer to `connection`'s proxied request: written, and
+    /// the connection's held bytes read after it.
+    pub fn answered(
+        &mut self,
+        connection: u32,
+        bytes: &[u8],
+        close: bool,
+        site: &Site<'_>,
+        date: &HttpDate,
+    ) -> Answer {
+        let mut answer = Answer::default();
+        let Some(open) = self.connections.get_mut(&connection) else {
+            return answer;
+        };
+        let mut out = Vec::new();
+        let here = here(open, connection, site);
+        let after = open.http.answered(bytes, close, &here, date, &mut out);
+        for chunk in out.chunks(MOST_PAYLOAD) {
+            answer
+                .records
+                .push((connection, Kind::Data, chunk.to_vec()));
+        }
+        if after == After::Close {
+            answer.records.push((connection, Kind::End, Vec::new()));
+            answer.control.push(Message::Close {
+                connection,
+                graceful: true,
+            });
+            self.connections.remove(&connection);
+        }
+        answer
+    }
+}
+
+/// The site as one open connection sees it.
+fn here<'a>(open: &Open, connection: u32, site: &Site<'a>) -> Site<'a> {
+    Site {
+        tls: open.tls,
+        peer: Some(open.peer),
+        sni: open.tls.then_some(open.sni),
+        redirect: open.redirect,
+        connection,
+        ..*site
     }
 }
