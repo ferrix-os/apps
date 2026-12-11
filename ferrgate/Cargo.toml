@@ -25,6 +25,7 @@ members = [
     "proc/net",
     "proc/shm",
     "proc/super",
+    "tools/bundle",
 ]
 
 [workspace.package]
