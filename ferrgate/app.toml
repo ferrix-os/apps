@@ -186,6 +186,22 @@ source = "folder"
 to = "etc/ferrgate/chain.pem"
 mode = "644"
 
+# fg-keys's update key (the operator's public point, Ferrix's NS-14): its key is sealed under it, so
+# an image the operator approves unseals it. A data file, its digest in the description.
+[[package.files]]
+from = "deploy/update-key"
+source = "folder"
+to = "etc/ferrgate/update-key"
+mode = "644"
+
+# The operator's approval of this image for slot 0 (xtask tpm-approve), a public file outside PCR 9:
+# a placeholder until the operator writes it into the image.
+[[package.files]]
+from = "deploy/approve-slot-0"
+source = "folder"
+to = "etc/ferrgate/approve-slot-0"
+mode = "644"
+
 [build]
 kind = "cargo"
 
@@ -367,7 +383,7 @@ name = "keys"
 image = "usr/lib/ferrgate/fg-keys"
 promise = "4MiB"
 limit = "32MiB"
-handed = ["config", "chain"]
+handed = ["config", "chain", "update-key", "approval"]
 
 [[service.unit]]
 name = "http"
@@ -396,6 +412,16 @@ kind = "data"
 [[service.image]]
 name = "chain"
 file = "etc/ferrgate/chain.pem"
+kind = "public"
+
+[[service.image]]
+name = "update-key"
+file = "etc/ferrgate/update-key"
+kind = "data"
+
+[[service.image]]
+name = "approval"
+file = "etc/ferrgate/approve-slot-0"
 kind = "public"
 
 [[service.port]]

@@ -25,7 +25,7 @@ use alloc::vec::Vec;
 
 use ferrgate_crypto::{Random, RandomFailed};
 use ferrgate_heap as _;
-use ferrgate_keys_unit::{Link, LinkTpm, Origin, hex, link_name, start};
+use ferrgate_keys_unit::{Link, LinkTpm, Origin, hex, link_name, start, update_files};
 use ferrgate_unit::{Unit, now, read};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
@@ -109,7 +109,18 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     };
     let names: Vec<&str> = certificate.hosts.iter().map(String::as_str).collect();
     let chain = chain(&unit);
+    // The operator's update key and this image's approval (Ferrix's NS-14), handed after the
+    // configuration and the chain: told apart by their first bytes.
+    let files: Vec<Vec<u8>> = unit
+        .handed
+        .iter()
+        .skip(2)
+        .filter_map(handed_bytes)
+        .collect();
+    let (update_key, approval) = update_files(files.iter().map(Vec::as_slice));
     let mut tpm = LinkTpm::new(TpmEnd(link));
+    tpm.update_key = update_key;
+    tpm.approval = approval;
     let started = start(&mut tpm, u32::from(slot), &RANDOM, &names, chain.as_deref());
     if let Some([pcr4, pcr7, pcr9]) = tpm.pcrs {
         ferrix_rt::notice!(
@@ -119,6 +130,20 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             hex(&pcr9)
         );
     }
+    ferrix_rt::notice!(
+        "fg-keys start {generation}: slot {slot}'s epoch {}; an update key {}, an approval {}",
+        tpm.epoch,
+        if tpm.update_key.is_some() {
+            "handed"
+        } else {
+            "not handed"
+        },
+        if tpm.approval.is_some() {
+            "handed"
+        } else {
+            "not handed"
+        }
+    );
     let started = match started {
         Ok(started) => started,
         Err(error) => {
@@ -204,6 +229,19 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         }
     }
+}
+
+/// A handed file's bytes, at most [`MOST_CHAIN`].
+fn handed_bytes(file: &ferrix_rt::native::vmo::Vmo<Kernel>) -> Option<Vec<u8>> {
+    let size = file
+        .size()
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(0)
+        .min(MOST_CHAIN);
+    let mut bytes = vec![0_u8; size];
+    file.read(&mut bytes, 0).ok()?;
+    Some(bytes)
 }
 
 /// The certificate chain's text: the public file handed second (after the

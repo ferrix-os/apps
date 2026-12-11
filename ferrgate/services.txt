@@ -16,6 +16,8 @@ service ferrgate: restarts 2, debug-log rate 1024 bytes a second
   unit ferrgate-keys: image usr/lib/ferrgate/fg-keys, promise 4194304 bytes, limit 33554432 bytes
     handed data etc/ferrgate/ferrgate.toml
     handed public etc/ferrgate/chain.pem
+    handed data etc/ferrgate/update-key
+    handed public etc/ferrgate/approve-slot-0
     tpm tpm0: slot 0 of tpmd
   unit ferrgate-http: image usr/lib/ferrgate/fg-http, promise 4194304 bytes, limit 33554432 bytes
     handed data etc/ferrgate/ferrgate.toml
