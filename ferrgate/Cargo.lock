@@ -49,6 +49,9 @@ dependencies = [
  "ferrgate-bundle",
  "ferrgate-files",
  "ferrgate-http1",
+ "ferrgate-proto",
+ "ferrgate-ring",
+ "ferrgate-stage",
  "ferrix-sha256",
 ]
 
@@ -89,6 +92,14 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-ring",
  "ferrix-rt",
+]
+
+[[package]]
+name = "ferrgate-stage"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-proto",
+ "ferrgate-ring",
 ]
 
 [[package]]
