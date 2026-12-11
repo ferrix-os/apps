@@ -124,9 +124,13 @@ fn parse(response: &[u8], head_request: bool, step: usize) -> (Vec<Event>, Vec<u
     (events, transcript.body)
 }
 
+/// A response, whether it answers `HEAD`, its framing, its body, and
+/// whether its connection is reusable after it.
+type Case = (&'static [u8], bool, BodyFraming, &'static [u8], bool);
+
 #[test]
 fn responses_are_read_alike_in_any_pieces() {
-    let cases: [(&[u8], bool, BodyFraming, &[u8], bool); 5] = [
+    let cases: [Case; 5] = [
         (
             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: text/plain\r\n\r\nhello",
             false,
