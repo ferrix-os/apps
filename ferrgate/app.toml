@@ -155,6 +155,21 @@ to = "usr/lib/ferrgate/test/demo.fgb"
 mode = "644"
 
 [[package.files]]
+from = "tests/browser-lan.fgconf.toml"
+source = "folder"
+to = "usr/lib/ferrgate/test/browser-lan.toml"
+mode = "644"
+
+# The LAN demo's chain: a leaf for ferrgate.10.8.0.8.sslip.io and
+# ferrgate.test over the host tests' public test key, and the Ferrix ferrgate
+# MVP test CA that signed it. Public; its CA key is never in this tree.
+[[package.files]]
+from = "tests/lan-chain.pem"
+source = "folder"
+to = "usr/lib/ferrgate/test/lan-chain.pem"
+mode = "644"
+
+[[package.files]]
 from = "tests/browser.fgconf.toml"
 source = "folder"
 to = "usr/lib/ferrgate/test/browser.toml"
@@ -434,6 +449,21 @@ name = "sock"
 [[service.tpm]]
 unit = "keys"
 slot = "0"
+
+# The `browser` row answering to ferrgate.10.8.0.8.sslip.io too (public
+# wildcard DNS for nazuna's WireGuard address), its chain signed by the Ferrix
+# ferrgate MVP test CA (deploy/ferrix-test-ca.pem), for a phone that cannot
+# map a name: tests/browser-lan.service.toml.
+[[test]]
+name = "browser-lan"
+guest = "sleep 20"
+expect = ["fg-net: netd's lease:"]
+profiles = ["max"]
+memory = "2048"
+timeout = "900"
+host = "tests/browser-lan.sh"
+forward = ["443", "80"]
+service = "tests/browser-lan.service.toml"
 
 # ferrgate under max on the real network, reached from the host as a browser
 # reaches it: fg-net declares TCP 80 and 443 (tests/browser.service.toml), netd

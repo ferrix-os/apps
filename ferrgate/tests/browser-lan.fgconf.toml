@@ -1,0 +1,40 @@
+# The app test `browser-lan`'s configuration: the `browser` one, answering to
+# ferrgate.10.8.0.8.sslip.io (public wildcard DNS for nazuna's WireGuard address) as well (docs/CONFIG.md), handed to fg-net,
+# fg-http and fg-files as a sealed data file (Ferrix's NS-4a handed files,
+# declared in tests/tls.rows.toml until NS-5a's manifest carries it).
+
+[ferrgate]
+version = 1
+
+# The cleartext listener sends every request for a routed host to https.
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+redirect_to_https = true
+max_connections = 64
+max_connections_per_ip = 16
+
+[[listener]]
+name = "https"
+address = "0.0.0.0:443"
+tls = true
+max_connections = 64
+max_connections_per_ip = 16
+
+# The test chain (proc/tls/tests/data); its key is named, never written here:
+# it is the key holder's, by id.
+[[certificate]]
+name = "test"
+hosts = ["ferrgate.10.8.0.8.sslip.io", "ferrgate.test"]
+chain = "lan-chain.pem"
+key = "test-key"
+
+[[service]]
+name = "files"
+kind = "static"
+digest = "1f7b9cb46b0caa4e6b8ecbd4c95d9956676c270bfd16d2798cbbb32596d821af"
+
+[[router]]
+name = "site"
+rule = { host = ["ferrgate.10.8.0.8.sslip.io", "ferrgate.test"] }
+service = "files"

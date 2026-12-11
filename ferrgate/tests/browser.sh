@@ -16,9 +16,8 @@ fail() {
 https=${APP_TEST_PORT_443:?no forward for 443}
 http=${APP_TEST_PORT_80:-}
 host=${APP_TEST_HOST:-127.0.0.1}
-name=ferrgate.test
-ca=$(mktemp)
-cp ../ferrgate/proc/tls/tests/data/ca.pem "$ca" 2>/dev/null || cp proc/tls/tests/data/ca.pem "$ca"
+name=${FERRGATE_NAME:-ferrgate.test}
+ca=${FERRGATE_CA:-proc/tls/tests/data/ca.pem}
 url="https://$name:$https/"
 resolve="$name:$https:$host"
 page=$(mktemp)
@@ -55,11 +54,11 @@ if ! node -e "require('playwright')" 2>/dev/null; then
     [ -n "$found" ] && export NODE_PATH="$(dirname "$found")${NODE_PATH:+:$NODE_PATH}"
 fi
 shot=/tmp/ferrgate-browser-$(date -u +%Y%m%dT%H%M%SZ).png
-if node - "$url" "$host" "$shot" <<'JS'
+if node - "$url" "$host" "$shot" "$name" <<'JS'
 const { chromium } = require('playwright');
-const [url, host, shot] = process.argv.slice(2);
+const [url, host, shot, name] = process.argv.slice(2);
 (async () => {
-  const args = [`--host-resolver-rules=MAP ferrgate.test ${host}`];
+  const args = [`--host-resolver-rules=MAP ${name} ${host}`];
   // Playwright's own Chromium, else the host's Google Chrome.
   const browser = await chromium.launch({ args }).catch(() => chromium.launch({ args, channel: 'chrome' }));
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 900 } });
@@ -85,7 +84,7 @@ else
 fi
 
 if [ -n "${FERRGATE_HOLD:-}" ]; then
-    echo "browser: holding the guest up ${FERRGATE_HOLD}s: open https://$name:$https/ with $name resolved to $host (the test CA: proc/tls/tests/data/ca.pem)"
+    echo "browser: holding the guest up ${FERRGATE_HOLD}s: open https://$name:$https/ with $name resolved to $host (the CA: $ca)"
     sleep "$FERRGATE_HOLD"
 fi
 if [ "$verdict" = 0 ]; then
