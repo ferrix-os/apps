@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# The app test `browser`'s host script: ferrgate under max, reached from the
+# host through QEMU's user network (test-app's `forward`), as a browser
+# reaches it. curl fetches the page over HTTPS (TLS 1.3, the test CA
+# trusted, the name resolved to the forward) and checks it; headless
+# Chromium (Playwright) loads it and saves a screenshot. With FERRGATE_HOLD
+# set to a number of seconds, the guest stays up that long after the checks,
+# the forward open, for a person's own browser.
+set -u
+https=${APP_TEST_PORT_443:?no forward for 443}
+http=${APP_TEST_PORT_80:-}
+host=${APP_TEST_HOST:-127.0.0.1}
+name=ferrgate.test
+ca=$(mktemp)
+cp ../ferrgate/proc/tls/tests/data/ca.pem "$ca" 2>/dev/null || cp proc/tls/tests/data/ca.pem "$ca"
+url="https://$name:$https/"
+resolve="$name:$https:$host"
+page=$(mktemp)
+
+# netd's lease and fg-net's listeners come up after the shell; try a while.
+ok=
+for _ in $(seq 1 60); do
+    if curl -sS --max-time 5 --cacert "$ca" --resolve "$resolve" -o "$page" -D "$page.head" "$url"; then
+        ok=1
+        break
+    fi
+    sleep 2
+done
+if [ -z "$ok" ]; then
+    echo "browser: FAILED: curl never reached $url"
+    exit 1
+fi
+status=$(head -1 "$page.head" | tr -d '\r')
+tls=$(curl -sS --max-time 5 --cacert "$ca" --resolve "$resolve" -o /dev/null -w '%{ssl_version} %{scheme}' -v "$url" 2>&1 | grep -iE "SSL connection using|^TLSv" | head -1 | tr -d '\r')
+echo "browser: curl GET $url: $status, $(wc -c < "$page") bytes; $tls"
+if ! grep -q "A web server for Ferrix" "$page"; then
+    echo "browser: FAILED: the page is not the demo site's"
+    exit 1
+fi
+css=$(curl -sS --max-time 5 --cacert "$ca" --resolve "$resolve" -o /dev/null -w '%{http_code} %{content_type}' "https://$name:$https/style.css")
+svg=$(curl -sS --max-time 5 --cacert "$ca" --resolve "$resolve" -o /dev/null -w '%{http_code} %{content_type}' "https://$name:$https/ferrgate.svg")
+echo "browser: curl /style.css: $css; /ferrgate.svg: $svg"
+if [ -n "$http" ]; then
+    redirect=$(curl -sS --max-time 5 --resolve "$name:$http:$host" -o /dev/null -w '%{http_code} %{redirect_url}' "http://$name:$http/")
+    echo "browser: curl http://$name:$http/: $redirect"
+fi
+
+shot=/tmp/ferrgate-browser-$(date -u +%Y%m%dT%H%M%SZ).png
+if node - "$url" "$host" "$shot" <<'JS'
+const { chromium } = require('playwright');
+const [url, host, shot] = process.argv.slice(2);
+(async () => {
+  const browser = await chromium.launch({ args: [`--host-resolver-rules=MAP ferrgate.test ${host}`] });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1100, height: 900 } });
+  const page = await context.newPage();
+  const response = await page.goto(url, { waitUntil: 'load' });
+  const title = await page.title();
+  const image = await page.evaluate(() => { const i = document.querySelector('img'); return i ? `${i.complete} ${i.naturalWidth}x${i.naturalHeight}` : 'none'; });
+  const color = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  await page.screenshot({ path: shot, fullPage: true });
+  console.log(`browser: Chromium: ${response.status()} "${title}", image ${image}, body background ${color}, screenshot ${shot}`);
+  await browser.close();
+})().catch((error) => { console.log(`browser: Chromium FAILED: ${error}`); process.exit(1); });
+JS
+then
+    :
+else
+    echo "browser: FAILED: Chromium did not load the page"
+    exit 1
+fi
+echo "browser: PASSED"
+
+if [ -n "${FERRGATE_HOLD:-}" ]; then
+    echo "browser: holding the guest up ${FERRGATE_HOLD}s: open https://$name:$https/ with $name resolved to $host (the test CA: proc/tls/tests/data/ca.pem)"
+    sleep "$FERRGATE_HOLD"
+fi

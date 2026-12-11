@@ -23,12 +23,6 @@ test = false
 bench = false
 
 [[bin]]
-name = "fg-demo-client"
-path = "src/demo.rs"
-test = false
-bench = false
-
-[[bin]]
 name = "fg-test-upstream"
 path = "src/upstream.rs"
 test = false

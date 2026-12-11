@@ -1,9 +1,17 @@
-# The app test `demo`'s configuration (docs/CONFIG.md), handed to fg-net,
+# The app test `browser`'s configuration (docs/CONFIG.md), handed to fg-net,
 # fg-http and fg-files as a sealed data file (Ferrix's NS-4a handed files,
 # declared in tests/tls.rows.toml until NS-5a's manifest carries it).
 
 [ferrgate]
 version = 1
+
+# The cleartext listener sends every request for a routed host to https.
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+redirect_to_https = true
+max_connections = 64
+max_connections_per_ip = 16
 
 [[listener]]
 name = "https"

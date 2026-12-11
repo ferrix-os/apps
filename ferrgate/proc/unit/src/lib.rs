@@ -50,7 +50,7 @@ pub struct Layout {
     /// How many handed files follow the log.
     pub handed: usize,
     /// Each end's link name and whether it is the link's `to` end.
-    pub ends: Vec<(String, bool)>,
+    pub ends: Vec<(String, u8)>,
 }
 
 /// Read a start's bytes, given how many handles came with them: `None`
@@ -74,12 +74,13 @@ pub fn parse(bytes: &[u8], handles: usize) -> Option<Layout> {
         let (name, side) = entry.split_at(32);
         let name = name.split(|&byte| byte == 0).next()?;
         let name = core::str::from_utf8(name).ok()?;
-        let to = match side.first()? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
-        ends.push((String::from(name), to));
+        // 0 a link's `from` end, 1 its `to` end, 2 the unit's network end
+        // (NS-6a: the kernel's pair with netd, kept by the manager).
+        let side = *side.first()?;
+        if side > 2 {
+            return None;
+        }
+        ends.push((String::from(name), side));
     }
     Some(Layout {
         generation,
@@ -117,7 +118,7 @@ mod tests {
         assert_eq!(layout.handed, 1);
         assert_eq!(
             layout.ends,
-            [("wire".to_owned(), true), ("plain".to_owned(), false)]
+            [("wire".to_owned(), 1), ("plain".to_owned(), 0)]
         );
     }
 
@@ -131,7 +132,7 @@ mod tests {
         magic[0] = b'X';
         assert!(parse(&magic, 3).is_none());
         let mut side = bytes.clone();
-        side[HEAD + 32] = 2;
+        side[HEAD + 32] = 3;
         assert!(parse(&side, 3).is_none());
         let many: Vec<(&str, u8)> = (0..9).map(|_| ("x", 0)).collect();
         assert!(parse(&start(0, 0, &many), 11).is_none());

@@ -129,9 +129,9 @@ mode = "644"
 
 # The test certificate chain (proc/tls/tests/data's leaf and CA), handed to
 # fg-tls as a public file: no secret, no digest in the row.
-# The app test `demo`'s site, configuration and client: a small real-looking
-# site (tests/demo-site, bundled as tests/demo.fgb), shown as exactly what
-# ferrgate served. Test images' data and program, never a deployment's.
+# The app test `browser`'s site and configuration: a small real-looking site
+# (tests/demo-site, bundled as tests/demo.fgb). Test images' data, never a
+# deployment's.
 [[package.files]]
 from = "tests/demo.fgb"
 source = "folder"
@@ -139,15 +139,10 @@ to = "usr/lib/ferrgate/test/demo.fgb"
 mode = "644"
 
 [[package.files]]
-from = "tests/demo.fgconf.toml"
+from = "tests/browser.fgconf.toml"
 source = "folder"
-to = "usr/lib/ferrgate/test/demo.toml"
+to = "usr/lib/ferrgate/test/browser.toml"
 mode = "644"
-
-[[package.files]]
-from = "fg-demo-client"
-to = "usr/lib/ferrgate/test/fg-demo-client"
-mode = "755"
 
 [[package.files]]
 from = "tests/test-chain.pem"
@@ -397,17 +392,20 @@ from = "proxy"
 to = "net"
 name = "sock"
 
-# A demonstration: the demo site (tests/demo-site) served over HTTPS under max
-# by the `https` units, its client GETting `/`, `/style.css` and
-# `/ferrgate.svg` once and writing each whole response, exactly as received,
-# to the debug log in base64 between DEMO-BEGIN and DEMO-END, paced under the
-# flood budget. The host cannot reach fg-net until NS-6a; this shows what the
-# in-guest client received.
+# ferrgate under max on the real network, reached from the host as a browser
+# reaches it: fg-net declares TCP 80 and 443 (tests/browser.service.toml), netd
+# steers them to it at its DHCP lease's address (NS-6a), and QEMU's user
+# network forwards host ports to them. The host script (tests/browser.sh)
+# fetches the demo site with curl over TLS 1.3 (the test CA trusted) and loads
+# it in headless Chromium, saving a screenshot; FERRGATE_HOLD=<seconds> keeps
+# the guest up after it, the forwards open.
 [[test]]
-name = "demo"
-guest = "sleep 80"
-expect = ["DEMO-END /", "DEMO-END /style.css", "DEMO-END /ferrgate.svg", "fg-demo-client: shown 3 of 3 answers"]
+name = "browser"
+guest = "sleep 20"
+expect = ["fg-net: netd's lease:"]
 profiles = ["max"]
 memory = "2048"
-timeout = "600"
-service = "tests/demo.service.toml"
+timeout = "900"
+host = "tests/browser.sh"
+forward = ["443", "80"]
+service = "tests/browser.service.toml"
