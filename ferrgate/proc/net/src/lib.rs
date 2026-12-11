@@ -52,6 +52,33 @@ pub struct Listener {
     /// How long a keep-alive connection may stay quiet, no request in
     /// flight, before it is closed, milliseconds (the plan's `idle_timeout`).
     pub idle: Millis,
+    /// The only client addresses it accepts, an IPv4 prefix (the plan's
+    /// `allow_from`): any other client's connection is closed at accept and
+    /// never handed on, so `fg-http` reads none of its bytes.
+    pub allow_from: Option<([u8; 4], u8)>,
+    /// At most this many connections accepted per [`RATE_WINDOW`] (the
+    /// admin listener's rate limit); the rest are closed at accept.
+    pub rate: Option<u32>,
+}
+
+/// The window a listener's [`Listener::rate`] counts in, milliseconds.
+pub const RATE_WINDOW: Millis = 10_000;
+
+/// Whether `address` (`ferrgate-proto`'s 16 bytes, IPv4 in the first four)
+/// is inside `prefix`.
+#[must_use]
+pub fn inside(address: &ferrgate_proto::Endpoint, prefix: ([u8; 4], u8)) -> bool {
+    if address.v6 {
+        return false;
+    }
+    let mut octets = [0_u8; 4];
+    for (slot, byte) in octets.iter_mut().zip(address.address) {
+        *slot = byte;
+    }
+    let mask = u32::MAX
+        .checked_shl(32_u32.saturating_sub(u32::from(prefix.1)))
+        .unwrap_or(0);
+    u32::from_be_bytes(octets) & mask == u32::from_be_bytes(prefix.0) & mask
 }
 
 /// What `fg-net` is given.
@@ -184,6 +211,12 @@ pub struct Net {
     reclaimed: Vec<u32>,
     /// New connections refused because every place was busy.
     refused: u64,
+    /// New connections refused for their source address or the listener's
+    /// rate.
+    outside: u64,
+    limited: u64,
+    /// Each listener's rate window: its start and the connections taken.
+    windows: Vec<(Millis, u32)>,
 }
 
 /// An endpoint in `ferrgate-proto`'s terms.
@@ -242,6 +275,7 @@ impl Net {
         let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
         let _ = stack.set_up(interface, true);
         let listening = plan.listeners.iter().map(|_| None).collect();
+        let windows = plan.listeners.iter().map(|_| (0, 0)).collect();
         Ok(Net {
             stack,
             interface,
@@ -254,6 +288,9 @@ impl Net {
             clock: 0,
             reclaimed: Vec::new(),
             refused: 0,
+            outside: 0,
+            limited: 0,
+            windows,
         })
     }
 
@@ -387,6 +424,22 @@ impl Net {
                     continue;
                 };
                 let peer = endpoint(remote);
+                if let Some(prefix) = listener.allow_from
+                    && !inside(&peer, prefix)
+                {
+                    // Not from the deploy network: closed before any byte
+                    // of it is read.
+                    self.outside = self.outside.saturating_add(1);
+                    self.stack.close(socket);
+                    continue;
+                }
+                if let Some(rate) = listener.rate
+                    && !self.within_rate(at, rate)
+                {
+                    self.limited = self.limited.saturating_add(1);
+                    self.stack.close(socket);
+                    continue;
+                }
                 let (all, from) = self.counts(at, &peer.address);
                 let full = all >= listener.max_connections;
                 if (full || from >= listener.max_per_address)
@@ -630,6 +683,30 @@ impl Net {
     /// The connections closed to admit new clients since last asked.
     pub fn reclaimed(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.reclaimed)
+    }
+
+    /// Whether listener `at` may take one more connection in its rate
+    /// window, counting it if so.
+    fn within_rate(&mut self, at: usize, rate: u32) -> bool {
+        let clock = self.clock;
+        let Some(window) = self.windows.get_mut(at) else {
+            return false;
+        };
+        if clock.saturating_sub(window.0) >= RATE_WINDOW || window.1 == 0 {
+            *window = (clock, 0);
+        }
+        if window.1 >= rate {
+            return false;
+        }
+        window.1 = window.1.saturating_add(1);
+        true
+    }
+
+    /// How many new connections were refused for their source address, and
+    /// for a listener's rate.
+    #[must_use]
+    pub const fn kept_out(&self) -> (u64, u64) {
+        (self.outside, self.limited)
     }
 
     /// How many new connections were refused, every place busy.

@@ -28,6 +28,8 @@ fn listener(port: u16) -> Listener {
         max_per_address: 2,
         backlog: 8,
         idle: 15_000,
+        allow_from: None,
+        rate: None,
     }
 }
 
@@ -82,6 +84,9 @@ struct World {
     now: Millis,
     http: BTreeMap<u32, Connection>,
     bundle: Vec<u8>,
+    /// Connections handed to fg-http's code, and the bytes it read.
+    handed: usize,
+    read: usize,
 }
 
 impl World {
@@ -105,6 +110,8 @@ impl World {
             now: 1,
             http: BTreeMap::new(),
             bundle: build(&sources).unwrap(),
+            handed: 0,
+            read: 0,
         }
     }
 
@@ -145,6 +152,7 @@ impl World {
         while let Some(accepted) = self.net.accept() {
             self.http
                 .insert(accepted.connection, Connection::new(Options::default()));
+            self.handed += 1;
             moved = true;
         }
         let digest = ferrix_sha256::digest(&self.bundle);
@@ -165,6 +173,7 @@ impl World {
             let mut buffer = [0_u8; 4096];
             match self.net.read(id, &mut buffer) {
                 Read::Bytes(length) => {
+                    self.read += length;
                     let mut out = Vec::new();
                     let connection = self.http.get_mut(&id).unwrap();
                     let after = connection.receive(
@@ -335,6 +344,8 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
         max_connections: 64,
         max_per_address: 16,
         backlog: 32,
+        allow_from: None,
+        rate: None,
     }];
     let mut world = World::with(plan);
     let left: Vec<SocketId> = (0..16).map(|_| world.connect(80)).collect();
@@ -533,4 +544,93 @@ fn an_upstream_that_refuses_fails_its_connection() {
     pump(&mut net, &mut up, link, &mut now);
     assert_eq!(net.connected(), Some((id, None)));
     assert_eq!(net.open(), 0);
+}
+
+/// The admin listener's case (`docs/LIVE-CONTENT.md`, 12100 Q4): a client
+/// outside `allow_from` is closed at accept. fg-http's code is never handed
+/// the connection and reads none of its bytes.
+#[test]
+fn a_client_outside_the_allowed_range_is_refused_before_a_byte_is_read() {
+    let mut plan = plan();
+    plan.steered.push(9180);
+    plan.listeners.push(Listener {
+        allow_from: Some(([10, 8, 0, 0], 24)),
+        ..listener(9180)
+    });
+    let mut world = World::with(plan);
+    let socket = world.connect(9180);
+    let _ = world.client.send(
+        socket,
+        b"PUT /.well-known/ferrgate/bundle HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nFGUP",
+        None,
+        world.now,
+    );
+    world.settle();
+    assert_eq!(world.handed, 0, "fg-http was handed the connection");
+    assert_eq!(world.read, 0, "a byte of it was read");
+    assert_eq!(world.net.kept_out(), (1, 0));
+    assert_eq!(world.net.open(), 0);
+    assert!(world.drain(socket).is_empty());
+    // The public listener is not affected.
+    let public = world.connect(80);
+    world.client.send(public, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now).unwrap();
+    world.settle();
+    assert!(String::from_utf8(world.drain(public)).unwrap().starts_with("HTTP/1.1 200 OK"));
+    assert_eq!(world.handed, 1);
+}
+
+/// Its control: the same client inside the range is handed on and read.
+#[test]
+fn a_client_inside_the_allowed_range_is_handed_on() {
+    let mut plan = plan();
+    plan.steered.push(9180);
+    plan.listeners.push(Listener {
+        allow_from: Some(([10, 0, 2, 0], 24)),
+        ..listener(9180)
+    });
+    let mut world = World::with(plan);
+    let socket = world.connect(9180);
+    world.client.send(socket, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now).unwrap();
+    world.settle();
+    assert_eq!(world.handed, 1);
+    assert!(world.read > 0);
+    assert_eq!(world.net.kept_out(), (0, 0));
+    assert!(String::from_utf8(world.drain(socket)).unwrap().starts_with("HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn a_rate_limited_listener_takes_so_many_connections_per_window() {
+    let mut plan = plan();
+    plan.listeners[0].rate = Some(2);
+    plan.listeners[0].max_per_address = 4;
+    let mut world = World::with(plan);
+    let _first = world.connect(80);
+    let _second = world.connect(80);
+    let third = world.connect(80);
+    world.settle();
+    assert_eq!(world.handed, 2);
+    assert_eq!(world.net.kept_out(), (0, 1));
+    assert!(world.client.send(third, b"x", None, world.now).is_err() || world.drain(third).is_empty());
+    // A window later, one more is taken.
+    world.now += RATE_WINDOW;
+    let _fourth = world.connect(80);
+    world.settle();
+    assert_eq!(world.handed, 3);
+}
+
+#[test]
+fn a_prefix_holds_its_addresses_and_no_other() {
+    let at = |a: [u8; 4]| ferrgate_proto::Endpoint {
+        address: [a[0], a[1], a[2], a[3], 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        v6: false,
+        port: 1,
+    };
+    assert!(inside(&at([10, 8, 0, 7]), ([10, 8, 0, 0], 24)));
+    assert!(inside(&at([10, 8, 0, 255]), ([10, 8, 0, 0], 24)));
+    assert!(!inside(&at([10, 8, 1, 7]), ([10, 8, 0, 0], 24)));
+    assert!(!inside(&at([10, 0, 2, 2]), ([10, 8, 0, 8], 32)));
+    assert!(inside(&at([10, 8, 0, 8]), ([10, 8, 0, 8], 32)));
+    assert!(inside(&at([192, 0, 2, 1]), ([0, 0, 0, 0], 0)));
+    let v6 = ferrgate_proto::Endpoint { v6: true, ..at([10, 8, 0, 7]) };
+    assert!(!inside(&v6, ([10, 8, 0, 0], 24)));
 }

@@ -5,7 +5,7 @@
 //! and the service stays down after its restarts.
 //!
 //! What the image grants ferrgate is fixed here until the platform says it
-//! (NS-6a's steered ports, NS-5a's promise): TCP 80 and 443, and a unit's
+//! (NS-6a's steered ports, NS-5a's promise): TCP 80, 443 and 9180 (the admin listener's, `docs/LIVE-CONTENT.md`), and a unit's
 //! 32 MiB.
 
 use alloc::format;
@@ -17,7 +17,7 @@ use ferrgate_fgconf::plan::{Grants, Plan, ServiceKind, read};
 use ferrgate_fgconf::toml::parse;
 
 /// The ports steered to ferrgate, until NS-6a's grant says them.
-pub const STEERED: [u16; 2] = [80, 443];
+pub const STEERED: [u16; 3] = [80, 443, 9180];
 /// A unit's promise, bytes: its row's `limit_bytes`.
 pub const PROMISE: u64 = 33_554_432;
 /// The longest configuration read.

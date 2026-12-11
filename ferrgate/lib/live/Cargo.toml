@@ -1,0 +1,17 @@
+[package]
+name = "ferrgate-live"
+description = "Live signed site updates (T-A1): the delegation from the release key to a content key, the signed envelope around a site bundle, and their verification"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-bundle.workspace = true
+ferrgate-crypto.workspace = true
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
+
+[dev-dependencies]
+ferrgate-keys = { workspace = true, features = ["test-source"] }
+ferrgate-provider-a.workspace = true
