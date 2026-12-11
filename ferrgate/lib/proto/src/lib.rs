@@ -47,6 +47,12 @@ pub struct Name {
 }
 
 impl Name {
+    /// The empty name: no SNI.
+    pub const EMPTY: Name = Name {
+        bytes: [0; NAME_MAX],
+        length: 0,
+    };
+
     /// `text` as a name, if it is one.
     #[must_use]
     pub fn new(text: &[u8]) -> Option<Name> {

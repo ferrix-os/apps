@@ -17,6 +17,9 @@ path = "src/lib.rs"
 ferrgate-bundle.workspace = true
 ferrgate-files.workspace = true
 ferrgate-http1.workspace = true
+ferrgate-proto.workspace = true
+ferrgate-ring.workspace = true
 
 [dev-dependencies]
+ferrgate-stage.workspace = true
 ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
