@@ -137,7 +137,7 @@ impl Wire {
                     answer.extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
                     continue;
                 }
-                Ok(_) if pending.is_empty() => break,
+                Ok(_) if pending.is_empty() && self.established(socket) => break,
                 Ok(_) | Err(Error::WouldBlock) => {}
                 // Refused or reset: no answer will come.
                 Err(_) => break,
@@ -172,7 +172,8 @@ impl Wire {
                 break;
             }
             let mut outgoing = core::mem::take(&mut client.outgoing);
-            open |= self.send(socket, &mut outgoing);
+            let _ = self.send(socket, &mut outgoing);
+            open |= self.established(socket);
             client.outgoing = outgoing;
             match self.stack.recv(socket, &mut chunk, false) {
                 Ok(received) if received.bytes > 0 => {
@@ -266,7 +267,8 @@ impl Wire {
             return true;
         }
         let mut outgoing = core::mem::take(&mut client.outgoing);
-        session.open |= self.send(session.socket, &mut outgoing);
+        let _ = self.send(session.socket, &mut outgoing);
+        session.open |= self.established(session.socket);
         client.outgoing = outgoing;
         let result = match self.stack.recv(session.socket, chunk, false) {
             Ok(received) if received.bytes > 0 => {
@@ -291,6 +293,17 @@ impl Wire {
             }
             None => false,
         }
+    }
+
+    /// Whether `socket` is established: ferrix-net reads a connecting
+    /// socket as ended (and takes bytes to send on one), so an end counts
+    /// only once this holds (d11f-tr-4: two of three concurrent sessions
+    /// taken as closed in 53 ms).
+    fn established(&self, socket: SocketId) -> bool {
+        // Writable once established; a hangup only after it (never in
+        // SYN_SENT, as ferrix-net reports it).
+        let ready = self.stack.readiness(socket);
+        ready.writable || ready.hangup
     }
 
     /// A TCP connection being opened to the server's `port`.
