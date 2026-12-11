@@ -201,3 +201,17 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   TPM until Ferrix's NS-13 key store exists. A test client unit offering `X25519MLKEM768` alone, the
   test leaf pinned, GETs the bundle's page; one offering classical X25519 alone is refused. The app
   test `https` runs the six units (`tests/tls.rows.toml`).
+* 2026-12-11, the seventh piece (d11f, same branch): the reverse proxy in the service. `fg-http` hands
+  a request for the proxied route (`/app/`) to `fg-proxy` (`proc/proxy-unit`) on their channel: the
+  client's peer and the request's head written again from `fg-http`'s canonical reading, never the
+  client's bytes; `fg-proxy` reads it again with the strict parser and answers with the client's
+  whole response, made by d11t's `ferrgate-proxy`. `fg-proxy` has no socket: it asks `fg-net` for
+  each upstream connection with `Connect` on its `sock` link, and `fg-net` opens it only to the
+  plan's upstreams, on an uplink with a fixed address until netd routes outbound connections. In
+  the MVP `fg-http` waits for each proxied answer as it waits for `fg-files`, and `fg-proxy` closes
+  each upstream connection after its request; a body on the proxied route is 413 until the channel
+  carries one. The app test `proxy-https` runs eight units (`tests/proxy.rows.toml`).
+* `Date` (RFC 9110 §6.6.1): an origin server without a clock it can trust to be reasonably accurate
+  must not send `Date`. Under `max` a unit's realtime read is refused (d11f-https-2), so `fg-http`
+  and `fg-proxy` write their responses with `HttpDate::NO_CLOCK` and send no `Date` until the
+  platform gives units a trusted clock; the coordinator has raised the clock with the platform.
