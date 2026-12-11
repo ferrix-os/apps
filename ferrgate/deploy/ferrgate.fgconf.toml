@@ -1,0 +1,38 @@
+# ferrgate's deployment configuration (docs/CONFIG.md) as the MVP's [service] hands it, sealed, to
+# fg-net, fg-tls, fg-http, fg-files and fg-proxy (app.toml's `config` data image, Ferrix's NS-5a).
+# Until a deployment writes its own, it says what the `https` test's does: ports 80 and 443, the
+# chain handed as `chain` (a public file), the key the key holder holds by id, the site bundle
+# built into fg-files by its digest (MVP-STATUS.md §3).
+
+[ferrgate]
+version = 1
+
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+redirect_to_https = true
+max_connections = 64
+max_connections_per_ip = 16
+
+[[listener]]
+name = "https"
+address = "0.0.0.0:443"
+tls = true
+max_connections = 64
+max_connections_per_ip = 16
+
+[[certificate]]
+name = "site"
+hosts = ["ferrgate.test"]
+chain = "chain.pem"
+key = "test-key"
+
+[[service]]
+name = "files"
+kind = "static"
+digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
+
+[[router]]
+name = "site"
+rule = { host = ["ferrgate.test"] }
+service = "files"
