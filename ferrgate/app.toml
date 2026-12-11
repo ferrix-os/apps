@@ -34,10 +34,13 @@ host-tests = true
 
 # fg-super started from the shell runs its self-test: a bundle built in
 # memory and checked by its digest, requests answered by fg-http's and
-# fg-files' code over it, every check's line, then PASS.
+# fg-files' code over it, every check's line, then PASS. Under present too:
+# there a shell program's native calls reach the kernel's own handlers, so
+# its VMO ring check shows the ring layer on shared mappings, which a linuxd
+# region under max cannot.
 [[test]]
 name = "start"
 guest = "/sbin/ferrgate"
 expect = ["ferrgate[super]: self-test get-index-from-the-bundle", "ferrgate[super]: self-test PASS"]
-profiles = ["max"]
+profiles = ["max", "present"]
 memory = "2048"
