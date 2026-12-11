@@ -18,6 +18,7 @@ extern crate alloc;
 
 pub mod endpoint;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use ferrgate_files::{Fetch, Fetched, Files};
@@ -178,7 +179,6 @@ impl Connection {
         } else {
             Persist::KeepAlive
         };
-        let head_only = head.method == Method::Head;
         let start = out.len();
         let route = self.routed(head, site, date, persist, out);
         if let Some(route) = route {

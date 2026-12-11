@@ -26,7 +26,6 @@ pub struct Answer {
     pub control: Vec<Message>,
 }
 
-/// `fg-http`'s connections, as the rings carry them.
 /// An open connection: its requests, and what its `Opened` said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Open {
@@ -37,6 +36,7 @@ struct Open {
     redirect: bool,
 }
 
+/// `fg-http`'s connections, as the rings carry them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     options: Options,
