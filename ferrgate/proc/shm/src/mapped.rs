@@ -58,6 +58,25 @@ impl Region {
         Ok(Region { vmo, words })
     }
 
+    /// Map `vmo`'s first `bytes` (whole pages) read-only: a sealed data
+    /// file, whose rights allow no writing.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Size`] or [`Error::Kernel`].
+    pub fn map_read(vmo: &Vmo<Kernel>, bytes: usize) -> Result<&'static [u8], Error> {
+        if bytes == 0 || bytes.checked_rem(PAGE) != Some(0) {
+            return Err(Error::Size);
+        }
+        let at = vmo
+            .map(None, bytes, Protection::Read, 0)
+            .map_err(|_| Error::Kernel)?;
+        // SAFETY: the kernel mapped `bytes` bytes at `at` read-only for this
+        // process's life (never unmapped); the VMO is sealed, so nothing
+        // writes them while this slice lives.
+        Ok(unsafe { core::slice::from_raw_parts(at as *const u8, bytes) })
+    }
+
     /// Its words, for [`ferrgate_ring::Shared`].
     #[must_use]
     pub const fn words(&self) -> &'static [AtomicU64] {

@@ -163,3 +163,23 @@ fn every_prefix_of_a_bundle_is_refused_never_a_panic() {
         assert!(opened_after(&bytes[..length]).is_err(), "{length}");
     }
 }
+
+#[test]
+fn a_bundle_in_whole_pages_has_its_own_length() {
+    let sources = vec![Source {
+        path: "index.html".into(),
+        content_type: "text/html".into(),
+        contents: b"<h1>x</h1>".to_vec(),
+    }];
+    let bytes = build(&sources).unwrap();
+    let mut paged = bytes.clone();
+    paged.resize(4096, 0);
+    assert_eq!(length(&paged), Some(bytes.len()));
+    assert_eq!(length(&bytes), Some(bytes.len()));
+    assert_eq!(
+        length(&bytes[..bytes.len().saturating_sub(1)]),
+        None,
+        "a length past the bytes"
+    );
+    assert_eq!(length(&[0; 4096]), None, "no header");
+}

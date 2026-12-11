@@ -29,8 +29,11 @@ ferrgate-pathrules.workspace = true
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
+ferrgate-shm.workspace = true
 ferrgate-unit.workspace = true
 
+# The test site's bundle, built for the host test that holds the packaged
+# tests/site.fgb to it; the program maps the bundle it is handed.
 [build-dependencies]
 ferrgate-bundle-tool = { path = "../../tools/bundle" }
 

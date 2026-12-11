@@ -1,8 +1,9 @@
 //! `fg-files` (`docs/PROCESSES.md` §4.1): a unit of the service that answers
 //! `fg-http`'s fetches from the sealed bundle, on its `files` link, and holds
-//! nothing else: no network, no key. Its bundle is checked once, at start,
-//! by the digest the plan's static service names (the configuration handed
-//! to it): a bundle that is not the plan's is never served. Every segment of
+//! nothing else: no network, no key. Its bundle is the sealed data file
+//! handed to it after the configuration (ledger 11576 M2), mapped read-only
+//! and checked once, at start, by the digest the plan's static service
+//! names: a bundle that is not the plan's is never served. Every segment of
 //! every fetch is checked again here.
 
 #![no_std]
@@ -21,9 +22,8 @@ use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
-/// The test site's bundle, built by the host's bundle builder, until a data
-/// image hands it (Ferrix's NS-5a).
-static SITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/site.fgb"));
+/// The most bytes of a bundle mapped.
+const MOST_BUNDLE: usize = 268_435_456;
 
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut unit = match Unit::start(bootstrap) {
@@ -44,7 +44,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-files: no `files` link");
         return 2;
     };
-    let Ok(bundle) = Bundle::open(SITE, &digest) else {
+    let Some(site) = handed_bundle(&unit) else {
+        return 3;
+    };
+    let Ok(bundle) = Bundle::open(site, &digest) else {
         ferrix_rt::notice!("fg-files: the bundle is not the plan's, or its shape is wrong");
         return 3;
     };
@@ -79,4 +82,33 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         }
     }
+}
+
+/// The bundle: the sealed data file handed after the configuration, mapped
+/// read-only, cut to the length its header says (the rest of its last page
+/// is zero).
+fn handed_bundle(unit: &Unit) -> Option<&'static [u8]> {
+    let Some(file) = unit.handed.get(1) else {
+        ferrix_rt::notice!("fg-files: no bundle was handed to it");
+        return None;
+    };
+    let size = file
+        .size()
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|&size| size > 0 && size <= MOST_BUNDLE)?;
+    let Ok(pages) = ferrgate_shm::Region::map_read(file, size) else {
+        ferrix_rt::notice!("fg-files: the bundle did not map read-only");
+        return None;
+    };
+    let Some(length) = ferrgate_bundle::length(pages) else {
+        ferrix_rt::notice!("fg-files: the handed file is not a bundle");
+        return None;
+    };
+    let (bundle, rest) = pages.split_at_checked(length)?;
+    if rest.iter().any(|&byte| byte != 0) {
+        ferrix_rt::notice!("fg-files: bytes after the bundle");
+        return None;
+    }
+    Some(bundle)
 }

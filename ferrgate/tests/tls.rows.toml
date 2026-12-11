@@ -16,7 +16,7 @@ app = "ferrgate"
 reserve_pages = 1024
 limit_bytes = 33554432
 restarts = 2
-handed = [{ path = "usr/lib/ferrgate/test/https.toml", kind = "data" }]
+handed = [{ path = "usr/lib/ferrgate/test/https.toml", kind = "data" }, { path = "usr/lib/ferrgate/test/site.fgb", kind = "data" }]
 
 [[partition]]
 name = "http"

@@ -119,6 +119,14 @@ source = "folder"
 to = "usr/lib/ferrgate/test/proxy.toml"
 mode = "644"
 
+# The test site's bundle (tests/site, built by tools/bundle; a host test
+# holds it to the build's), handed to fg-files as a sealed data file.
+[[package.files]]
+from = "tests/site.fgb"
+source = "folder"
+to = "usr/lib/ferrgate/test/site.fgb"
+mode = "644"
+
 # The test certificate chain (proc/tls/tests/data's leaf and CA), handed to
 # fg-tls as a public file: no secret, no digest in the row.
 [[package.files]]

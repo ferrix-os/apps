@@ -153,6 +153,7 @@ dependencies = [
  "ferrgate-bundle-tool",
  "ferrgate-heap",
  "ferrgate-pathrules",
+ "ferrgate-shm",
  "ferrgate-unit",
  "ferrix-rt",
  "ferrix-sha256",

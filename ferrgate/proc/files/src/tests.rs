@@ -258,3 +258,13 @@ fn the_test_configurations_name_the_test_sites_bundle() {
         );
     }
 }
+
+#[test]
+fn the_packaged_bundle_is_the_one_built_from_the_test_site() {
+    let built: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/site.fgb"));
+    let packaged: &[u8] = include_bytes!("../../../tests/site.fgb");
+    assert_eq!(
+        packaged, built,
+        "tests/site.fgb is stale: rebuild it from tests/site"
+    );
+}

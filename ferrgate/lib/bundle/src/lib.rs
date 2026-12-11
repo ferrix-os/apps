@@ -300,6 +300,32 @@ impl Out {
     }
 }
 
+/// The length of the bundle at the start of `bytes`, as its header says
+/// (its data region ends it), for a bundle handed in whole pages whose rest
+/// is zero. `None` for anything that is not a bundle's header, or a length
+/// past `bytes`.
+#[must_use]
+pub fn length(bytes: &[u8]) -> Option<usize> {
+    let header = bytes.get(..HEADER)?;
+    if header.get(..8) != Some(MAGIC.as_slice()) {
+        return None;
+    }
+    let end = [(16_usize, None), (24, Some(32)), (40, Some(48))]
+        .into_iter()
+        .map(|(offset, length)| {
+            let start = usize_at(header, offset)?;
+            let size = match length {
+                Some(at) => usize_at(header, at)?,
+                None => usize::try_from(u32_at(header, 12)?)
+                    .ok()?
+                    .checked_mul(ENTRY)?,
+            };
+            start.checked_add(size)
+        })
+        .try_fold(HEADER, |most, end| Some(most.max(end?)))?;
+    (end <= bytes.len()).then_some(end)
+}
+
 /// Build a bundle of `files`, in any order: they are checked and sorted by
 /// path. Its digest is `ferrix_sha256::digest` of what this returns.
 ///
