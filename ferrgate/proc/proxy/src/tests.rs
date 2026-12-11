@@ -13,7 +13,7 @@ use crate::exchange::{ClientSide, Exchange, Outcome, Timeouts, Wait, Why};
 use crate::forward::Client;
 use crate::pool::{ConnectionId, Pool, Take};
 use crate::request::{BodyError, BodyWriter, Upstream, write_head};
-use crate::response::{BodyFraming, Event, ResponseParser, UpstreamRefusal};
+use crate::response::{BodyFraming, Event, UpstreamRefusal};
 
 /// The canonical head of a request, through fg-http's parser.
 fn head(request: &[u8]) -> RequestHead {
@@ -319,20 +319,26 @@ fn the_clients_response_is_ferrgates_head_with_the_upstreams_fields() {
             close_client: false
         }
     );
-    let text = text(&out);
-    assert!(text.starts_with("HTTP/1.1 200 OK\r\ndate: "), "{text}");
-    assert!(!text.contains("nginx") && !text.contains("PHP"), "{text}");
+    let relayed = text(&out);
     assert!(
-        text.contains("x-frame-options: SAMEORIGIN\r\n"),
+        relayed.starts_with("HTTP/1.1 200 OK\r\ndate: "),
+        "{relayed}"
+    );
+    assert!(
+        !relayed.contains("nginx") && !relayed.contains("PHP"),
+        "{relayed}"
+    );
+    assert!(
+        relayed.contains("x-frame-options: SAMEORIGIN\r\n"),
         "the upstream's own value stands"
     );
     assert!(
-        text.contains("strict-transport-security: "),
+        relayed.contains("strict-transport-security: "),
         "added where missing"
     );
     assert!(
-        text.contains("transfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n"),
-        "{text}"
+        relayed.contains("transfer-encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n"),
+        "{relayed}"
     );
 
     // To an HTTP/1.0 client, a body of unknown length runs to the close.
@@ -347,9 +353,9 @@ fn the_clients_response_is_ferrgates_head_with_the_upstreams_fields() {
             close_client: true
         }
     );
-    let text = text(&out);
-    assert!(text.contains("connection: close\r\n\r\nall"), "{text}");
-    assert!(!text.contains("transfer-encoding"), "{text}");
+    let closed = text(&out);
+    assert!(closed.contains("connection: close\r\n\r\nall"), "{closed}");
+    assert!(!closed.contains("transfer-encoding"), "{closed}");
 }
 
 #[test]
