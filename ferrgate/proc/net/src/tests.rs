@@ -586,3 +586,52 @@ fn an_outbox_gives_its_bytes_back_in_order() {
     expected.extend_from_slice(&long);
     assert_eq!(out, expected);
 }
+
+/// FG-F3: a client that reuses its port while the server still holds the
+/// last connection on it in TIME_WAIT (the server closes first: `Connection:
+/// close`, so fg-net's side waits 60 s) must be served. Some 1 in 70 of the
+/// soak row's sequential connections, and 14 in 400 on the N150 through its
+/// relay, picked such a port: the SYN was answered with an ACK and the wait
+/// restarted, and the client never connected ("tcp never open").
+#[test]
+fn a_new_connection_from_a_port_the_server_holds_in_time_wait_is_served() {
+    let mut world = World::new();
+    let port = 40_123;
+    for round in 0..2 {
+        let socket = world.client.open_tcp(Family::V4);
+        world
+            .client
+            .bind(
+                socket,
+                Endpoint::new(IpAddress::V4(Ipv4::new(CLIENT)), port),
+            )
+            .unwrap();
+        let _ = world.client.connect(
+            socket,
+            Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), 80),
+            world.now,
+        );
+        world.settle();
+        world
+            .client
+            .send(
+                socket,
+                b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n",
+                None,
+                world.now,
+            )
+            .unwrap_or_else(|error| {
+                panic!("round {round}: the connection never opened: {error:?}")
+            });
+        world.settle();
+        let answer = String::from_utf8(world.drain(socket)).unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK"),
+            "round {round}: {answer}"
+        );
+        // The server closed first; the client closes its end too.
+        world.client.close(socket);
+        world.settle();
+        world.now += 1_000;
+    }
+}
