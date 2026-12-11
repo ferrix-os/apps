@@ -36,6 +36,8 @@ const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
 const CONNECTIONS: u32 = 1000;
 /// Idle connections held throughout.
 const HELD: usize = 20;
+/// The demo site's page, which every answer must carry.
+const PAGE: &[u8] = b"<title>ferrgate: Ferrix's web server</title>";
 /// The request.
 const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n";
 /// Clients that read nothing, opened together ten times.
@@ -118,7 +120,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         }
         if at % 100 == 50 {
             // Fourteen at once, each asking for some 2 MiB and reading none.
-            let mut readers: alloc::vec::Vec<Client> = (0..FLOODERS).filter_map(|_| client()).collect();
+            let mut readers: alloc::vec::Vec<Client> =
+                (0..FLOODERS).filter_map(|_| client()).collect();
             flooded = flooded.saturating_add(
                 u32::try_from(wire.flood(&mut readers, PIPELINED, 1000, 3_000)).unwrap_or(0),
             );
@@ -128,7 +131,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             continue;
         };
         match wire.get_tls(&mut asker, REQUEST) {
-            Ok(answer) if ferrgate_test_client::verdict(&answer).served() => {
+            Ok(answer)
+                if ferrgate_test_client::verdict(&answer).status == "HTTP/1.1 200 OK"
+                    && answer.windows(PAGE.len()).any(|window| window == PAGE) =>
+            {
                 served = served.saturating_add(1);
             }
             Ok(answer) => {
