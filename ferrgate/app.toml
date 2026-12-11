@@ -360,6 +360,8 @@ service = "tests/keys-tpm.service.toml"
 # pair. The key holder is fg-keys, its key sealed in the platform's TPM slot 0 (Ferrix's
 # TPM-SEALED-KEYS.md): its first start generates it and prints its certificate request, and it
 # serves fg-tls once `chain` is a chain for that request. The site bundle is the tests' until a
+# serves fg-tls once `chain` is a chain for that request. fg-proxy serves the demo's proxied route
+# (deploy/ferrgate.fgconf.toml: /app/ to an upstream on the LAN). The site bundle is the tests' until a
 # deployment's.
 [service]
 restart = "up-to 2"
@@ -388,6 +390,13 @@ handed = ["config", "chain", "update-key", "approval"]
 [[service.unit]]
 name = "http"
 image = "usr/lib/ferrgate/fg-http"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "proxy"
+image = "usr/lib/ferrgate/fg-proxy"
 promise = "4MiB"
 limit = "32MiB"
 handed = ["config"]
@@ -465,6 +474,16 @@ name = "keys"
 from = "http"
 to = "files"
 name = "files"
+
+[[service.link]]
+from = "http"
+to = "proxy"
+name = "proxy"
+
+[[service.link]]
+from = "proxy"
+to = "net"
+name = "sock"
 
 
 # fg-keys's key, sealed in the platform's TPM: its `tpm0` link to slot 0.
