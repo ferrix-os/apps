@@ -309,10 +309,22 @@ impl Wire {
         ready.writable || ready.hangup
     }
 
-    /// Open `count` connections to port 443 and leave them idle: a client
-    /// holding places, as one that would deny service to the rest.
+    /// Hold `count` connections to port 443 open and idle, opening again
+    /// those the server closed: a client holding places, as one that would
+    /// deny service to the rest.
     pub fn hold(&mut self, count: usize) {
-        for _ in 0..count {
+        // Those the server closed are opened again: the places stay held.
+        let mut kept = Vec::new();
+        for socket in core::mem::take(&mut self.held) {
+            let ready = self.stack.readiness(socket);
+            if ready.hangup || ready.error {
+                self.stack.close(socket);
+            } else {
+                kept.push(socket);
+            }
+        }
+        self.held = kept;
+        while self.held.len() < count {
             let socket = self.connect(443);
             self.held.push(socket);
         }

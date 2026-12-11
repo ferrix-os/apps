@@ -362,9 +362,9 @@ fn a_handshake_not_finished_in_time_is_closed() {
     stage.tick(1_000, &mut out);
     accept(&mut stage);
     let mut out = Out::default();
-    stage.tick(1_000 + super::HANDSHAKE_MS - 1, &mut out);
+    stage.tick(1_000 + 9_999, &mut out);
     assert!(out.to_network.is_empty(), "not yet");
-    stage.tick(1_000 + super::HANDSHAKE_MS, &mut out);
+    stage.tick(1_000 + 10_000, &mut out);
     assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
     assert_eq!(stage.refused.len(), 1);
 }

@@ -107,9 +107,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // marker): one ask of each kind in turn, after the page, every 2 s, so
     // each line comes again every 8 s and stays under the limit.
     for ask in 0..ASKS {
-        // From the third ask, 20 idle connections held open (past the
-        // per-address cap of 16): ferrgate must still serve new clients.
-        if ask == 2 {
+        // From the third ask, 20 idle connections held open, those closed
+        // opened again (past the per-address cap of 16): ferrgate must still
+        // serve new clients.
+        if ask >= 2 {
             wire.hold(HELD);
         }
         let served = hybrid(&mut wire, ask);
