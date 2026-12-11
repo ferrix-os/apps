@@ -150,7 +150,11 @@ name = "ferrgate-files"
 version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
+ "ferrgate-bundle-tool",
+ "ferrgate-heap",
  "ferrgate-pathrules",
+ "ferrgate-unit",
+ "ferrix-rt",
  "ferrix-sha256",
 ]
 
@@ -199,10 +203,13 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
  "ferrgate-files",
+ "ferrgate-heap",
  "ferrgate-http1",
  "ferrgate-proto",
  "ferrgate-ring",
  "ferrgate-stage",
+ "ferrgate-unit",
+ "ferrix-rt",
  "ferrix-sha256",
 ]
 
@@ -236,10 +243,14 @@ name = "ferrgate-net"
 version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
+ "ferrgate-heap",
  "ferrgate-http",
  "ferrgate-http1",
  "ferrgate-proto",
+ "ferrgate-ring",
+ "ferrgate-unit",
  "ferrix-net",
+ "ferrix-rt",
  "ferrix-sha256",
 ]
 
@@ -309,6 +320,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-test-client"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-heap",
+ "ferrgate-unit",
+ "ferrix-net",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-tls"
 version = "0.1.0"
 dependencies = [
@@ -327,6 +348,16 @@ dependencies = [
  "ferrgate-crypto",
  "rustls",
  "zeroize",
+]
+
+[[package]]
+name = "ferrgate-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-proto",
+ "ferrgate-ring",
+ "ferrgate-shm",
+ "ferrix-rt",
 ]
 
 [[package]]
