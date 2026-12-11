@@ -107,11 +107,11 @@ proxy channel against hostile messages, fgconf's schema and refusals.
     1 MiB asks for exactly 2 MiB and fails whatever the unit's limit.
   * A client that asks and reads nothing, or a path that stalls TCP's send queue while answers keep
     coming, reaches that size on one connection.
-* **Fix (apps `wip/d11f-net-oom-2`).** fg-net's `Outbox` holds those bytes as the records they came
-  in:
-  * no allocation is larger than a record;
-  * each connection holds at most `MOST_UNSENT` (1 MiB), and all connections together at most
-    `MOST_UNSENT_ALL` (12 MiB), each taken fallibly;
+* **Fix.** fg-net's `Outbox` holds those bytes in pieces of 16 KiB, filled in order:
+  * a piece is exactly one heap class, so no allocation is larger and the heap held is counted
+    exactly;
+  * each connection's pieces hold at most `MOST_UNSENT` (1 MiB) of the heap, and all connections'
+    at most `MOST_UNSENT_ALL` (8 MiB), each taken fallibly;
   * a connection past either bound, or whose room the heap refuses, is reset (fg-tls or fg-http is
     told `Refused`) instead of fg-net ending. A log line, at most one every 10 s, counts the resets.
 * **Heap reporting.** fg-net now says its heap's use, high water, bytes taken and refused requests
