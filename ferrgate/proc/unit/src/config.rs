@@ -147,7 +147,7 @@ mod tests {
         );
         let inline = PROXY.replacen(
             "key = \"test-key\"",
-            "key = \"-----BEGIN PRIVATE KEY-----\\nMIGHAgEAMBMGByqGSM49\\n-----END PRIVATE KEY-----\"",
+            "key = \"-----BEGIN PRIVATE KEY----- MIGHAgEAMBMGByqGSM49\"",
             1,
         );
         let problems = read_plan(inline.as_bytes()).unwrap_err();
