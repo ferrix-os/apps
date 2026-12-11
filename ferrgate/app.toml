@@ -78,9 +78,18 @@ from = "fg-test-client"
 to = "usr/lib/ferrgate/test/fg-test-client"
 mode = "755"
 
+# fg-keys, the key holder, its key sealed in the platform's TPM through its
+# `tpm` link: generated and sealed at its first start, unsealed after, and
+# serving fg-tls once the handed chain's leaf carries it (the deployment's
+# `keys` unit below, and the app test `keys-tpm`).
+[[package.files]]
+from = "fg-keys"
+to = "usr/lib/ferrgate/fg-keys"
+mode = "755"
+
 # Test images' programs, for the app test `https`: its client over TLS 1.3,
-# and the key holder with the host tests' public test key (in a test TPM)
-# until Ferrix's NS-13 key store exists. Never a deployment's.
+# and the key holder with the host tests' public test key (in a test TPM in
+# memory), whose chain the tests' certificate is. Never a deployment's.
 [[package.files]]
 from = "fg-test-client-tls"
 to = "usr/lib/ferrgate/test/fg-test-client-tls"
@@ -89,6 +98,13 @@ mode = "755"
 [[package.files]]
 from = "fg-keys-test"
 to = "usr/lib/ferrgate/test/fg-keys-test"
+mode = "755"
+
+# A test image's program, for the app test `keys-tpm`: a unit in fg-tls's
+# place on fg-keys's `keys` link. Never a deployment's.
+[[package.files]]
+from = "fg-test-keys-asker"
+to = "usr/lib/ferrgate/test/fg-test-keys-asker"
 mode = "755"
 
 # A test image's program, for the app test `proxy-https`: an upstream with a
@@ -261,11 +277,32 @@ memory = "2048"
 timeout = "600"
 service = "tests/proxy-https.service.toml"
 
+# The key holder's TPM-sealed key under max (Ferrix's TPM-SEALED-KEYS.md): fg-keys
+# with its `tpm` link to slot 0 and the tests' configuration and chain
+# (tests/keys-tpm.service.toml), and a test unit in fg-tls's place on its `keys`
+# link. The row's TPM starts empty, so the service's first start generates a
+# key, seals it in slot 0 and prints its certificate request; the chain's leaf
+# is the test key's, not this one, so fg-keys serves nothing and answers
+# NotReady. The test unit ends the first start after 30 seconds, and the
+# service's second start unseals the same key from slot 0. Each line is said
+# again every five seconds, so the row sees both starts' after the shell
+# starts it.
+[[test]]
+name = "keys-tpm"
+guest = "sleep 70"
+expect = ["fg-keys start 0: waiting for a chain whose leaf carries slot 0's key, generated and sealed at this start, key sha256:", "fg-test-keys-asker start 0: fg-keys refused: no certificate carries the holder's key yet", "fg-test-keys-asker start 0: ending, so that the service starts again", "fg-keys start 1: waiting for a chain whose leaf carries slot 0's key, unsealed at this start, key sha256:", "fg-test-keys-asker start 1: fg-keys refused: no certificate carries the holder's key yet"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+service = "tests/keys-tpm.service.toml"
+
 # ferrgate as a native service (Ferrix's NATIVE-SERVICES-MANIFEST.md §2, NS-5a): the MVP's units,
 # each its own process, as the app tests' rows run them, less the test client and upstream. Ports
 # 80 and 443 and the outbound range are fg-net's; a `net` link boots once Ferrix's NS-6a builds the
-# pair. The key holder is the test one until NS-13's TPM-sealed key (MVP-STATUS.md §3); the site
-# bundle is the tests' until a deployment's.
+# pair. The key holder is fg-keys, its key sealed in the platform's TPM slot 0 (Ferrix's
+# TPM-SEALED-KEYS.md): its first start generates it and prints its certificate request, and it
+# serves fg-tls once `chain` is a chain for that request. The site bundle is the tests' until a
+# deployment's.
 [service]
 restart = "up-to 2"
 
@@ -285,9 +322,10 @@ handed = ["config", "chain"]
 
 [[service.unit]]
 name = "keys"
-image = "usr/lib/ferrgate/test/fg-keys-test"
+image = "usr/lib/ferrgate/fg-keys"
 promise = "4MiB"
 limit = "32MiB"
+handed = ["config", "chain"]
 
 [[service.unit]]
 name = "http"
@@ -376,3 +414,8 @@ name = "proxy"
 from = "proxy"
 to = "net"
 name = "sock"
+
+# fg-keys's key, sealed in the platform's TPM: its `tpm0` link to slot 0.
+[[service.tpm]]
+unit = "keys"
+slot = "0"

@@ -1,0 +1,41 @@
+# The app test `keys-tpm`'s service (Ferrix's NATIVE-SERVICES-MANIFEST.md §7): fg-keys with its
+# `tpm` link to slot 0 (Ferrix's TPM-SEALED-KEYS.md), handed the `https` test's configuration (its
+# certificate's names are the request's) and the test chain (whose leaf is the test key's, never
+# the key fg-keys generates), and a test unit in fg-tls's place on its `keys` link, in this test's
+# image alone. The test unit ends the service's first start after 30 seconds, so that the second
+# start unseals what the first sealed.
+
+[service]
+restart = "up-to 2"
+
+[[service.unit]]
+name = "keys"
+image = "usr/lib/ferrgate/fg-keys"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain"]
+
+[[service.unit]]
+name = "asker"
+image = "usr/lib/ferrgate/test/fg-test-keys-asker"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.image]]
+name = "config"
+file = "usr/lib/ferrgate/test/https.toml"
+kind = "data"
+
+[[service.image]]
+name = "chain"
+file = "usr/lib/ferrgate/test/test-chain.pem"
+kind = "public"
+
+[[service.link]]
+from = "asker"
+to = "keys"
+name = "keys"
+
+[[service.tpm]]
+unit = "keys"
+slot = "0"

@@ -1,0 +1,36 @@
+[package]
+name = "ferrgate-keys-unit"
+description = "fg-keys as a unit of the service: the key holder's key sealed in the platform's TPM through its tpm link (Ferrix's TPM-SEALED-KEYS.md), generated and sealed at its first start and unsealed after, serving fg-tls once the handed chain's leaf carries it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the holder's start over the tpm link, host-tested
+# against a TPM service in memory; the program is native, a unit of the
+# service with its `keys` link from fg-tls and its `tpm<slot>` link to the
+# platform's TPM service.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-keys"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrgate-crypto.workspace = true
+ferrgate-keyproto.workspace = true
+ferrgate-keys.workspace = true
+libcrux-sha2.workspace = true
+zeroize.workspace = true
+# The tpm link's records (Ferrix's src/lib/proto/tpmlink), by relative path
+# as Ferrix's docs/APPS.md §3.2 lets an app reach the tree's libraries.
+ferrix-tpmlink = { path = "../../../../../lib/proto/tpmlink" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true
