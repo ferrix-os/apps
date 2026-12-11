@@ -3,8 +3,9 @@
 What runs under Ferrix's `max` profile today, the gates that showed it, what is stubbed, and what
 remains for the MVP (`PHASES.md` §2.1). Nothing here claims a certified level.
 
-Apps branch `wip/d11f-ferrgate-mvp2`; gated through the main-repo pin branch `wip/d11f-apps-pin-5`
-(never landed). Gate logs: `~/.local/share/ferrix/logs/queue/<tag>.log` on nazuna.
+Apps branch `wip/d11f-ferrgate-mvp3` (on d11t's `wip/d11t-fg-service-3`, whose test service files
+replaced the rows bridge); gated through the main-repo pin branch `wip/d11f-apps-pin-7` on d11t's
+`wip/d11t-ns5a-test-files-2` (never landed). Gate logs: `~/.local/share/ferrix/logs/queue/<tag>.log` on nazuna.
 
 ## 1. What runs under `max`
 
@@ -16,11 +17,16 @@ it as a sealed data file, and refuses to start on any problem in it.
 |---|---|---|
 | `serve` | fg-net, fg-http, fg-files, test client | `GET /` over TCP: 200, the bundle's page |
 | `https` | fg-net, fg-tls, key holder (test), fg-http, fg-files, TLS test client | HTTPS: a TLS 1.3 handshake with X25519MLKEM768 alone, the CertificateVerify signed by the key holder, then 200 and the bundle's page; a classical-only client refused; a misdirected Host 421; an unrouted name 404; port 80 answers 308 to https |
-| `proxy-https` | the `https` units, fg-proxy, a test upstream | `GET /app/hello` over HTTPS, proxied to the upstream as `GET /hello` (`strip_prefix`), ferrgate's forwarding fields alone, the upstream's `Server` and `X-Powered-By` dropped, `x-served-by` set (`headers`) |
+| `proxy-https` | the `https` units, fg-proxy, a test upstream | `GET /app/hello` over HTTPS, proxied to the upstream as `GET /hello` (`strip_prefix`), ferrgate's forwarding fields alone, the upstream's `Server` and `X-Powered-By` dropped, `x-served-by` set (`headers`); a 3000-byte request body carried up whole, a 40000-byte one refused 413 |
 | `start` | fg-super's self-test, shell-started | the bundle and fg-http's and fg-files' code in one process |
 | `tls`, `proxy` | d11t's self-tests, shell-started | TLS 1.3 and the proxy logic in one process each |
 
-Responses carry no `Date`: a unit has no trusted clock under `max` yet (RFC 9110 §6.6.1).
+Responses carry no `Date`: a unit has no trusted clock under `max` yet (RFC 9110 §6.6.1). The
+site bundle is a sealed data file handed to fg-files, mapped read-only and opened only by the
+plan's digest (no bundle is built in). Units sleep on doorbells: a ring's writer sends `Wake` on the
+link, and each unit waits on a port armed on all its links (the platform has no user signal on an
+object; a channel message and `object_wait_async` are its doorbell), with fg-net's stack timers and
+a 1 s ceiling; a GET over HTTPS takes tens of milliseconds (41-92 ms in `d11f-m3-proxy`).
 
 ## 2. Gates (the latest passing run of each, and the controls)
 
@@ -41,6 +47,9 @@ name.
 | `strip_prefix` middleware | `d11f-gp-proxy` | `d11f-ctl-strip` (not stripped: forwarding NOT as sent) |
 | configuration from a handed file, steered ports | `d11f-cf-proxy-2` PASSED | `d11f-cf-ctl` (port 8443: every unit refuses the plan at start) |
 | no `Date` without a clock | host test | `d11f-date-ctl-2` (host) |
+| the bundle as a handed data file | `d11f-m3-serve` PASSED | `d11f-ctl-bundle-2` (a digest the bundle is not: fg-files refuses it) |
+| request bodies on the proxied route | `d11f-m3-proxy` PASSED | `d11f-ctl-body` (body not kept: NOT carried), `d11f-ctl-limit` (limit raised: the 40000-byte body is not refused) |
+| doorbells | `d11f-m3-https-3` PASSED | `d11f-ctl-bell-2` (fg-net rings no bell: a GET took 1024 ms, past 900 ms) |
 | the test-app `rows` hook (main repo, landed at 0173e540e) | `d11f-rows2-check` | `d11f-rows2-ctl-2` (host) |
 
 Host tests (`check-apps`) cover each unit's logic: the fg-net stack end to end with outbound
@@ -57,19 +66,18 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 | steered ports 80 and 443 and a 32 MiB promise, fixed in `proc/unit` | the image's grants | NS-6a, NS-5a |
 | the key holder with the host tests' public test key in a test TPM (`fg-keys-test`) | the key sealed to the platform TPM | NS-13 |
 | the test certificate chain as a public handed file | a deployment's chain | NS-5a's data images |
-| the site bundle built into fg-files (its digest from the plan) | the bundle as a handed data image | NS-5a |
-| test rows through test-app's `rows` hook | the manifest's `[service]` rows | NS-5a (d11t moving them now) |
+| test service files (d11t) beside the deployment `[service]` | a test's own service in its image | NS-5a, landing |
 | no `Date` | a trusted realtime clock for units | the platform (raised by the coordinator) |
-| polling with 10 ms idle waits | ring doorbells | after the MVP |
+| a writer whose records wait for room looks again in 2 ms | a bell from the reader when it frees room | after the MVP |
 
 ## 4. What remains for the MVP
 
-* The rows from the manifest's `[service]` table instead of the `rows` bridge (d11t, on NS-5a).
+* NS-5a's test service files landing (d11t).
 * netd (NS-6a): steered ports, DHCP, outbound routing in place of the test wire, lease and uplink.
 * The TPM-sealed key (NS-13) in place of `fg-keys-test`.
-* The bundle and chain as data images (NS-5a), and a deployment's configuration.
-* Request bodies on the proxied route (413 today), concurrent proxied requests (fg-http waits for
-  each), upstream connection reuse.
+* A deployment's configuration, chain and bundle in place of the test ones.
+* Concurrent proxied requests (fg-http waits for each) and upstream connection reuse; request
+  bodies are buffered whole up to 32 KiB, not streamed.
 * ACME, HTTP/2 and the other phase-2 items of `PHASES.md` are after the MVP, as are the middlewares
   of `ROUTING.md` §4 beyond `headers`, `strip_prefix` and `redirect`.
 * Platform quirk to carry into netd's work: ferrix-net reports a SYN_SENT socket readable and its
