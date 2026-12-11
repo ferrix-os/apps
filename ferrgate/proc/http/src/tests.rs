@@ -428,7 +428,7 @@ fn routed(input: &str, sni: Option<&str>, redirect: bool) -> String {
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             );
-            let _ = connection.answered(
+            let _ = connection.proxy_answer(
                 answer.as_bytes(),
                 false,
                 &here,
