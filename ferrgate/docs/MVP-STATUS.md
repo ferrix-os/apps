@@ -64,7 +64,7 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 | a fixed address (10.0.2.15/24) | netd's DHCP lease (`ADDRESS`) | NS-6a |
 | an `uplink` wire with a fixed address, a test upstream unit on it | netd routing fg-proxy's outbound connections | NS-6a |
 | steered ports 80 and 443 and a 32 MiB promise, fixed in `proc/unit` | the image's grants | NS-6a, NS-5a |
-| the key holder with the host tests' public test key in a test TPM (`fg-keys-test`) | the key sealed to the platform TPM | NS-13 |
+| the key holder with the host tests' public test key in a test TPM (`fg-keys-test`), in the `https` and `proxy-https` tests only | a chain issued for `fg-keys`'s own TPM-sealed key, which the deployment's `[service]` now runs (`keys-tpm` test) | a CA's certificate for the printed request |
 | the test certificate chain as a public handed file | a deployment's chain | NS-5a's data images |
 | test service files (d11t) beside the deployment `[service]` | a test's own service in its image | NS-5a, landing |
 | no `Date` | a trusted realtime clock for units | the platform (raised by the coordinator) |
@@ -74,7 +74,9 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 
 * NS-5a's test service files landing (d11t).
 * netd (NS-6a): steered ports, DHCP, outbound routing in place of the test wire, lease and uplink.
-* The TPM-sealed key (NS-13) in place of `fg-keys-test`.
+* The TPM-sealed key: `fg-keys` (`proc/keys-unit`) is the deployment's key holder, its key generated
+  and sealed in TPM slot 0 at the first start and unsealed after (app test `keys-tpm`, once
+  test-app images carry a TPM). Left: Ferrix's TPM rows landing on develop, and a chain for its key.
 * A deployment's configuration, chain and bundle in place of the test ones.
 * Concurrent proxied requests (fg-http waits for each) and upstream connection reuse; request
   bodies are buffered whole up to 32 KiB, not streamed.

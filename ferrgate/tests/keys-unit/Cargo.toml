@@ -18,6 +18,13 @@ path = "src/main.rs"
 test = false
 bench = false
 
+# The app test `keys-tpm`'s unit in fg-tls's place on fg-keys's `keys` link.
+[[bin]]
+name = "fg-test-keys-asker"
+path = "src/asker.rs"
+test = false
+bench = false
+
 [dependencies]
 ferrgate-crypto.workspace = true
 ferrgate-keyproto.workspace = true

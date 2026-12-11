@@ -39,6 +39,7 @@ members = [
     "crypto/provider-a",
     "crypto/tlsglue",
     "proc/keys",
+    "proc/keys-unit",
     "proc/tls",
     "proc/proxy",
     "proc/tls-unit",
