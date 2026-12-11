@@ -75,6 +75,25 @@ fn read_request(bytes: &[u8]) -> Result<(RequestHead, Vec<u8>), String> {
     Ok((head.ok_or_else(|| String::from("no head"))?, body))
 }
 
+/// A chunked body's data, decoded by ferrgate-http1's own decoder; `None`
+/// when it is not one whole chunked body.
+fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
+    use ferrgate_http1::chunked::{Chunk, Chunked};
+    let mut decoder = Chunked::new(&Limits::DEFAULT);
+    let mut data = Vec::new();
+    loop {
+        let (taken, chunk) = decoder.advance(body);
+        match chunk {
+            Chunk::Data { start, length } => {
+                data.extend_from_slice(body.get(start..start.checked_add(length)?)?);
+            }
+            Chunk::End => return body.get(taken..)?.is_empty().then_some(data),
+            Chunk::NeedMore | Chunk::Refused(_) => return None,
+        }
+        body = body.get(taken..)?;
+    }
+}
+
 /// The client: an address of the documentation range, over TLS.
 fn client() -> Client {
     Client {
@@ -142,7 +161,7 @@ fn steps(now: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let mut exchange = Exchange::new(client_side(), Limits::DEFAULT, Timeouts::DEFAULT, 0);
     exchange.connected();
     exchange.request_sent(1);
-    let answer: &[u8] = b"HTTP/1.1 201 Created\r\nServer: backend/9.9\r\nX-Powered-By: Rails\r\n\
+    let answer: &[u8] = b"HTTP/1.1 200 OK\r\nServer: backend/9.9\r\nX-Powered-By: Rails\r\n\
         Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n\
         2\r\n{}\r\n0\r\n\r\n";
     let mut out = Vec::new();
@@ -158,11 +177,13 @@ fn steps(now: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
         return Err(format!("the relayed response ended {outcome:?}"));
     };
     let text = String::from_utf8_lossy(&out).into_owned();
-    let relayed = text.starts_with("HTTP/1.1 201 Created\r\ndate: ")
-        && !text.contains("backend/9.9")
-        && !text.contains("Rails")
-        && text.contains("strict-transport-security: ")
-        && text.ends_with("transfer-encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n");
+    let (head_text, body_bytes) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let relayed = head_text.starts_with("HTTP/1.1 200 OK\r\ndate: ")
+        && !head_text.contains("backend/9.9")
+        && !head_text.contains("Rails")
+        && head_text.contains("strict-transport-security: ")
+        && head_text.ends_with("transfer-encoding: chunked")
+        && dechunk(body_bytes.as_bytes()).as_deref() == Some(&b"{}"[..]);
     if !relayed {
         return Err(format!("the relayed response: {text:?}"));
     }
