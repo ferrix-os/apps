@@ -1,0 +1,393 @@
+//! `fg-net` (`docs/PROCESSES.md` §3.3): Ferrix's own TCP/IP stack,
+//! `ferrix-net`'s [`Stack`], over the ring `netd` steers a unit's declared
+//! ports to (Ferrix's NS-6a, `docs/microkernel/NATIVE-SERVICES-NET.md`).
+//!
+//! The interface to the platform is narrow, so it can be driven on the host
+//! before NS-6a's code exists: Ethernet frames in ([`Net::frame_in`]) and
+//! out ([`Net::frame_out`]), and the machine's address as a fact `netd`
+//! learns from the Linux side's DHCP lease ([`Net::lease`],
+//! [`Net::lease_gone`]). With no lease nothing is served, and a changed
+//! address drops every connection and rebinds the listeners.
+//!
+//! The listeners are the plan's, each on a port the image steers to the
+//! unit: a listener on a port that is not steered is refused when the plan is
+//! taken ([`PlanError::NotSteered`], `docs/CONFIG.md` §5.1 rule 4), never a
+//! silent dead listener. Each accepted connection gets an id for the rings
+//! and a [`ferrgate_proto::Message::Accepted`]'s facts; past its listener's
+//! connection limit, or its address's, it is closed at once and never
+//! handed on (`docs/SECURITY.md` §1).
+
+#![cfg_attr(not(test), no_std)]
+#![forbid(unsafe_code)]
+#![deny(clippy::arithmetic_side_effects)]
+
+extern crate alloc;
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+
+use ferrix_net::iface::Address;
+use ferrix_net::route::Origin;
+use ferrix_net::{
+    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Route, SocketId,
+    Stack,
+};
+
+/// The interface's name inside the stack.
+const NAME: &[u8] = b"wire0";
+
+/// A listener of the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listener {
+    /// Its TCP port: one the image steers to the unit.
+    pub port: u16,
+    /// The most connections it holds at once.
+    pub max_connections: usize,
+    /// The most from one client address.
+    pub max_per_address: usize,
+    /// Its accept backlog.
+    pub backlog: usize,
+}
+
+/// What `fg-net` is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The wire's MAC, the machine's one (NET.1).
+    pub mac: [u8; 6],
+    /// The link's MTU.
+    pub mtu: u32,
+    /// The TCP ports the image steers to the unit.
+    pub steered: Vec<u16>,
+    /// The listeners, in the plan's order: a listener's index is its id.
+    pub listeners: Vec<Listener>,
+}
+
+/// Why a plan is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanError {
+    /// A listener on a port the image does not steer to the unit.
+    NotSteered(u16),
+    /// Two listeners on one port.
+    Twice(u16),
+    /// A limit of zero.
+    Limit(u16),
+}
+
+/// The machine's address, as `netd` read it from the Linux side's lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lease {
+    /// The address.
+    pub address: [u8; 4],
+    /// Its prefix length.
+    pub prefix: u8,
+    /// The router, if the lease named one.
+    pub router: Option<[u8; 4]>,
+}
+
+/// A connection accepted and handed on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accepted {
+    /// Its id on the rings.
+    pub connection: u32,
+    /// The listener, by its index in the plan.
+    pub listener: u16,
+    /// The client.
+    pub peer: ferrgate_proto::Endpoint,
+    /// The address and port it reached.
+    pub local: ferrgate_proto::Endpoint,
+}
+
+/// What a read gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Read {
+    /// This many bytes.
+    Bytes(usize),
+    /// Nothing yet.
+    Empty,
+    /// The client finished sending.
+    Ended,
+    /// The connection is gone: reset, timed out, or no such id.
+    Failed,
+}
+
+/// One connection's record.
+#[derive(Debug, Clone, Copy)]
+struct Connection {
+    socket: SocketId,
+    listener: usize,
+    address: [u8; 16],
+}
+
+/// `fg-net`'s state.
+pub struct Net {
+    stack: Stack,
+    interface: u32,
+    plan: Plan,
+    lease: Option<Lease>,
+    listening: Vec<Option<SocketId>>,
+    connections: BTreeMap<u32, Connection>,
+    next: u32,
+}
+
+/// An endpoint in `ferrgate-proto`'s terms.
+fn endpoint(endpoint: Endpoint) -> ferrgate_proto::Endpoint {
+    match endpoint.address {
+        IpAddress::V4(address) => {
+            let mut bytes = [0; 16];
+            let [a, b, c, d] = address.octets();
+            for (slot, byte) in bytes.iter_mut().zip([a, b, c, d]) {
+                *slot = byte;
+            }
+            ferrgate_proto::Endpoint {
+                address: bytes,
+                v6: false,
+                port: endpoint.port,
+            }
+        }
+        IpAddress::V6(address) => ferrgate_proto::Endpoint {
+            address: address.octets(),
+            v6: true,
+            port: endpoint.port,
+        },
+    }
+}
+
+impl Net {
+    /// Take `plan`, its stack seeded with `seed` (the kernel's random
+    /// bytes, for initial sequence numbers and ports).
+    ///
+    /// # Errors
+    ///
+    /// [`PlanError`] for a listener the image does not steer, two on one
+    /// port, or a limit of zero.
+    pub fn new(plan: Plan, seed: u64) -> Result<Net, PlanError> {
+        for (at, listener) in plan.listeners.iter().enumerate() {
+            if !plan.steered.contains(&listener.port) {
+                return Err(PlanError::NotSteered(listener.port));
+            }
+            if plan
+                .listeners
+                .iter()
+                .take(at)
+                .any(|other| other.port == listener.port)
+            {
+                return Err(PlanError::Twice(listener.port));
+            }
+            if listener.max_connections == 0
+                || listener.max_per_address == 0
+                || listener.backlog == 0
+            {
+                return Err(PlanError::Limit(listener.port));
+            }
+        }
+        let mut stack = Stack::new(Config::default());
+        stack.seed(seed);
+        let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
+        let _ = stack.set_up(interface, true);
+        let listening = plan.listeners.iter().map(|_| None).collect();
+        Ok(Net {
+            stack,
+            interface,
+            plan,
+            lease: None,
+            listening,
+            connections: BTreeMap::new(),
+            next: 1,
+        })
+    }
+
+    /// The address `netd` says the machine has now: bind the listeners to
+    /// it. A different address than before drops every connection first.
+    pub fn lease(&mut self, lease: Lease) {
+        if self.lease == Some(lease) {
+            return;
+        }
+        self.lease_gone();
+        let address = IpAddress::V4(Ipv4::new(lease.address));
+        let cidr = IpCidr::new(address, lease.prefix);
+        if self
+            .stack
+            .add_address(self.interface, Address { cidr, peer: None })
+            .is_err()
+        {
+            return;
+        }
+        if let Some(router) = lease.router {
+            self.stack.routes_mut().add(Route {
+                destination: IpCidr::new(IpAddress::V4(Ipv4::UNSPECIFIED), 0),
+                gateway: Some(IpAddress::V4(Ipv4::new(router))),
+                interface: self.interface,
+                metric: 100,
+                origin: Origin::Static,
+            });
+        }
+        for (slot, listener) in self.listening.iter_mut().zip(&self.plan.listeners) {
+            let socket = self.stack.open_tcp(Family::V4);
+            let bound = self
+                .stack
+                .bind(socket, Endpoint::new(address, listener.port))
+                .and_then(|()| self.stack.listen(socket, listener.backlog));
+            if bound.is_ok() {
+                *slot = Some(socket);
+            } else {
+                self.stack.close(socket);
+            }
+        }
+        self.lease = Some(lease);
+    }
+
+    /// The lease ended: every connection and listener goes, and nothing is
+    /// served until the next.
+    pub fn lease_gone(&mut self) {
+        let connections = core::mem::take(&mut self.connections);
+        for connection in connections.values() {
+            self.stack.close(connection.socket);
+        }
+        for slot in &mut self.listening {
+            if let Some(socket) = slot.take() {
+                self.stack.close(socket);
+            }
+        }
+        if let Some(lease) = self.lease.take() {
+            let address = IpAddress::V4(Ipv4::new(lease.address));
+            let _ = self.stack.remove_address(self.interface, address);
+            if let Some(router) = lease.router {
+                let _ = self.stack.routes_mut().remove(
+                    IpCidr::new(IpAddress::V4(Ipv4::UNSPECIFIED), 0),
+                    self.interface,
+                    Some(IpAddress::V4(Ipv4::new(router))),
+                );
+            }
+        }
+    }
+
+    /// The current lease.
+    #[must_use]
+    pub const fn current_lease(&self) -> Option<Lease> {
+        self.lease
+    }
+
+    /// A frame from the ring.
+    pub fn frame_in(&mut self, frame: &[u8], now: Millis) {
+        if self.lease.is_some() {
+            self.stack.receive(self.interface, frame, now);
+        }
+    }
+
+    /// The next frame for the ring, if any.
+    pub fn frame_out(&mut self, now: Millis) -> Option<Vec<u8>> {
+        self.stack.poll_transmit(now).map(|outgoing| outgoing.frame)
+    }
+
+    /// When the stack next needs [`Net::on_timer`].
+    #[must_use]
+    pub fn poll_at(&self) -> Option<Millis> {
+        self.stack.poll_at()
+    }
+
+    /// Let the clock reach `now`.
+    pub fn on_timer(&mut self, now: Millis) {
+        self.stack.on_timer(now);
+    }
+
+    /// How many connections are open, from `address` or in all.
+    fn counts(&self, listener: usize, address: &[u8; 16]) -> (usize, usize) {
+        let on_listener = self
+            .connections
+            .values()
+            .filter(|connection| connection.listener == listener);
+        let mut all = 0_usize;
+        let mut from = 0_usize;
+        for connection in on_listener {
+            all = all.saturating_add(1);
+            if connection.address == *address {
+                from = from.saturating_add(1);
+            }
+        }
+        (all, from)
+    }
+
+    /// The next connection a listener accepted within its limits, if any;
+    /// those past a limit are closed at once.
+    pub fn accept(&mut self) -> Option<Accepted> {
+        for at in 0..self.listening.len() {
+            let Some(Some(listening)) = self.listening.get(at).copied() else {
+                continue;
+            };
+            let listener = *self.plan.listeners.get(at)?;
+            while let Ok(socket) = self.stack.accept(listening) {
+                let (Some(remote), Some(local)) = (
+                    self.stack.remote_endpoint(socket),
+                    self.stack.local_endpoint(socket),
+                ) else {
+                    self.stack.close(socket);
+                    continue;
+                };
+                let peer = endpoint(remote);
+                let (all, from) = self.counts(at, &peer.address);
+                if all >= listener.max_connections || from >= listener.max_per_address {
+                    self.stack.close(socket);
+                    continue;
+                }
+                let connection = self.next;
+                self.next = self.next.wrapping_add(1).max(1);
+                self.connections.insert(
+                    connection,
+                    Connection {
+                        socket,
+                        listener: at,
+                        address: peer.address,
+                    },
+                );
+                return Some(Accepted {
+                    connection,
+                    listener: u16::try_from(at).unwrap_or(u16::MAX),
+                    peer,
+                    local: endpoint(local),
+                });
+            }
+        }
+        None
+    }
+
+    /// Read what `connection`'s client sent into `into`.
+    pub fn read(&mut self, connection: u32, into: &mut [u8]) -> Read {
+        let Some(record) = self.connections.get(&connection) else {
+            return Read::Failed;
+        };
+        match self.stack.recv(record.socket, into, false) {
+            Ok(received) if received.bytes > 0 => Read::Bytes(received.bytes),
+            Ok(_) => Read::Ended,
+            Err(Error::WouldBlock) => Read::Empty,
+            Err(_) => Read::Failed,
+        }
+    }
+
+    /// Send what it can of `bytes` to `connection`'s client: how many it
+    /// took, `None` when the connection is gone.
+    pub fn write(&mut self, connection: u32, bytes: &[u8], now: Millis) -> Option<usize> {
+        let record = self.connections.get(&connection)?;
+        match self.stack.send(record.socket, bytes, None, now) {
+            Ok(taken) => Some(taken),
+            Err(Error::WouldBlock) => Some(0),
+            Err(_) => None,
+        }
+    }
+
+    /// End `connection`: the stack closes it as TCP does, sending what is
+    /// queued first.
+    pub fn close(&mut self, connection: u32) {
+        if let Some(record) = self.connections.remove(&connection) {
+            self.stack.close(record.socket);
+        }
+    }
+
+    /// How many connections are open.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.connections.len()
+    }
+}
+
+#[cfg(test)]
+mod tests;

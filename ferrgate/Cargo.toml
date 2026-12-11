@@ -21,6 +21,7 @@ members = [
     "proc/heap",
     "proc/files",
     "proc/http",
+    "proc/net",
     "proc/super",
 ]
 

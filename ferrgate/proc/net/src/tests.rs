@@ -1,0 +1,318 @@
+//! fg-net on the host, end to end: a client's own `ferrix-net` stack on one
+//! side of a length of wire, `fg-net` on the other, and `fg-http`'s code
+//! answering what arrives from a bundle.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test fixtures: small known numbers"
+)]
+
+use ferrgate_bundle::{Bundle, Source, build};
+use ferrgate_http::{After, Connection, Site};
+use ferrgate_http1::response::Policy;
+use ferrgate_http1::{HttpDate, Options};
+use ferrix_net::iface::Address;
+
+use super::*;
+
+const SERVER_MAC: [u8; 6] = [0x52, 0x54, 0, 0, 0, 2];
+const CLIENT_MAC: [u8; 6] = [0x52, 0x54, 0, 0, 0, 1];
+const SERVER: [u8; 4] = [10, 0, 2, 15];
+const CLIENT: [u8; 4] = [10, 0, 2, 2];
+const INDEX: &str = "<h1>served over ferrix-net</h1>\n";
+
+fn listener(port: u16) -> Listener {
+    Listener {
+        port,
+        max_connections: 4,
+        max_per_address: 2,
+        backlog: 8,
+    }
+}
+
+fn plan() -> Plan {
+    Plan {
+        mac: SERVER_MAC,
+        mtu: 1500,
+        steered: vec![80, 443],
+        listeners: vec![listener(80)],
+    }
+}
+
+fn lease() -> Lease {
+    Lease {
+        address: SERVER,
+        prefix: 24,
+        router: Some(CLIENT),
+    }
+}
+
+/// The client: a stack of its own on the wire, and its interface's index.
+fn client() -> (Stack, u32) {
+    let mut stack = Stack::new(Config::default());
+    stack.seed(7);
+    let interface = stack.add_interface(Interface::ethernet(0, b"eth0", CLIENT_MAC, 1500));
+    stack.set_up(interface, true).unwrap();
+    stack
+        .add_address(
+            interface,
+            Address {
+                cidr: IpCidr::new(IpAddress::V4(Ipv4::new(CLIENT)), 24),
+                peer: None,
+            },
+        )
+        .unwrap();
+    stack.routes_mut().add(Route {
+        destination: IpCidr::new(IpAddress::V4(Ipv4::UNSPECIFIED), 0),
+        gateway: None,
+        interface,
+        metric: 100,
+        origin: Origin::Static,
+    });
+    (stack, interface)
+}
+
+/// The wire, the clock, and the server's connections answered by fg-http.
+struct World {
+    client: Stack,
+    link: u32,
+    net: Net,
+    now: Millis,
+    http: BTreeMap<u32, Connection>,
+    bundle: Vec<u8>,
+}
+
+impl World {
+    fn new() -> World {
+        let sources = vec![Source {
+            path: "index.html".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            contents: INDEX.as_bytes().to_vec(),
+        }];
+        let mut net = Net::new(plan(), 11).unwrap();
+        net.lease(lease());
+        let (client, link) = client();
+        World {
+            client,
+            link,
+            net,
+            now: 1,
+            http: BTreeMap::new(),
+            bundle: build(&sources).unwrap(),
+        }
+    }
+
+    /// Move frames both ways, accept, and answer, until nothing moves.
+    fn settle(&mut self) {
+        for _ in 0..20_000 {
+            let mut moved = false;
+            while let Some(outgoing) = self.client.poll_transmit(self.now) {
+                self.net.frame_in(&outgoing.frame, self.now);
+                moved = true;
+            }
+            while let Some(frame) = self.net.frame_out(self.now) {
+                self.client.receive(self.link, &frame, self.now);
+                moved = true;
+            }
+            moved |= self.serve();
+            if !moved {
+                let next = [self.client.poll_at(), self.net.poll_at()]
+                    .into_iter()
+                    .flatten()
+                    .min();
+                match next {
+                    Some(at) if at <= self.now + 50 => {
+                        self.now = at.max(self.now) + 1;
+                        self.client.on_timer(self.now);
+                        self.net.on_timer(self.now);
+                    }
+                    _ => return,
+                }
+            }
+        }
+        panic!("the wire never settled");
+    }
+
+    /// Accept and answer what the server has: fg-http's code over the bytes.
+    fn serve(&mut self) -> bool {
+        let mut moved = false;
+        while let Some(accepted) = self.net.accept() {
+            self.http
+                .insert(accepted.connection, Connection::new(Options::default()));
+            moved = true;
+        }
+        let digest = ferrix_sha256::digest(&self.bundle);
+        let site = Site {
+            bundle: Bundle::open(&self.bundle, &digest).unwrap(),
+            tls: false,
+            policy: Policy::DEFAULT,
+            hidden: false,
+        };
+        let ids: Vec<u32> = self.http.keys().copied().collect();
+        for id in ids {
+            let mut buffer = [0_u8; 4096];
+            match self.net.read(id, &mut buffer) {
+                Read::Bytes(length) => {
+                    let mut out = Vec::new();
+                    let connection = self.http.get_mut(&id).unwrap();
+                    let after = connection.receive(
+                        &buffer[..length],
+                        &site,
+                        &HttpDate::from_unix(0),
+                        &mut out,
+                    );
+                    let mut sent = 0;
+                    while sent < out.len() {
+                        let taken = self.net.write(id, &out[sent..], self.now).unwrap();
+                        assert!(taken > 0, "the response did not fit the send buffer");
+                        sent += taken;
+                    }
+                    if after == After::Close {
+                        self.net.close(id);
+                        self.http.remove(&id);
+                    }
+                    moved = true;
+                }
+                Read::Ended | Read::Failed => {
+                    self.net.close(id);
+                    self.http.remove(&id);
+                    moved = true;
+                }
+                Read::Empty => {}
+            }
+        }
+        moved
+    }
+
+    fn connect(&mut self, port: u16) -> SocketId {
+        let socket = self.client.open_tcp(Family::V4);
+        let _ = self.client.connect(
+            socket,
+            Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), port),
+            self.now,
+        );
+        self.settle();
+        socket
+    }
+
+    fn drain(&mut self, socket: SocketId) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut chunk = [0_u8; 2048];
+        loop {
+            match self.client.recv(socket, &mut chunk, false) {
+                Ok(received) if received.bytes > 0 => {
+                    out.extend_from_slice(&chunk[..received.bytes])
+                }
+                _ => return out,
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_is_served_over_tcp_end_to_end() {
+    let mut world = World::new();
+    let socket = world.connect(80);
+    world
+        .client
+        .send(
+            socket,
+            b"GET / HTTP/1.1\r\nHost: 10.0.2.15\r\n\r\n",
+            None,
+            world.now,
+        )
+        .unwrap();
+    world.settle();
+    let answer = String::from_utf8(world.drain(socket)).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(answer.ends_with(INDEX), "{answer}");
+    assert_eq!(world.net.open(), 1);
+    // A refused request closes the connection from the server's side.
+    world
+        .client
+        .send(
+            socket,
+            b"GET /../x HTTP/1.1\r\nHost: a\r\n\r\n",
+            None,
+            world.now,
+        )
+        .unwrap();
+    world.settle();
+    let answer = String::from_utf8(world.drain(socket)).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+    assert_eq!(world.net.open(), 0);
+}
+
+#[test]
+fn a_port_with_no_listener_is_not_served() {
+    let mut world = World::new();
+    let socket = world.connect(443);
+    assert!(world.client.send(socket, b"x", None, world.now).is_err());
+    assert_eq!(world.net.open(), 0);
+}
+
+#[test]
+fn connections_past_an_address_limit_are_closed_at_once() {
+    let mut world = World::new();
+    let first = world.connect(80);
+    let second = world.connect(80);
+    let third = world.connect(80);
+    assert_eq!(world.net.open(), 2);
+    world
+        .client
+        .send(third, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
+        .ok();
+    world.settle();
+    assert!(world.drain(third).is_empty());
+    for socket in [first, second] {
+        world
+            .client
+            .send(
+                socket,
+                b"GET / HTTP/1.1\r\nHost: a\r\n\r\n",
+                None,
+                world.now,
+            )
+            .unwrap();
+    }
+    world.settle();
+    assert!(
+        String::from_utf8(world.drain(first))
+            .unwrap()
+            .starts_with("HTTP/1.1 200 OK")
+    );
+    assert!(
+        String::from_utf8(world.drain(second))
+            .unwrap()
+            .starts_with("HTTP/1.1 200 OK")
+    );
+}
+
+#[test]
+fn nothing_is_served_without_a_lease_and_a_new_address_drops_connections() {
+    let mut world = World::new();
+    let _socket = world.connect(80);
+    assert_eq!(world.net.open(), 1);
+    world.net.lease(Lease {
+        address: [10, 0, 2, 16],
+        ..lease()
+    });
+    assert_eq!(world.net.open(), 0);
+    world.net.lease_gone();
+    assert_eq!(world.net.current_lease(), None);
+    let socket = world.connect(80);
+    assert!(world.client.send(socket, b"x", None, world.now).is_err());
+}
+
+#[test]
+fn a_plan_with_a_listener_on_a_port_not_steered_is_refused() {
+    let mut bad = plan();
+    bad.listeners.push(listener(8080));
+    assert_eq!(Net::new(bad, 1).err(), Some(PlanError::NotSteered(8080)));
+    let mut twice = plan();
+    twice.listeners.push(listener(80));
+    assert_eq!(Net::new(twice, 1).err(), Some(PlanError::Twice(80)));
+    let mut zero = plan();
+    zero.listeners[0].max_connections = 0;
+    assert_eq!(Net::new(zero, 1).err(), Some(PlanError::Limit(80)));
+}

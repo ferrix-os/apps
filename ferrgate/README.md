@@ -17,6 +17,7 @@ WebTransport, as a native Ferrix program in isolated processes. Start with
 | `lib/proto` | `ferrgate-proto`: the control messages, the TLS boundary's among them |
 | `proc/heap` | the native processes' allocator: size classes over a static arena, then VMOs, bounded |
 | `proc/files` | `fg-files`' answers from the bundle, every segment checked again |
+| `proc/net` | `fg-net`'s decisions over Ferrix's `ferrix-net` stack: the plan's listeners on steered ports only, the leased address as a fact, connection limits; driven end to end on the host behind a narrow frames-and-lease interface until Ferrix's NS-6a |
 | `proc/http` | `fg-http`'s turn on a connection: the static route, secure headers, refusals |
 | `proc/super` | `fg-super`'s decisions (start order, restart with back-off, quarantine, its children's log lines and their budget), its self-test, and its native program; started from a shell it runs the self-test (the app test `start`), as a service row it is a skeleton until Ferrix's NS-4a |
 | `fuzz/` | fuzz targets: the parser under any cutting, the upstream round trip, the path rules |

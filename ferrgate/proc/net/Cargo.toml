@@ -1,0 +1,27 @@
+[package]
+name = "ferrgate-net"
+description = "fg-net: Ferrix's own TCP/IP stack over a unit's steered ring, the plan's listeners on the leased address, connection limits"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is fg-net's decisions over ferrix-net's Stack, behind a
+# narrow interface (frames in and out, the lease as a fact), which the host
+# tests drive end to end; the process around it (netd's ring and control
+# channel, docs/microkernel/NATIVE-SERVICES-NET.md in Ferrix) comes with
+# Ferrix's NS-6a.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# Ferrix's own stack, the value linuxd runs (docs/PROCESSES.md §3.3).
+ferrix-net = { path = "../../../../../lib/network/net" }
+ferrgate-proto.workspace = true
+
+[dev-dependencies]
+ferrgate-bundle.workspace = true
+ferrgate-http.workspace = true
+ferrgate-http1.workspace = true
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
