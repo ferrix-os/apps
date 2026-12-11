@@ -257,6 +257,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-live"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-crypto",
+ "ferrgate-keys",
+ "ferrgate-provider-a",
+ "ferrix-sha256",
+]
+
+[[package]]
 name = "ferrgate-net"
 version = "0.1.0"
 dependencies = [
@@ -267,7 +278,11 @@ dependencies = [
  "ferrgate-proto",
  "ferrgate-ring",
  "ferrgate-unit",
+ "ferrix-blkclient",
+ "ferrix-native-abi",
  "ferrix-net",
+ "ferrix-netring",
+ "ferrix-netswitch",
  "ferrix-rt",
  "ferrix-sha256",
 ]
@@ -431,6 +446,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrix-blkclient"
+version = "0.3.1"
+dependencies = [
+ "ferrix-blkring",
+ "ferrix-native",
+ "ferrix-native-abi",
+]
+
+[[package]]
+name = "ferrix-blkring"
+version = "0.1.0"
+dependencies = [
+ "ferrix-errno",
+ "ferrix-native-abi",
+]
+
+[[package]]
 name = "ferrix-errno"
 version = "0.1.0"
 
@@ -474,6 +506,22 @@ version = "0.1.0"
 dependencies = [
  "ferrix-kmem",
  "ferrix-nettcp",
+ "ferrix-netwire",
+]
+
+[[package]]
+name = "ferrix-netring"
+version = "0.1.0"
+dependencies = [
+ "ferrix-linux-abi",
+ "ferrix-native-abi",
+]
+
+[[package]]
+name = "ferrix-netswitch"
+version = "0.3.1"
+dependencies = [
+ "ferrix-native-abi",
  "ferrix-netwire",
 ]
 
