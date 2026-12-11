@@ -93,6 +93,77 @@ impl Unit {
     }
 }
 
+/// The doorbell a unit sleeps on: a port with one wait armed on each of its
+/// links, so a message on any (a peer's [`ring`], or control) wakes it. The
+/// platform has no user signal on an object; a channel message is the
+/// doorbell, and the port waits on all the links at once.
+pub struct Bell {
+    port: ferrix_rt::native::port::Port<Kernel>,
+    armed: Vec<bool>,
+}
+
+impl core::fmt::Debug for Bell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Bell")
+            .field("armed", &self.armed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Bell {
+    /// A bell for up to `links` links.
+    ///
+    /// # Errors
+    ///
+    /// The kernel gave no port.
+    pub fn new(links: usize) -> Result<Bell, &'static str> {
+        let port = ferrix_rt::native::port::create(Kernel).map_err(|_| "no port for the bell")?;
+        Ok(Bell {
+            port,
+            armed: alloc::vec![false; links],
+        })
+    }
+
+    /// Sleep until a message is on one of `links` (by its place, as in
+    /// [`Bell::new`]) or `deadline` passes: a ceiling, never the latency.
+    pub fn wait(&mut self, links: &[&Channel<Kernel>], deadline: u64) {
+        for (at, link) in links.iter().enumerate() {
+            if let Some(armed) = self.armed.get_mut(at)
+                && !*armed
+            {
+                let key = u64::try_from(at).unwrap_or(u64::MAX);
+                *armed = link
+                    .wait_async(&self.port, Signals::READABLE | Signals::PEER_CLOSED, key)
+                    .is_ok();
+            }
+        }
+        // A message already there: no sleep (an armed wait may fire only on
+        // the next assertion).
+        let waiting = links.iter().any(|link| {
+            link.wait_one(Signals::READABLE | Signals::PEER_CLOSED, Deadline::At(0))
+                .is_ok()
+        });
+        if waiting {
+            return;
+        }
+        if let Ok(packet) = self.port.wait(Deadline::At(deadline))
+            && let Some(armed) = usize::try_from(packet.key)
+                .ok()
+                .and_then(|at| self.armed.get_mut(at))
+        {
+            *armed = false;
+        }
+    }
+}
+
+/// Ring the bell of `link`'s peer: records are in its ring.
+pub fn ring(link: &Channel<Kernel>) {
+    let mut bytes = [0_u8; MOST];
+    if let Ok(length) = encode(&Message::Wake, &mut bytes) {
+        let _ = link.write(bytes.get(..length).unwrap_or(&[]));
+    }
+}
+
 /// The unit's plan, from its first handed file: `None`, each problem said
 /// on the log under `who`, when there is none or it is not a good one.
 #[must_use]

@@ -252,6 +252,8 @@ pub struct Child<S: Stage> {
     network: Side,
     application: Side,
     life: Life,
+    /// Records the last read took.
+    taken: usize,
 }
 
 impl<S: Stage> Child<S> {
@@ -262,7 +264,21 @@ impl<S: Stage> Child<S> {
             network,
             application,
             life: Life::Starting,
+            taken: 0,
         }
+    }
+
+    /// Whether records wait for room in a peer's ring: the owner then wakes
+    /// soon to flush them, as a reader rings no bell when it frees room.
+    #[must_use]
+    pub fn waiting(&self) -> bool {
+        self.network.queued > 0 || self.application.queued > 0
+    }
+
+    /// How many records the last [`Child::read`] took, both sides.
+    #[must_use]
+    pub const fn taken(&self) -> usize {
+        self.taken
     }
 
     /// Its stage.
@@ -365,6 +381,7 @@ impl<S: Stage> Child<S> {
     pub fn read<M: Memory>(&mut self, rings: &mut Rings<M>, budget: usize) -> Out {
         let mut out = Out::default();
         let mut buffer = [0_u8; MOST_PAYLOAD];
+        self.taken = 0;
         for _ in 0..budget {
             if self.network.dead {
                 break;
@@ -381,6 +398,7 @@ impl<S: Stage> Child<S> {
                         payload: buffer.get(..received.length).unwrap_or(&[]),
                     };
                     self.stage.network_record(record, &mut out);
+                    self.taken = self.taken.saturating_add(1);
                 }
                 Ok(None) => break,
                 Err(_) => self.network.dead = true,
@@ -402,6 +420,7 @@ impl<S: Stage> Child<S> {
                         payload: buffer.get(..received.length).unwrap_or(&[]),
                     };
                     self.stage.application_record(record, &mut out);
+                    self.taken = self.taken.saturating_add(1);
                 }
                 Ok(None) => break,
                 Err(_) => self.application.dead = true,

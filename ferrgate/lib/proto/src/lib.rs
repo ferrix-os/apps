@@ -187,6 +187,9 @@ pub enum Message {
         /// The address and port it left from.
         local: Endpoint,
     },
+    /// A ring's writer to its reader: records were written (the doorbell:
+    /// a channel message, which the reader's port wakes on). Nothing else.
+    Wake,
     /// The reader of a ring to its writer, with the ring's VMO as the
     /// message's one handle: map it and write into it (`docs/PROCESSES.md`
     /// §4.3, a ring made and charged by its reader).
@@ -241,6 +244,7 @@ mod tag {
     pub(super) const RING: u8 = 9;
     pub(super) const CONNECT: u8 = 10;
     pub(super) const CONNECTED: u8 = 11;
+    pub(super) const WAKE: u8 = 12;
 }
 
 /// A message being written into a buffer.
@@ -342,6 +346,7 @@ pub fn encode(message: &Message, bytes: &mut [u8]) -> Result<usize, Refused> {
     let mut out = Out { bytes, at: 0 };
     match message {
         Message::Ready => out.put(&[tag::READY])?,
+        Message::Wake => out.put(&[tag::WAKE])?,
         Message::Ping { nonce } => {
             out.put(&[tag::PING])?;
             out.put(&nonce.to_le_bytes())?;
@@ -436,6 +441,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Refused> {
     let mut input = In { bytes, at: 0 };
     let message = match input.byte().map_err(|_| Refused::Tag)? {
         tag::READY => Message::Ready,
+        tag::WAKE => Message::Wake,
         tag::PING => Message::Ping {
             nonce: input.u64()?,
         },

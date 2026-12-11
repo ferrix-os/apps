@@ -29,11 +29,9 @@ use ferrgate_heap as _;
 use ferrgate_net::{ConnectError, Lease, Listener, Net, Plan, Read, Uplink};
 use ferrgate_proto::{Alpn, Endpoint, MOST, Message, Name, Why, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Joined, Unit, join, now, read};
+use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
-use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
-use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
@@ -49,8 +47,9 @@ const UPLINK: Uplink = Uplink {
     address: [10, 0, 3, 15],
     prefix: 24,
 };
-/// The longest idle wait.
-const IDLE: u64 = 10_000_000;
+/// The longest sleep with nothing to do: a frame or a peer's bell wakes it
+/// before.
+const CEILING: u64 = 1_000_000_000;
 /// The largest frame.
 const FRAME: usize = 2048;
 
@@ -323,6 +322,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
     };
+    let Ok(mut bell) = Bell::new(5) else {
+        ferrix_rt::notice!("fg-net: no bell");
+        return 5;
+    };
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
         let moved = match state.turn(millis) {
@@ -333,14 +336,15 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         };
         if !moved {
-            // Until the stack's next timer, at most IDLE: rings carry no
-            // doorbell yet, so the peers' bytes wait at worst this long.
-            let timer = state.net.poll_at().map_or(IDLE, |at| {
+            // Until a frame or a peer's bell, the stack's next timer, or the
+            // ceiling.
+            let timer = state.net.poll_at().map_or(CEILING, |at| {
                 at.saturating_sub(millis).saturating_mul(1_000_000)
             });
-            let _ = state.wire.wait_one(
-                Signals::READABLE,
-                Deadline::At(now().saturating_add(timer.clamp(1_000_000, IDLE))),
+            let links = state.links();
+            bell.wait(
+                &links,
+                now().saturating_add(timer.clamp(1_000_000, CEILING)),
             );
         }
     }
@@ -382,6 +386,21 @@ struct State {
 }
 
 impl State {
+    /// Every link it sleeps on, in a fixed order: the wire, the uplink,
+    /// fg-tls, fg-http, fg-proxy (a missing one's place kept by the wire).
+    fn links(&self) -> Vec<&Channel<Kernel>> {
+        [
+            Some(&self.wire),
+            self.uplink.as_ref(),
+            self.cipher.as_ref().map(|peer| &peer.link),
+            self.plain.as_ref().map(|peer| &peer.link),
+            self.sock.as_ref().map(|peer| &peer.link),
+        ]
+        .into_iter()
+        .map(|link| link.unwrap_or(&self.wire))
+        .collect()
+    }
+
     /// One turn: whether anything moved.
     fn turn(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = self.frames_in(millis)?;
@@ -395,7 +414,11 @@ impl State {
             .into_iter()
             .flatten()
         {
-            moved |= peer.network_bytes(&mut self.net, &mut self.chunk);
+            let wrote = peer.network_bytes(&mut self.net, &mut self.chunk);
+            if wrote {
+                ring(&peer.link);
+            }
+            moved |= wrote;
             moved |= peer.records_in(&mut self.record);
             moved |= peer.records_out(&mut self.net, millis);
         }
