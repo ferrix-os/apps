@@ -56,11 +56,32 @@ from = "fg-files"
 to = "usr/lib/ferrgate/fg-files"
 mode = "755"
 
+# fg-tls, TLS 1.3 between fg-net and fg-http, which the app test `https`
+# starts; its chain is the test chain until a deployment's comes in a
+# handed data image (Ferrix's NS-5a).
+[[package.files]]
+from = "fg-tls"
+to = "usr/lib/ferrgate/fg-tls"
+mode = "755"
+
 # A test image's program, for the app test `serve`: a client unit in netd's
 # place on fg-net's wire. Never a deployment's.
 [[package.files]]
 from = "fg-test-client"
 to = "usr/lib/ferrgate/test/fg-test-client"
+mode = "755"
+
+# Test images' programs, for the app test `https`: its client over TLS 1.3,
+# and the key holder with the host tests' public test key (in a test TPM)
+# until Ferrix's NS-13 key store exists. Never a deployment's.
+[[package.files]]
+from = "fg-test-client-tls"
+to = "usr/lib/ferrgate/test/fg-test-client-tls"
+mode = "755"
+
+[[package.files]]
+from = "fg-keys-test"
+to = "usr/lib/ferrgate/test/fg-keys-test"
 mode = "755"
 
 [build]
@@ -134,3 +155,20 @@ profiles = ["max"]
 memory = "2048"
 timeout = "600"
 rows = "tests/serve.rows.toml"
+
+# HTTPS served end to end under max by separate processes (the MVP's core
+# path): fg-net, fg-tls, the key holder, fg-http and fg-files, each a unit
+# row of one service (tests/tls.rows.toml). The test client unit on fg-net's
+# wire does a TLS 1.3 handshake offering X25519MLKEM768 alone, the test
+# chain's leaf pinned, and GETs the bundle's page; fg-tls's CertificateVerify
+# is signed by the key holder over its link. Every third ask a client
+# offering classical X25519 alone is refused. Each line is said again, so
+# the row sees them after the shell starts.
+[[test]]
+name = "https"
+guest = "sleep 30"
+expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_", "fg-test-client-tls: a client offering classical X25519 alone was refused"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+rows = "tests/tls.rows.toml"

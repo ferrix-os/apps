@@ -41,10 +41,12 @@ members = [
     "proc/keys",
     "proc/tls",
     "proc/proxy",
+    "proc/tls-unit",
     "tests/guest-glue",
     "tests/guest-tls",
     "tests/guest-proxy",
     "tests/client",
+    "tests/keys-unit",
 ]
 
 [workspace.package]
@@ -74,6 +76,9 @@ ferrgate-tlsglue = { path = "crypto/tlsglue" }
 ferrgate-keys = { path = "proc/keys" }
 ferrgate-tls = { path = "proc/tls" }
 ferrgate-proxy = { path = "proc/proxy" }
+ferrgate-tls-unit = { path = "proc/tls-unit" }
+ferrgate-test-client = { path = "tests/client" }
+ferrgate-test-keys = { path = "tests/keys-unit" }
 
 # TLS 1.3's state machine and record layer (TLS.md §4, decision D-2). No
 # default features: no tls12, no ring or aws-lc, no std in the libraries.

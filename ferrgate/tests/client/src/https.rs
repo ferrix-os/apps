@@ -1,0 +1,159 @@
+//! A test image of a TLS client (never in a deployment): a unit of the test
+//! service on fg-net's `wire` link in netd's place, like `fg-test-client`,
+//! asking `https://ferrgate.test/` at 10.0.2.15:443 once a second with a
+//! rustls client on provider A offering `X25519MLKEM768` alone, the test
+//! chain's leaf pinned. Every third ask a second client offers classical
+//! X25519 alone and must be refused (ferrgate's TLS.md D-4). It never ends:
+//! a unit's end ends the whole service.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::sync::Arc;
+use alloc::vec;
+use core::time::Duration;
+
+use ferrgate_crypto::{Random, RandomFailed};
+use ferrgate_heap as _;
+use ferrgate_test_client::native::Wire;
+use ferrgate_test_client::tls::{Client, pem};
+use ferrgate_unit::{Unit, sleep};
+use ferrix_rt::Kernel;
+use ferrix_rt::native::lift_calls;
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::UnixTime;
+use rustls::time_provider::TimeProvider;
+
+ferrix_rt::entry!(main);
+
+/// The test chain's leaf, which the client pins.
+const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
+/// How many times it asks.
+const ASKS: u32 = 120;
+/// The request.
+const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: ferrgate.test\r\nConnection: close\r\n\r\n";
+
+/// The kernel's generator.
+#[derive(Debug)]
+struct KernelRandom;
+
+impl Random for KernelRandom {
+    fn fill(&self, out: &mut [u8]) -> Result<(), RandomFailed> {
+        lift_calls::random_fill(Kernel, out).map_err(|_| RandomFailed)
+    }
+}
+
+static RANDOM: KernelRandom = KernelRandom;
+
+/// The realtime clock.
+#[derive(Debug)]
+struct KernelClock;
+
+impl TimeProvider for KernelClock {
+    fn current_time(&self) -> Option<UnixTime> {
+        let nanos = lift_calls::clock_read(Kernel, 1).ok()?;
+        Some(UnixTime::since_unix_epoch(Duration::from_nanos(nanos)))
+    }
+}
+
+/// Provider A, offering the hybrid group alone (`classical` false) or
+/// classical X25519 alone.
+fn provider(classical: bool) -> CryptoProvider {
+    let mut provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
+    if classical {
+        provider.kx_groups = vec![ferrgate_tlsglue::x25519_group(
+            &ferrgate_provider_a::PROVIDER,
+            &RANDOM,
+        )];
+    }
+    provider
+}
+
+fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
+    let mut unit = match Unit::start(bootstrap) {
+        Ok(unit) => unit,
+        Err(why) => {
+            ferrix_rt::notice!("fg-test-client-tls: {why}");
+            return 1;
+        }
+    };
+    let Some(wire) = unit.end("wire") else {
+        ferrix_rt::notice!("fg-test-client-tls: no `wire` link");
+        return 2;
+    };
+    let mut wire = Wire::new(wire);
+    ferrix_rt::notice!(
+        "fg-test-client-tls start {}: at 10.0.2.2 on fg-net's wire",
+        unit.generation
+    );
+    for ask in 0..ASKS {
+        hybrid(&mut wire, ask);
+        if ask.is_multiple_of(3) {
+            classical(&mut wire, ask);
+        }
+        sleep(1_000_000_000);
+    }
+    // A unit's end ends the service: stay, quietly.
+    loop {
+        sleep(60_000_000_000);
+    }
+}
+
+/// One HTTPS GET with the hybrid group, and its line.
+fn hybrid(wire: &mut Wire, ask: u32) {
+    let mut client = match Client::new(provider(false), Arc::new(KernelClock), pem(LEAF)) {
+        Ok(client) => client,
+        Err(why) => {
+            ferrix_rt::notice!("fg-test-client-tls: client refused: {why}");
+            return;
+        }
+    };
+    match wire.get_tls(&mut client, REQUEST) {
+        Ok(answer) => {
+            let verdict = ferrgate_test_client::verdict(&answer);
+            let group = client.group().unwrap_or_default();
+            let suite = client.suite().unwrap_or_default();
+            if verdict.served() {
+                ferrix_rt::notice!(
+                    "fg-test-client-tls: GET https://ferrgate.test/ answered {} over TLS 1.3 {group} {suite} through fg-net, fg-tls, fg-http and fg-files, the bundle's page (ask {ask})",
+                    verdict.status
+                );
+            } else {
+                ferrix_rt::notice!(
+                    "fg-test-client-tls: GET https://ferrgate.test/ answered `{}` over {group} {suite}, {} bytes, the page {} (ask {ask})",
+                    verdict.status,
+                    answer.len(),
+                    if verdict.marked { "found" } else { "not found" }
+                );
+            }
+        }
+        Err(why) => {
+            ferrix_rt::notice!(
+                "fg-test-client-tls: GET https://ferrgate.test/ failed: {why} (ask {ask})"
+            );
+        }
+    }
+}
+
+/// One handshake offering classical X25519 alone, and its line: refused, or
+/// not.
+fn classical(wire: &mut Wire, ask: u32) {
+    let mut client = match Client::new(provider(true), Arc::new(KernelClock), pem(LEAF)) {
+        Ok(client) => client,
+        Err(why) => {
+            ferrix_rt::notice!("fg-test-client-tls: classical client refused locally: {why}");
+            return;
+        }
+    };
+    match wire.get_tls(&mut client, REQUEST) {
+        Err(why) if !client.established => ferrix_rt::notice!(
+            "fg-test-client-tls: a client offering classical X25519 alone was refused: {why} (ask {ask})"
+        ),
+        _ => ferrix_rt::notice!(
+            "fg-test-client-tls: a client offering classical X25519 alone was ANSWERED over {} (ask {ask})",
+            client.group().unwrap_or_default()
+        ),
+    }
+}

@@ -16,7 +16,19 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "fg-test-client-tls"
+path = "src/https.rs"
+test = false
+bench = false
+
+[dependencies]
+rustls.workspace = true
+
 [target.'cfg(target_os = "none")'.dependencies]
+ferrgate-crypto.workspace = true
+ferrgate-provider-a.workspace = true
+ferrgate-tlsglue.workspace = true
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrix-net = { path = "../../../../../lib/network/net" }
 ferrgate-heap.workspace = true

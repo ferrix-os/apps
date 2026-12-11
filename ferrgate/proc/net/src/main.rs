@@ -57,10 +57,22 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
-    let (Some(wire), Some(plain)) = (unit.end("wire"), unit.end("plain")) else {
-        ferrix_rt::notice!("fg-net: no `wire` or `plain` link");
+    // A TLS listener's connections go to fg-tls on the `cipher` link; a
+    // cleartext listener's to fg-http on the `plain` link.
+    let (next, tls) = match (unit.end("cipher"), unit.end("plain")) {
+        (Some(cipher), _) => (cipher, true),
+        (None, Some(plain)) => (plain, false),
+        (None, None) => {
+            ferrix_rt::notice!("fg-net: no `cipher` or `plain` link");
+            return 2;
+        }
+    };
+    let Some(wire) = unit.end("wire") else {
+        ferrix_rt::notice!("fg-net: no `wire` link");
         return 2;
     };
+    let plain = next;
+    let port: u16 = if tls { 443 } else { 80 };
     let rings = match join(&plain, RING) {
         Ok(rings) => rings,
         Err(why) => {
@@ -71,9 +83,9 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let plan = Plan {
         mac: MAC,
         mtu: 1500,
-        steered: vec![80],
+        steered: vec![port],
         listeners: vec![Listener {
-            port: 80,
+            port,
             max_connections: 64,
             max_per_address: 16,
             backlog: 16,
@@ -89,8 +101,9 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         router: None,
     });
     ferrix_rt::notice!(
-        "fg-net start {}: rings joined with fg-http, listening on 10.0.2.15:80",
-        unit.generation
+        "fg-net start {}: rings joined with {}, listening on 10.0.2.15:{port}",
+        unit.generation,
+        if tls { "fg-tls" } else { "fg-http" }
     );
     let Ok(record): Result<Box<[u8; MOST_PAYLOAD]>, _> =
         vec![0_u8; MOST_PAYLOAD].into_boxed_slice().try_into()
@@ -102,6 +115,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         rings,
         wire,
         plain,
+        tls,
         flows: BTreeMap::new(),
         frame: vec![0_u8; FRAME],
         chunk: vec![0_u8; MOST_PAYLOAD],
@@ -135,7 +149,10 @@ struct State {
     net: Net,
     rings: Joined,
     wire: Channel<Kernel>,
+    /// The link to fg-tls (`cipher`) or fg-http (`plain`).
     plain: Channel<Kernel>,
+    /// Whether the next process is fg-tls.
+    tls: bool,
     flows: BTreeMap<u32, Flow>,
     frame: Vec<u8>,
     chunk: Vec<u8>,
@@ -165,23 +182,30 @@ impl State {
         Ok(moved)
     }
 
-    /// New connections, announced to fg-http.
+    /// New connections, announced to fg-tls or fg-http.
     fn announce(&mut self) -> bool {
         let mut moved = false;
         while let Some(accepted) = self.net.accept() {
             moved = true;
             self.flows.insert(accepted.connection, Flow::default());
-            send(
-                &self.plain,
-                &Message::Opened {
+            let message = if self.tls {
+                Message::Accepted {
+                    connection: accepted.connection,
+                    listener: accepted.listener,
+                    peer: accepted.peer,
+                    local: accepted.local,
+                }
+            } else {
+                Message::Opened {
                     connection: accepted.connection,
                     listener: accepted.listener,
                     peer: accepted.peer,
                     tls: false,
                     alpn: Alpn::None,
                     sni: Name::EMPTY,
-                },
-            );
+                }
+            };
+            send(&self.plain, &message);
         }
         moved
     }
@@ -231,14 +255,19 @@ impl State {
         moved
     }
 
-    /// fg-http's control: a connection it closes.
+    /// The next process's control: a connection it resets.
     fn control_in(&mut self) -> Result<bool, &'static str> {
         let mut moved = false;
         let mut message = [0_u8; MOST];
         while let Some((length, _)) = read(&self.plain, &mut message)? {
             moved = true;
             let close = decode(message.get(..length).unwrap_or(&[]));
-            if let Ok(Message::Close { connection, .. }) = close
+            // A graceful end comes as an end record after the answer's last
+            // bytes; only a reset ends a connection at once.
+            if let Ok(Message::Close {
+                connection,
+                graceful: false,
+            }) = close
                 && let Some(flow) = self.flows.get_mut(&connection)
             {
                 flow.ended = true;

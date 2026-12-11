@@ -323,9 +323,26 @@ dependencies = [
 name = "ferrgate-test-client"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-crypto",
  "ferrgate-heap",
+ "ferrgate-provider-a",
+ "ferrgate-tlsglue",
  "ferrgate-unit",
  "ferrix-net",
+ "ferrix-rt",
+ "rustls",
+]
+
+[[package]]
+name = "ferrgate-test-keys"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-crypto",
+ "ferrgate-heap",
+ "ferrgate-keyproto",
+ "ferrgate-keys",
+ "ferrgate-provider-a",
+ "ferrgate-unit",
  "ferrix-rt",
 ]
 
@@ -338,6 +355,27 @@ dependencies = [
  "ferrgate-keys",
  "ferrgate-provider-a",
  "ferrgate-tlsglue",
+ "rustls",
+]
+
+[[package]]
+name = "ferrgate-tls-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-crypto",
+ "ferrgate-heap",
+ "ferrgate-keyproto",
+ "ferrgate-keys",
+ "ferrgate-proto",
+ "ferrgate-provider-a",
+ "ferrgate-ring",
+ "ferrgate-stage",
+ "ferrgate-test-client",
+ "ferrgate-test-keys",
+ "ferrgate-tls",
+ "ferrgate-tlsglue",
+ "ferrgate-unit",
+ "ferrix-rt",
  "rustls",
 ]
 

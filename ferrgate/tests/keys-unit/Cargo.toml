@@ -1,0 +1,32 @@
+[package]
+name = "ferrgate-test-keys"
+description = "fg-keys-test: a test image of the key holder as a unit of the service, its key the host tests' public test key, sealed in a test TPM, until Ferrix's NS-13 key store exists. Never in a deployment."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the holder's start from the test TPM, host-tested; the
+# program is native, a unit of the service with its `keys` link.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-keys-test"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrgate-crypto.workspace = true
+ferrgate-keyproto.workspace = true
+ferrgate-keys = { workspace = true, features = ["test-source"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true
+
+[dev-dependencies]
+ferrgate-provider-a.workspace = true

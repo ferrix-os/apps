@@ -1,0 +1,202 @@
+//! The client's own TCP/IP stack on fg-net's `wire` link, in netd's place:
+//! a Ferrix stack at 10.0.2.2 asking 10.0.2.15, in cleartext or over TLS 1.3.
+
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use ferrgate_unit::{now, read};
+use ferrix_net::iface::Address;
+use ferrix_net::route::Origin;
+use ferrix_net::{
+    Config, Endpoint, Family, Interface, IpAddress, IpCidr, Ipv4, Route, SocketId, Stack,
+};
+use ferrix_rt::Kernel;
+use ferrix_rt::native::Signals;
+use ferrix_rt::native::channel::Channel;
+use ferrix_rt::native::handle::{Deadline, Object as _};
+
+use crate::tls::Client;
+
+/// The client's MAC.
+const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x00, 0x00, 0x02];
+/// The client's address.
+const CLIENT: [u8; 4] = [10, 0, 2, 2];
+/// ferrgate's.
+const SERVER: [u8; 4] = [10, 0, 2, 15];
+/// How long one ask may take, in nanoseconds.
+const ASK: u64 = 5_000_000_000;
+
+/// Milliseconds on the monotonic clock.
+fn millis() -> u64 {
+    now().checked_div(1_000_000).unwrap_or(0)
+}
+
+/// The stack and the wire it runs on.
+pub struct Wire {
+    stack: Stack,
+    link: u32,
+    wire: Channel<Kernel>,
+    frame: Vec<u8>,
+}
+
+impl core::fmt::Debug for Wire {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Wire").finish_non_exhaustive()
+    }
+}
+
+impl Wire {
+    /// The stack on `wire`: one interface, its address, a route.
+    #[must_use]
+    pub fn new(wire: Channel<Kernel>) -> Self {
+        let mut stack = Stack::new(Config::default());
+        stack.seed(now());
+        let link = stack.add_interface(Interface::ethernet(0, b"eth0", MAC, 1500));
+        let _ = stack.set_up(link, true);
+        let _ = stack.add_address(
+            link,
+            Address {
+                cidr: IpCidr::new(IpAddress::V4(Ipv4::new(CLIENT)), 24),
+                peer: None,
+            },
+        );
+        stack.routes_mut().add(Route {
+            destination: IpCidr::new(IpAddress::V4(Ipv4::UNSPECIFIED), 0),
+            gateway: None,
+            interface: link,
+            metric: 100,
+            origin: Origin::Static,
+        });
+        Self {
+            stack,
+            link,
+            wire,
+            frame: vec![0_u8; 2048],
+        }
+    }
+
+    /// Move frames between the stack and the wire, and the stack's timers.
+    fn pump(&mut self) {
+        let at = millis();
+        while let Some(out) = self.stack.poll_transmit(at) {
+            let _ = self.wire.write(&out.frame);
+        }
+        while let Ok(Some((length, _))) = read(&self.wire, &mut self.frame) {
+            self.stack
+                .receive(self.link, self.frame.get(..length).unwrap_or(&[]), at);
+        }
+        if self.stack.poll_at().is_some_and(|due| due <= at) {
+            self.stack.on_timer(at);
+        }
+    }
+
+    /// Wait a little for the wire.
+    fn idle(&self) {
+        let _ = self.wire.wait_one(
+            Signals::READABLE,
+            Deadline::At(now().saturating_add(5_000_000)),
+        );
+    }
+
+    /// Close `socket` and let its last segments go.
+    fn close(&mut self, socket: SocketId) {
+        self.stack.close(socket);
+        for _ in 0..20 {
+            self.pump();
+        }
+    }
+
+    /// Send what of `bytes` the socket takes; drained from `bytes`.
+    fn send(&mut self, socket: SocketId, bytes: &mut Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Ok(taken) = self.stack.send(socket, bytes, None, millis()) {
+            let _ = bytes.drain(..taken.min(bytes.len()));
+        }
+    }
+
+    /// One request in cleartext to port 80: what came back, within 5 s.
+    pub fn get(&mut self, request: &[u8]) -> Vec<u8> {
+        let socket = self.connect(80);
+        let mut chunk = vec![0_u8; 4096];
+        let mut answer = Vec::new();
+        let mut pending = request.to_vec();
+        let deadline = now().saturating_add(ASK);
+        while now() < deadline {
+            self.pump();
+            self.send(socket, &mut pending);
+            match self.stack.recv(socket, &mut chunk, false) {
+                Ok(received) if received.bytes > 0 => {
+                    answer.extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
+                    continue;
+                }
+                Ok(_) if pending.is_empty() => break,
+                _ => {}
+            }
+            self.idle();
+        }
+        self.close(socket);
+        answer
+    }
+
+    /// One request over TLS 1.3 to port 443 with `client`: the plaintext
+    /// answer, within 5 s, or why the handshake failed.
+    ///
+    /// # Errors
+    ///
+    /// The client's refusal or failure, as text, or that the server closed
+    /// before the handshake ended.
+    pub fn get_tls(&mut self, client: &mut Client, request: &[u8]) -> Result<Vec<u8>, String> {
+        let socket = self.connect(443);
+        client.send = request.to_vec();
+        let mut chunk = vec![0_u8; 4096];
+        let deadline = now().saturating_add(ASK);
+        let mut outcome = Err(String::from("no answer within 5 s"));
+        while now() < deadline {
+            self.pump();
+            if let Err(why) = client.step() {
+                outcome = Err(why);
+                break;
+            }
+            let mut outgoing = core::mem::take(&mut client.outgoing);
+            self.send(socket, &mut outgoing);
+            client.outgoing = outgoing;
+            match self.stack.recv(socket, &mut chunk, false) {
+                Ok(received) if received.bytes > 0 => {
+                    client
+                        .incoming
+                        .extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
+                    continue;
+                }
+                // The server's end of the stream.
+                Ok(_) => {
+                    let _ = client.step();
+                    outcome = if client.established {
+                        Ok(core::mem::take(&mut client.received))
+                    } else {
+                        Err(String::from("the server closed before the handshake ended"))
+                    };
+                    break;
+                }
+                Err(_) => {}
+            }
+            if client.closed {
+                outcome = Ok(core::mem::take(&mut client.received));
+                break;
+            }
+            self.idle();
+        }
+        self.close(socket);
+        outcome
+    }
+
+    /// A TCP connection being opened to the server's `port`.
+    fn connect(&mut self, port: u16) -> SocketId {
+        let socket = self.stack.open_tcp(Family::V4);
+        let server = Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), port);
+        let _ = self.stack.connect(socket, server, millis());
+        socket
+    }
+}

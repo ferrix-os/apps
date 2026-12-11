@@ -1,7 +1,15 @@
-//! What the test client judges an answer by, host-tested: its status line,
-//! and whether the test site's page is in it.
+//! The test client's logic, host-tested: what it judges an answer by (its
+//! status line, and whether the test site's page is in it), and its TLS 1.3
+//! client ([`tls`]).
 
 #![no_std]
+
+extern crate alloc;
+
+pub mod tls;
+
+#[cfg(target_os = "none")]
+pub mod native;
 
 /// What the test site's page says.
 pub const MARK: &[u8] = b"ferrgate served this page through fg-net, fg-http and fg-files";
@@ -41,6 +49,12 @@ pub fn verdict(answer: &[u8]) -> Verdict<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pem_block_decodes() {
+        let text = "x\n-----BEGIN TEST-----\nAAEC/w==\n-----END TEST-----\n";
+        assert_eq!(tls::pem(text), [0, 1, 2, 255]);
+    }
 
     #[test]
     fn the_page_served_is_told_from_anything_else() {

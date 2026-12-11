@@ -270,6 +270,11 @@ impl<S: Stage> Child<S> {
         &self.stage
     }
 
+    /// Its stage, to change.
+    pub const fn stage_mut(&mut self) -> &mut S {
+        &mut self.stage
+    }
+
     /// Where it is.
     pub const fn life(&self) -> Life {
         self.life
@@ -348,6 +353,16 @@ impl<S: Stage> Child<S> {
     /// Answers the control messages the turn earned, and the connections it
     /// reset.
     pub fn turn<M: Memory>(&mut self, rings: &mut Rings<M>, budget: usize) -> Out {
+        let out = self.read(rings, budget);
+        self.flush(rings);
+        out
+    }
+
+    /// The first half of [`Child::turn`]: read and queue, write nothing to
+    /// the rings. A process sends the control messages this answers (an
+    /// `Opened` above all) before it calls [`Child::flush`], so the peer
+    /// hears of a connection before any of its records.
+    pub fn read<M: Memory>(&mut self, rings: &mut Rings<M>, budget: usize) -> Out {
         let mut out = Out::default();
         let mut buffer = [0_u8; MOST_PAYLOAD];
         for _ in 0..budget {
@@ -408,9 +423,14 @@ impl<S: Stage> Child<S> {
                 graceful: false,
             });
         }
+        out
+    }
+
+    /// The second half of [`Child::turn`]: write what is queued while the
+    /// rings have room.
+    pub fn flush<M: Memory>(&mut self, rings: &mut Rings<M>) {
         self.network.flush(&mut rings.network_out);
         self.application.flush(&mut rings.application_out);
-        out
     }
 
     /// Whether a side was given up.
