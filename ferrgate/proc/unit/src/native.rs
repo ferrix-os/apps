@@ -117,16 +117,16 @@ impl Joined {
     }
 }
 
+/// A message read: its length, and its one handle if it carried one.
+pub type Message1 = (usize, Option<OwnedHandle<Kernel>>);
+
 /// The next message on `link`, with at most one handle: `Ok(None)` when
 /// there is none now.
 ///
 /// # Errors
 ///
 /// The peer closed the link, or a message did not fit.
-pub fn read(
-    link: &Channel<Kernel>,
-    bytes: &mut [u8],
-) -> Result<Option<(usize, Option<OwnedHandle<Kernel>>)>, &'static str> {
+pub fn read(link: &Channel<Kernel>, bytes: &mut [u8]) -> Result<Option<Message1>, &'static str> {
     let mut handles = [Handle::INVALID; 1];
     match link.read(bytes, &mut handles) {
         Ok(got) => {
