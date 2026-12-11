@@ -172,12 +172,7 @@ impl Wire {
                 }
                 // The server's end of the stream.
                 Ok(_) => {
-                    let _ = client.step();
-                    outcome = if client.established {
-                        Ok(core::mem::take(&mut client.received))
-                    } else {
-                        Err(String::from("the server closed before the handshake ended"))
-                    };
+                    outcome = ended(client);
                     break;
                 }
                 Err(_) => {}
@@ -198,5 +193,17 @@ impl Wire {
         let server = Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), port);
         let _ = self.stack.connect(socket, server, millis());
         socket
+    }
+}
+
+/// The server's end of the stream: what `client` read, if its handshake
+/// ended.
+fn ended(client: &mut Client) -> Result<Vec<u8>, String> {
+    // Records that came with the end.
+    let _ = client.step();
+    if client.established {
+        Ok(core::mem::take(&mut client.received))
+    } else {
+        Err(String::from("the server closed before the handshake ended"))
     }
 }

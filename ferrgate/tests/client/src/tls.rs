@@ -9,12 +9,14 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use rustls::client::UnbufferedClientConnection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{ClientConnectionData, UnbufferedClientConnection};
 use rustls::crypto::{CryptoProvider, WebPkiSupportedAlgorithms};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::time_provider::TimeProvider;
-use rustls::unbuffered::{ConnectionState, EncodeError, InsufficientSizeError, UnbufferedStatus};
+use rustls::unbuffered::{
+    ConnectionState, EncodeError, InsufficientSizeError, UnbufferedStatus, WriteTraffic,
+};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
 /// The name the client asks for, which the test leaf carries.
@@ -119,13 +121,7 @@ impl Client {
                 ConnectionState::WriteTraffic(mut write) => {
                     self.established = true;
                     let data = core::mem::take(&mut self.send);
-                    if !data.is_empty() {
-                        encode_into(&mut self.outgoing, |buffer| {
-                            write
-                                .encrypt(&data, buffer)
-                                .map_err(|_| EncodeError::AlreadyEncoded)
-                        });
-                    }
+                    encrypt(&mut self.outgoing, &data, &mut write);
                     again = false;
                 }
                 ConnectionState::PeerClosed => {
@@ -171,6 +167,22 @@ pub fn pem(text: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Encrypt `data`, if any, onto `outgoing`.
+fn encrypt(
+    outgoing: &mut Vec<u8>,
+    data: &[u8],
+    write: &mut WriteTraffic<'_, ClientConnectionData>,
+) {
+    if data.is_empty() {
+        return;
+    }
+    encode_into(outgoing, |buffer| {
+        write
+            .encrypt(data, buffer)
+            .map_err(|_| EncodeError::AlreadyEncoded)
+    });
 }
 
 /// Append what `write` writes to `outgoing`, growing the space it gets.

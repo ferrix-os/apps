@@ -23,7 +23,7 @@ use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
 use ferrgate_tls::Site;
 use ferrgate_tls_unit::{TlsStage, pem};
-use ferrgate_unit::{Joined, Unit, join, now, read};
+use ferrgate_unit::{Unit, join, now, read};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
@@ -143,7 +143,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         application_in: application.incoming(),
         application_out: application.outgoing(),
     };
-    let mut child = Child::new(TlsStage::new(config), side(network), side(application));
+    // The rings' reader and writer go to the child; their VMOs stay in
+    // `network` and `application`, which live as long as the loop.
+    let mut child = Child::new(
+        TlsStage::new(config),
+        Side::new(network.reader, network.writer),
+        Side::new(application.reader, application.writer),
+    );
     let _ = child.started();
     ferrix_rt::notice!(
         "fg-tls start {}: TLS 1.3 on provider A, X25519MLKEM768 only, its key at fg-keys; rings joined with fg-net and fg-http",
@@ -183,11 +189,6 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             let _ = cipher.wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
         }
     }
-}
-
-/// A side of the child from a link's joined rings.
-fn side(joined: Joined) -> Side {
-    Side::new(joined.reader, joined.writer)
 }
 
 /// Send a turn's control messages, each to its side.

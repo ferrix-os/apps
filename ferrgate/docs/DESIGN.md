@@ -193,3 +193,11 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   steers ports, a test client unit with its own `ferrix-net` stack stands in for `netd` on `fg-net`'s
   `wire` link, and the address is a fixed test lease. The app test `serve` runs it through Ferrix's
   test-app `rows` hook (`wip/d11f-test-app-rows`, test images only).
+* 2026-12-11, the sixth piece (d11f, same branch): HTTPS by separate processes under `max`. `fg-tls`
+  (`proc/tls-unit`) is d11t's `TlsConnection` as the child skeleton's `Stage` between `fg-net`'s
+  `cipher` link (`Accepted` in) and `fg-http`'s `plain` link (`Opened` with `tls`, ALPN and SNI out),
+  `X25519MLKEM768` alone; its CertificateVerify is signed by the key holder, its own unit on the
+  `keys` link, here a test image (`tests/keys-unit`) with the host tests' public test key in a test
+  TPM until Ferrix's NS-13 key store exists. A test client unit offering `X25519MLKEM768` alone, the
+  test leaf pinned, GETs the bundle's page; one offering classical X25519 alone is refused. The app
+  test `https` runs the six units (`tests/tls.rows.toml`).
