@@ -107,13 +107,18 @@ impl Wire {
         }
     }
 
-    /// Send what of `bytes` the socket takes; drained from `bytes`.
-    fn send(&mut self, socket: SocketId, bytes: &mut Vec<u8>) {
+    /// Send what of `bytes` the socket takes; drained from `bytes`. Whether
+    /// it took any.
+    fn send(&mut self, socket: SocketId, bytes: &mut Vec<u8>) -> bool {
         if bytes.is_empty() {
-            return;
+            return false;
         }
-        if let Ok(taken) = self.stack.send(socket, bytes, None, millis()) {
-            let _ = bytes.drain(..taken.min(bytes.len()));
+        match self.stack.send(socket, bytes, None, millis()) {
+            Ok(taken) if taken > 0 => {
+                let _ = bytes.drain(..taken.min(bytes.len()));
+                true
+            }
+            _ => false,
         }
     }
 
@@ -126,7 +131,7 @@ impl Wire {
         let deadline = now().saturating_add(ASK);
         while now() < deadline {
             self.pump();
-            self.send(socket, &mut pending);
+            let _ = self.send(socket, &mut pending);
             match self.stack.recv(socket, &mut chunk, false) {
                 Ok(received) if received.bytes > 0 => {
                     answer.extend_from_slice(chunk.get(..received.bytes).unwrap_or(&[]));
@@ -154,6 +159,10 @@ impl Wire {
         let mut chunk = vec![0_u8; 4096];
         let deadline = now().saturating_add(ASK);
         let mut outcome = Err(String::from("no answer within 5 s"));
+        // Whether the stream is open: a socket still connecting reads as
+        // ended (ferrix-net answers a read of zero bytes before it can
+        // receive), so an end counts only once the ClientHello went.
+        let mut open = false;
         while now() < deadline {
             self.pump();
             if let Err(why) = client.step() {
@@ -161,7 +170,7 @@ impl Wire {
                 break;
             }
             let mut outgoing = core::mem::take(&mut client.outgoing);
-            self.send(socket, &mut outgoing);
+            open |= self.send(socket, &mut outgoing);
             client.outgoing = outgoing;
             match self.stack.recv(socket, &mut chunk, false) {
                 Ok(received) if received.bytes > 0 => {
@@ -171,11 +180,11 @@ impl Wire {
                     continue;
                 }
                 // The server's end of the stream.
-                Ok(_) => {
+                Ok(_) if open => {
                     outcome = ended(client);
                     break;
                 }
-                Err(_) => {}
+                _ => {}
             }
             if client.closed {
                 outcome = Ok(core::mem::take(&mut client.received));

@@ -53,10 +53,16 @@ struct KernelClock;
 
 impl TimeProvider for KernelClock {
     fn current_time(&self) -> Option<UnixTime> {
-        let nanos = lift_calls::clock_read(Kernel, 1).ok()?;
+        // The pinned verifier takes no time from it; rustls asks all the
+        // same. A unit's realtime read was refused under max (d11f-https-2):
+        // then the day the test chain was made, inside its validity.
+        let nanos = lift_calls::clock_read(Kernel, 1).unwrap_or(CHAIN_MADE);
         Some(UnixTime::since_unix_epoch(Duration::from_nanos(nanos)))
     }
 }
+
+/// 2026-12-11 00:00 UTC, in nanoseconds: the test chain's making.
+const CHAIN_MADE: u64 = 1_796_947_200_000_000_000;
 
 /// Provider A, offering the hybrid group alone (`classical` false) or
 /// classical X25519 alone.
@@ -148,8 +154,13 @@ fn classical(wire: &mut Wire, ask: u32) {
         }
     };
     match wire.get_tls(&mut client, REQUEST) {
-        Err(why) if !client.established => ferrix_rt::notice!(
+        // The server's handshake_failure alert: a refusal by TLS, not a
+        // connection lost or a timeout.
+        Err(why) if !client.established && why.contains("HandshakeFailure") => ferrix_rt::notice!(
             "fg-test-client-tls: a client offering classical X25519 alone was refused: {why} (ask {ask})"
+        ),
+        Err(why) if !client.established => ferrix_rt::notice!(
+            "fg-test-client-tls: a client offering classical X25519 alone got no verdict: {why} (ask {ask})"
         ),
         _ => ferrix_rt::notice!(
             "fg-test-client-tls: a client offering classical X25519 alone was ANSWERED over {} (ask {ask})",
