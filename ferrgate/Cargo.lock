@@ -242,6 +242,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-keys-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-crypto",
+ "ferrgate-heap",
+ "ferrgate-keyproto",
+ "ferrgate-keys",
+ "ferrgate-unit",
+ "ferrix-rt",
+ "ferrix-tpmlink",
+ "libcrux-sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "ferrgate-net"
 version = "0.1.0"
 dependencies = [
@@ -494,6 +509,10 @@ version = "0.1.0"
 [[package]]
 name = "ferrix-sync"
 version = "0.1.0"
+
+[[package]]
+name = "ferrix-tpmlink"
+version = "0.3.1"
 
 [[package]]
 name = "ghash"
