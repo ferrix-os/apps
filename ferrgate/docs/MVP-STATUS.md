@@ -24,6 +24,11 @@ Responses carry no `Date`: a unit has no trusted clock under `max` yet (RFC 9110
 
 ## 2. Gates (the latest passing run of each, and the controls)
 
+On the final pin (link names unique within the app): `d11f-un-serve`, `d11f-un-https-2` and
+`d11f-un-proxy` PASSED, `d11f-un-apps` (check-apps), `d11f-un-docs` and `d11f-un-boot` PASSED. The
+controls below ran on the pin before it, whose code differs only in the `fg-net` to `fg-http` link's
+name.
+
 | Behaviour | Row | Control (FIRED) |
 |---|---|---|
 | one request end to end, cleartext | `d11f-gp-serve` PASSED | `d11f-e2e-ctl-digest` (fg-files' digest zeroed) |
