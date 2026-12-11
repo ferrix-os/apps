@@ -19,6 +19,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+ferrgate-fgconf = { path = "../lib/fgconf" }
 ferrgate-http1 = { path = "../lib/http1" }
 ferrgate-pathrules = { path = "../lib/pathrules" }
 ferrgate-proxy = { path = "../proc/proxy" }
@@ -54,6 +55,13 @@ bench = false
 [[bin]]
 name = "fg_proxy_exchange"
 path = "fuzz_targets/fg_proxy_exchange.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_fgconf"
+path = "fuzz_targets/fg_fgconf.rs"
 test = false
 doc = false
 bench = false
