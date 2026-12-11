@@ -220,7 +220,15 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   kind `data`) to the units that read it, declared in its rows file until NS-5a's manifest carries
   it; each unit reads and validates it whole at its start (`proc/unit`'s `config`) and does not start
   on any problem, each said on the log. `fg-net` takes its listeners and upstreams from it, `fg-files`
-  opens its bundle only by the static service's digest, `fg-http` its proxied route and `hidden`, and
+  opens its bundle only by the static service's digest, `fg-http` its routers and `hidden`, and
   `fg-proxy` its upstream. A listener on a port the image does not steer (80 and 443 until NS-6a's
-  grant) and a private key written inline are refused. Not yet from it: host routing (`fg-http`
-  answers every host), `redirect_to_https`, middlewares, and `fg-tls`'s names and chain.
+  grant) and a private key written inline are refused.
+* 2026-12-11, the ninth piece (d11f, same branch): the rest of the MVP's configuration. `fg-tls` serves
+  the plan's first certificate's hosts with the chain in a public file handed after the configuration
+  (no secret, no digest in the row; NS-13's T5). `fg-http` follows the plan's routers (ROUTING.md
+  §2): host (exact or one wildcard label) and path prefix in the plan's order; no router is 404; on a
+  TLS connection a Host that is not the handshake's SNI is 421. A cleartext listener with
+  `redirect_to_https` answers a routed host 308 to https on that host, never on an unchecked one. The
+  MVP's middlewares (PHASES.md §2.1) are in: `strip_prefix` before the target and `headers` on its
+  responses; the `redirect` service is a target. `fg-http` reads every `plain` link (fg-tls's, and a
+  cleartext listener's fg-net). The other middlewares of ROUTING.md §4 are after the MVP.
