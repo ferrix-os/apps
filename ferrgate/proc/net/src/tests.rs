@@ -401,6 +401,7 @@ fn an_outbound_connection_goes_to_a_plan_upstream_alone_and_carries_bytes() {
         Read::Empty,
         "connecting reads empty"
     );
+    assert_eq!(net.connected(), None, "still connecting, not settled");
     let mut now = 1;
     pump(&mut net, &mut up, link, &mut now);
     let (settled, local) = net.connected().expect("established");

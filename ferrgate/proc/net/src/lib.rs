@@ -29,8 +29,8 @@ use alloc::vec::Vec;
 use ferrix_net::iface::Address;
 use ferrix_net::route::Origin;
 use ferrix_net::{
-    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Readiness, Route,
-    SocketId, Stack,
+    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Route, SocketId,
+    Stack,
 };
 
 /// The interface's name inside the stack.
@@ -502,8 +502,11 @@ impl Net {
     /// An outbound connection that settled: established, with the address
     /// it left from, or failed (`None`, and it is gone).
     pub fn connected(&mut self) -> Option<(u32, Option<ferrgate_proto::Endpoint>)> {
+        // A connecting socket reads as ready (ferrix-net answers a read at
+        // once), so only writable, an error or a hangup settles it.
         let (&id, record) = self.connections.iter_mut().find(|(_, record)| {
-            record.connecting && self.stack.readiness(record.socket) != Readiness::default()
+            let ready = self.stack.readiness(record.socket);
+            record.connecting && (ready.writable || ready.error || ready.hangup)
         })?;
         let ready = self.stack.readiness(record.socket);
         let local = self.stack.local_endpoint(record.socket);
