@@ -1,0 +1,91 @@
+# The app test `https`'s service (Ferrix's NATIVE-SERVICES-MANIFEST.md §7): its units, test
+# programs among them, its configuration and bundle as sealed data images, in this test's image
+# alone. The `wire` is a channel between the test client and fg-net, in netd's place.
+
+[service]
+restart = "up-to 2"
+
+[[service.unit]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "site"]
+
+[[service.unit]]
+name = "http"
+image = "usr/lib/ferrgate/fg-http"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "keys"
+image = "usr/lib/ferrgate/test/fg-keys-test"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.unit]]
+name = "tls"
+image = "usr/lib/ferrgate/fg-tls"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain"]
+
+[[service.unit]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "client"
+image = "usr/lib/ferrgate/test/fg-test-client-tls"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.image]]
+name = "config"
+file = "usr/lib/ferrgate/test/https.toml"
+kind = "data"
+
+[[service.image]]
+name = "site"
+file = "usr/lib/ferrgate/test/site.fgb"
+kind = "data"
+
+[[service.image]]
+name = "chain"
+file = "usr/lib/ferrgate/test/test-chain.pem"
+kind = "public"
+
+[[service.link]]
+from = "client"
+to = "net"
+name = "wire"
+
+[[service.link]]
+from = "net"
+to = "tls"
+name = "cipher"
+
+[[service.link]]
+from = "tls"
+to = "http"
+name = "plain"
+
+[[service.link]]
+from = "net"
+to = "http"
+name = "clear"
+
+[[service.link]]
+from = "tls"
+to = "keys"
+name = "keys"
+
+[[service.link]]
+from = "http"
+to = "files"
+name = "files"

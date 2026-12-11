@@ -144,6 +144,12 @@ to = "etc/ferrgate/ferrgate.toml"
 mode = "644"
 
 [[package.files]]
+from = "deploy/site.fgb"
+source = "folder"
+to = "etc/ferrgate/site.fgb"
+mode = "644"
+
+[[package.files]]
 from = "deploy/chain.pem"
 source = "folder"
 to = "etc/ferrgate/chain.pem"
@@ -206,8 +212,8 @@ memory = "2048"
 timeout = "600"
 
 # One request served end to end under max by separate processes: fg-net,
-# fg-http and fg-files, each a unit row of one service (tests/serve.rows.toml,
-# test-app's `rows`, in this test's image alone), and a test client unit on
+# fg-http and fg-files, each a unit row of one service (tests/serve.service.toml,
+# a test service file, in this test's image alone), and a test client unit on
 # fg-net's wire in netd's place until NS-6a steers ports. The units start
 # with the partitions, before the shell runs the row, so the row expects the
 # client's line, which it says again each second; each unit's own start line
@@ -219,12 +225,11 @@ expect = ["fg-test-client: GET / answered HTTP/1.1 200 OK through fg-net, fg-htt
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-# rows = "tests/serve.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
-# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
+service = "tests/serve.service.toml"
 
 # HTTPS served end to end under max by separate processes (the MVP's core
 # path): fg-net, fg-tls, the key holder, fg-http and fg-files, each a unit
-# row of one service (tests/tls.rows.toml). The test client unit on fg-net's
+# row of one service (tests/https.service.toml). The test client unit on fg-net's
 # wire does a TLS 1.3 handshake offering X25519MLKEM768 alone, the test
 # chain's leaf pinned, and GETs the bundle's page; fg-tls's CertificateVerify
 # is signed by the key holder over its link. Every third ask a client
@@ -237,11 +242,10 @@ expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-# rows = "tests/tls.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
-# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
+service = "tests/https.service.toml"
 
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
-# behind fg-http (tests/proxy.rows.toml). The client's `GET /app/hello`,
+# behind fg-http (tests/proxy-https.service.toml). The client's `GET /app/hello`,
 # carrying an `X-Forwarded-For` of its own, goes through fg-net, fg-tls and
 # fg-http to fg-proxy, which writes the upstream request from fg-http's
 # canonical reading and asks fg-net for a connection to the plan's upstream
@@ -255,14 +259,13 @@ expect = ["fg-test-client-tls: GET https://ferrgate.test/app/hello answered HTTP
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-# rows = "tests/proxy.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
-# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
+service = "tests/proxy-https.service.toml"
 
 # ferrgate as a native service (Ferrix's NATIVE-SERVICES-MANIFEST.md §2, NS-5a): the MVP's units,
 # each its own process, as the app tests' rows run them, less the test client and upstream. Ports
 # 80 and 443 and the outbound range are fg-net's; a `net` link boots once Ferrix's NS-6a builds the
-# pair. The key holder is the test one until NS-13's TPM-sealed key (MVP-STATUS.md §3), and the
-# site bundle stays built into fg-files until fg-files reads it as a handed data image.
+# pair. The key holder is the test one until NS-13's TPM-sealed key (MVP-STATUS.md §3); the site
+# bundle is the tests' until a deployment's.
 [service]
 restart = "up-to 2"
 
@@ -298,7 +301,7 @@ name = "files"
 image = "usr/lib/ferrgate/fg-files"
 promise = "4MiB"
 limit = "32MiB"
-handed = ["config"]
+handed = ["config", "site"]
 
 [[service.unit]]
 name = "proxy"
@@ -310,6 +313,11 @@ handed = ["config"]
 [[service.image]]
 name = "config"
 file = "etc/ferrgate/ferrgate.toml"
+kind = "data"
+
+[[service.image]]
+name = "site"
+file = "etc/ferrgate/site.fgb"
 kind = "data"
 
 [[service.image]]
