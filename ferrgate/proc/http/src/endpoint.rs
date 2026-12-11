@@ -177,7 +177,7 @@ impl Endpoint {
         };
         let mut out = Vec::new();
         let here = here(open, connection, site);
-        let after = open.http.answered(bytes, close, &here, date, &mut out);
+        let after = open.http.proxy_answer(bytes, close, &here, date, &mut out);
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records

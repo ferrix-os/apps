@@ -35,7 +35,7 @@ pub const KEEPALIVE_REQUESTS: u32 = 1000;
 pub trait Proxy {
     /// Send `head` and its `body` (empty for none) from the client at `peer`
     /// as request `id`, without waiting: its answer comes later, to
-    /// [`Connection::answered`]. Whether it went.
+    /// [`Connection::proxy_answer`]. Whether it went.
     fn send(
         &self,
         id: u32,
@@ -409,7 +409,7 @@ impl Connection {
     /// The answer to the proxied request this connection awaits: written,
     /// the route's fields set on it, and the bytes held since read. Whether
     /// the connection goes on.
-    pub fn answered(
+    pub fn proxy_answer(
         &mut self,
         bytes: &[u8],
         close: bool,
