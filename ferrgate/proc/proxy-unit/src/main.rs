@@ -7,6 +7,8 @@
 //! `Connect` and has no socket of its own.
 //!
 //! Its upstream and route are the plan's (the configuration handed to it).
+//! A plan with no proxied route leaves it idle: it stays up and serves
+//! nothing, since a unit's end restarts the whole service.
 //!
 //! Requests are concurrent: each is a job with its own exchange, and as
 //! many run at once as the pool has connections ([`POOL`]); the rest wait
@@ -30,7 +32,9 @@ use ferrgate_proto::{Endpoint, MOST, Message, decode, encode};
 use ferrgate_proxy::exchange::{Exchange, Outcome, Timeouts};
 use ferrgate_proxy::pool::{ConnectionId, Pool, Take};
 use ferrgate_proxy::request::Upstream;
-use ferrgate_proxy_unit::{CHUNK, MOST_REQUEST, answer, chunk, read_request, upstream_request};
+use ferrgate_proxy_unit::{
+    CHUNK, MOST_REQUEST, Start, answer, chunk, read_request, start, upstream_request,
+};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
@@ -67,14 +71,19 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(config) = ferrgate_unit::plan(&unit, "fg-proxy") else {
         return 6;
     };
-    let Some(([a, b, c, d], port, pass_host)) = ferrgate_unit::config::upstream(&config) else {
-        ferrix_rt::notice!("fg-proxy: the plan has no proxy service");
-        return 6;
-    };
-    let upstream = Endpoint {
-        address: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-        v6: false,
-        port,
+    let (upstream, route) = match start(ferrgate_unit::config::upstream(&config)) {
+        Start::Serve { to, route } => (to, route),
+        Start::Idle => {
+            // No proxied route: stay up, serving nothing, so the service
+            // stays up (a unit's end restarts the whole service).
+            ferrix_rt::notice!(
+                "fg-proxy start {}: the plan has no proxied route; idle",
+                unit.generation
+            );
+            loop {
+                ferrgate_unit::sleep(3_600_000_000_000);
+            }
+        }
     };
     let (Some(proxy), Some(sock)) = (unit.end("proxy"), unit.end("sock")) else {
         ferrix_rt::notice!("fg-proxy: no `proxy` or `sock` link");
@@ -97,8 +106,9 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         return 4;
     };
     ferrix_rt::notice!(
-        "fg-proxy start {}: the plan's upstream {a}.{b}.{c}.{d}:{port} through fg-net's sock link, at most {POOL} connections",
-        unit.generation
+        "fg-proxy start {}: the plan's upstream {} through fg-net's sock link, at most {POOL} connections",
+        unit.generation,
+        route.host
     );
     let mut state = State {
         proxy,
@@ -106,10 +116,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         rings,
         pool: Pool::new(POOL),
         upstream,
-        route: Upstream {
-            host: alloc::format!("{a}.{b}.{c}.{d}:{port}"),
-            pass_host,
-        },
+        route,
         record,
         jobs: BTreeMap::new(),
         waiting: VecDeque::new(),

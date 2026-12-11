@@ -330,5 +330,41 @@ impl Reading {
     }
 }
 
+/// What `fg-proxy` does with its plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    /// Serve the plan's proxy service: its upstream, and the route's `Host`.
+    Serve {
+        /// The upstream's address and port.
+        to: ferrgate_proto::Endpoint,
+        /// The upstream request's host.
+        route: Upstream,
+    },
+    /// The plan has no proxied route: nothing to serve. `fg-proxy` stays up,
+    /// idle, so a deployment without a proxy route keeps its service (a unit
+    /// that ends restarts the whole service).
+    Idle,
+}
+
+/// The start for the plan's proxy service's upstream (its IPv4 address,
+/// port, and whether the client's `Host` goes up), or [`Start::Idle`].
+#[must_use]
+pub fn start(upstream: Option<([u8; 4], u16, bool)>) -> Start {
+    match upstream {
+        Some(([a, b, c, d], port, pass_host)) => Start::Serve {
+            to: ferrgate_proto::Endpoint {
+                address: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                v6: false,
+                port,
+            },
+            route: Upstream {
+                host: alloc::format!("{a}.{b}.{c}.{d}:{port}"),
+                pass_host,
+            },
+        },
+        None => Start::Idle,
+    }
+}
+
 #[cfg(test)]
 mod tests;

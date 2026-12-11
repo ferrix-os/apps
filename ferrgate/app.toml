@@ -275,6 +275,18 @@ memory = "2048"
 timeout = "600"
 service = "tests/https.service.toml"
 
+# fg-proxy kept in a service whose plan has no proxied route (the https units
+# and fg-proxy, tests/proxy-idle.service.toml): fg-proxy idles, and the
+# service, which a unit's end would restart whole, stays up and serves.
+[[test]]
+name = "proxy-idle"
+guest = "sleep 30"
+expect = ["fg-proxy start 0: the plan has no proxied route; idle", "fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+service = "tests/proxy-idle.service.toml"
+
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
 # behind fg-http (tests/proxy-https.service.toml). The client's `GET /app/hello`,
 # carrying an `X-Forwarded-For` of its own, goes through fg-net, fg-tls and

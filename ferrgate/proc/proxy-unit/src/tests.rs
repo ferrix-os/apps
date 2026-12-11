@@ -147,3 +147,15 @@ fn a_body_crosses_with_its_length_and_goes_up_reframed() {
     assert_eq!(seen.method, ferrgate_http1::Method::Post);
     assert_eq!(body, b"{\"a\":1}");
 }
+
+#[test]
+fn a_plan_without_a_proxy_route_idles_and_one_with_it_serves() {
+    assert_eq!(start(None), Start::Idle);
+    let Start::Serve { to, route } = start(Some(([10, 0, 3, 2], 8080, true))) else {
+        panic!("a plan with an upstream serves it");
+    };
+    assert_eq!(to.address[..4], [10, 0, 3, 2]);
+    assert_eq!(to.port, 8080);
+    assert_eq!(route.host, "10.0.3.2:8080");
+    assert!(route.pass_host);
+}
