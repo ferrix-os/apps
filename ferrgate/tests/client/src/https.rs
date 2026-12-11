@@ -34,6 +34,8 @@ ferrix_rt::entry!(main);
 
 /// The test chain's leaf, which the client pins.
 const LEAF: &str = include_str!("../../../proc/tls/tests/data/leaf.pem");
+/// A GET slower than this, in milliseconds, is said to be.
+const SLOW: u64 = 500;
 /// How many times it asks.
 const ASKS: u32 = 240;
 /// The request.
@@ -245,16 +247,31 @@ fn hybrid(wire: &mut Wire, ask: u32) {
             return;
         }
     };
-    match wire.get_tls(&mut client, REQUEST) {
+    let started = ferrgate_unit::now();
+    let asked = wire.get_tls(&mut client, REQUEST);
+    let millis = ferrgate_unit::now()
+        .saturating_sub(started)
+        .checked_div(1_000_000)
+        .unwrap_or(0);
+    match asked {
         Ok(answer) => {
             let verdict = ferrgate_test_client::verdict(&answer);
             let group = client.group().unwrap_or_default();
             let suite = client.suite().unwrap_or_default();
             if verdict.served() {
                 ferrix_rt::notice!(
-                    "fg-test-client-tls: GET https://ferrgate.test/ answered {} over TLS 1.3 {group} {suite} through fg-net, fg-tls, fg-http and fg-files, the bundle's page (ask {ask})",
+                    "fg-test-client-tls: GET https://ferrgate.test/ answered {} over TLS 1.3 {group} {suite} through fg-net, fg-tls, fg-http and fg-files, the bundle's page in {millis} ms (ask {ask})",
                     verdict.status
                 );
+                // The doorbells' check: a handshake and a request take a few
+                // round trips through four processes, each woken by its
+                // peer's bell; a sleeper woken only by its ceiling makes it
+                // seconds.
+                if millis > SLOW {
+                    ferrix_rt::notice!(
+                        "fg-test-client-tls: a GET took {millis} ms, past {SLOW} ms (ask {ask})"
+                    );
+                }
             } else {
                 ferrix_rt::notice!(
                     "fg-test-client-tls: GET https://ferrgate.test/ answered `{}` over {group} {suite}, {} bytes, the page {} (ask {ask})",
