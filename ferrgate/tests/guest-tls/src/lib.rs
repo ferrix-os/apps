@@ -276,13 +276,7 @@ impl Client {
                 }
                 ConnectionState::WriteTraffic(mut write) => {
                     let data = core::mem::take(&mut self.send);
-                    if !data.is_empty() {
-                        encode_into(&mut self.outgoing, |buffer| {
-                            write
-                                .encrypt(&data, buffer)
-                                .map_err(|_| EncodeError::AlreadyEncoded)
-                        });
-                    }
+                    encrypt_into(&mut write, &data, &mut self.outgoing);
                     again = false;
                 }
                 ConnectionState::PeerClosed => {}
@@ -295,6 +289,22 @@ impl Client {
             }
         }
     }
+}
+
+/// Encrypt `data`, if any, into `outgoing`.
+fn encrypt_into(
+    write: &mut rustls::unbuffered::WriteTraffic<'_, rustls::client::ClientConnectionData>,
+    data: &[u8],
+    outgoing: &mut Vec<u8>,
+) {
+    if data.is_empty() {
+        return;
+    }
+    encode_into(outgoing, |buffer| {
+        write
+            .encrypt(data, buffer)
+            .map_err(|_| EncodeError::AlreadyEncoded)
+    });
 }
 
 /// Move bytes both ways until neither side has any to move.
