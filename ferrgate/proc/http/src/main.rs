@@ -315,7 +315,7 @@ impl State {
             None => false,
         };
         for at in 0..self.peers.len() {
-            moved |= self.control(at)?;
+            moved |= self.control(at, site)?;
             moved |= self.records(at, site);
             let flushed = self.flush(at)?;
             if flushed && let Some(peer) = self.peers.get(at) {
@@ -383,8 +383,8 @@ impl State {
     }
 
     /// Control from peer `at`: connections opened and closed.
-    fn control(&mut self, at: usize) -> Result<bool, &'static str> {
-        let Some(peer) = self.peers.get(at) else {
+    fn control(&mut self, at: usize, site: &Site<'_>) -> Result<bool, &'static str> {
+        let Some(peer) = self.peers.get_mut(at) else {
             return Ok(false);
         };
         let mut moved = false;
@@ -401,7 +401,11 @@ impl State {
                     }
                     _ => {}
                 }
-                let answer = self.endpoint.control(&control);
+                // An `Opened` reads the records that came before it.
+                let answer = self
+                    .endpoint
+                    .control_with(&control, site, &HttpDate::NO_CLOCK);
+                peer.waiting.extend(answer.records);
                 send(&peer.plain, &answer.control);
             }
         }
@@ -420,8 +424,13 @@ impl State {
         while let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer) {
             moved = true;
             // A record for a connection another peer opened is not this
-            // peer's to send.
-            if self.owners.get(&record.connection) != Some(&at) {
+            // peer's to send. One whose `Opened` has not been read yet goes
+            // to the endpoint, which keeps it until then (FG-F2).
+            if self
+                .owners
+                .get(&record.connection)
+                .is_some_and(|&owner| owner != at)
+            {
                 continue;
             }
             let payload = self.buffer.get(..record.length).unwrap_or(&[]);

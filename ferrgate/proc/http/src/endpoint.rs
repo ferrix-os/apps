@@ -16,6 +16,13 @@ use crate::{After, Connection, Site};
 
 /// The most connections one `fg-http` holds.
 pub const MOST_CONNECTIONS: usize = 4096;
+/// The most records kept for connections whose `Opened` has not been read
+/// yet, and their most bytes (finding FG-F2): fg-tls writes the `Opened` on
+/// the link and then the plaintext on the ring, and a turn can read the ring
+/// first. Past either, the oldest is dropped and its connection reset.
+pub const MOST_EARLY: usize = 256;
+/// The most bytes kept so.
+pub const MOST_EARLY_BYTES: usize = 1_048_576;
 
 /// What `fg-http` says back for a record.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -43,6 +50,9 @@ pub struct Endpoint {
     connections: BTreeMap<u32, Open>,
     /// Whether each listener, by the plan's index, redirects to https.
     redirects: Vec<bool>,
+    /// Records that came before their connection's `Opened`.
+    early: Vec<(u32, Kind, Vec<u8>)>,
+    early_bytes: usize,
 }
 
 impl Endpoint {
@@ -53,6 +63,8 @@ impl Endpoint {
             options,
             connections: BTreeMap::new(),
             redirects: Vec::new(),
+            early: Vec::new(),
+            early_bytes: 0,
         }
     }
 
@@ -68,6 +80,52 @@ impl Endpoint {
     #[must_use]
     pub fn open(&self) -> usize {
         self.connections.len()
+    }
+
+    /// How many records wait for their connection's `Opened`.
+    #[must_use]
+    pub fn early(&self) -> usize {
+        self.early.len()
+    }
+
+    /// The records kept for `connection`, taken out in order.
+    fn take_early(&mut self, connection: u32) -> Vec<(Kind, Vec<u8>)> {
+        if !self.early.iter().any(|(id, _, _)| *id == connection) {
+            return Vec::new();
+        }
+        let mut mine = Vec::new();
+        let mut kept = Vec::new();
+        for (id, kind, payload) in core::mem::take(&mut self.early) {
+            if id == connection {
+                self.early_bytes = self.early_bytes.saturating_sub(payload.len());
+                mine.push((kind, payload));
+            } else {
+                kept.push((id, kind, payload));
+            }
+        }
+        self.early = kept;
+        mine
+    }
+
+    /// A control message from the ring's other end: `Opened` opens a
+    /// connection, and the records that came before it are read now;
+    /// `Closed` forgets one. Past [`MOST_CONNECTIONS`], or for an id already
+    /// open, it is refused with a reset.
+    pub fn control_with(&mut self, message: &Message, site: &Site<'_>, date: &HttpDate) -> Answer {
+        let mut answer = self.control(message);
+        if let Message::Opened { connection, .. } = *message
+            && self.connections.contains_key(&connection)
+        {
+            for (kind, payload) in self.take_early(connection) {
+                let more = self.record(connection, kind, &payload, site, date);
+                answer.records.extend(more.records);
+                answer.control.extend(more.control);
+            }
+        }
+        if let Message::Closed { connection, .. } = *message {
+            let _ = self.take_early(connection);
+        }
+        answer
     }
 
     /// A control message from the ring's other end: `Opened` opens a
@@ -128,11 +186,27 @@ impl Endpoint {
     ) -> Answer {
         let mut answer = Answer::default();
         let Some(open) = self.connections.get_mut(&connection) else {
-            // Bytes of a connection never opened: the peer is wrong.
-            answer.control.push(Message::Close {
-                connection,
-                graceful: false,
-            });
+            // Its `Opened` may not have been read yet: kept, bounded; the
+            // oldest past the bound is dropped and its connection reset.
+            let mut payload_owned = Vec::new();
+            if payload_owned.try_reserve_exact(payload.len()).is_err() {
+                answer.control.push(Message::Close {
+                    connection,
+                    graceful: false,
+                });
+                return answer;
+            }
+            payload_owned.extend_from_slice(payload);
+            self.early_bytes = self.early_bytes.saturating_add(payload.len());
+            self.early.push((connection, kind, payload_owned));
+            while self.early.len() > MOST_EARLY || self.early_bytes > MOST_EARLY_BYTES {
+                let (gone, _, bytes) = self.early.remove(0);
+                self.early_bytes = self.early_bytes.saturating_sub(bytes.len());
+                answer.control.push(Message::Close {
+                    connection: gone,
+                    graceful: false,
+                });
+            }
             return answer;
         };
         match kind {

@@ -112,6 +112,17 @@ struct Flow {
 /// (apart from the keep-alive idle timeout of a connection that has).
 pub const HANDSHAKE_MS: u64 = 10_000;
 
+/// How long a record may wait for its connection's `Accepted`: fg-net
+/// writes the `Accepted` on the link and then the connection's records on
+/// the ring, and this process reads the link before the ring, so a turn can
+/// find a record whose `Accepted` it has not read yet (finding FG-F2). It is
+/// kept until the `Accepted` comes, and reset past this.
+pub const EARLY_MS: u64 = 2_000;
+/// The most records kept waiting so, and their most bytes in all.
+pub const MOST_EARLY: usize = 256;
+/// The most bytes of records kept waiting.
+pub const MOST_EARLY_BYTES: usize = 1_048_576;
+
 /// `fg-tls`'s stage: one server configuration, its connections.
 pub struct TlsStage {
     config: Arc<ServerConfig>,
@@ -123,6 +134,10 @@ pub struct TlsStage {
     pub refused: Vec<(u32, String)>,
     /// The latest time given, milliseconds.
     now: u64,
+    /// Records that came before their connection's `Accepted`: each with
+    /// when it came (`EARLY_MS`).
+    early: Vec<(u64, u32, Kind, Vec<u8>)>,
+    early_bytes: usize,
 }
 
 impl core::fmt::Debug for TlsStage {
@@ -134,6 +149,40 @@ impl core::fmt::Debug for TlsStage {
 }
 
 impl TlsStage {
+    /// The records kept for `connection` before its `Accepted`, in order.
+    fn replay(&mut self, connection: u32, out: &mut Out) {
+        if !self.early.iter().any(|(_, id, _, _)| *id == connection) {
+            return;
+        }
+        let mut kept = Vec::new();
+        let mut mine = Vec::new();
+        for entry in core::mem::take(&mut self.early) {
+            if entry.1 == connection {
+                mine.push(entry);
+            } else {
+                kept.push(entry);
+            }
+        }
+        self.early = kept;
+        for (_, _, kind, payload) in mine {
+            self.early_bytes = self.early_bytes.saturating_sub(payload.len());
+            self.network_record(
+                Record {
+                    connection,
+                    kind,
+                    payload: &payload,
+                },
+                out,
+            );
+        }
+    }
+
+    /// How many records wait for their connection's `Accepted`.
+    #[must_use]
+    pub fn early(&self) -> usize {
+        self.early.len()
+    }
+
     /// A stage serving `config`.
     #[must_use]
     pub const fn new(config: Arc<ServerConfig>) -> TlsStage {
@@ -143,6 +192,8 @@ impl TlsStage {
             handshakes: Vec::new(),
             refused: Vec::new(),
             now: 0,
+            early: Vec::new(),
+            early_bytes: 0,
         }
     }
 
@@ -240,6 +291,7 @@ impl Stage for TlsStage {
                         since: self.now,
                     },
                 );
+                self.replay(connection, out);
             }
             Err(_) => out.control_to_network.push(Message::Close {
                 connection,
@@ -251,7 +303,18 @@ impl Stage for TlsStage {
     fn network_record(&mut self, record: Record<'_>, out: &mut Out) {
         let connection = record.connection;
         let Some(flow) = self.flows.get_mut(&connection) else {
-            out.to_network.push((connection, Kind::Reset, Vec::new()));
+            // Its `Accepted` may not have been read yet: kept a while.
+            let fits = self.early.len() < MOST_EARLY
+                && self.early_bytes.saturating_add(record.payload.len()) <= MOST_EARLY_BYTES;
+            let mut payload = Vec::new();
+            if fits && payload.try_reserve_exact(record.payload.len()).is_ok() {
+                payload.extend_from_slice(record.payload);
+                self.early_bytes = self.early_bytes.saturating_add(payload.len());
+                self.early
+                    .push((self.now, connection, record.kind, payload));
+            } else {
+                out.to_network.push((connection, Kind::Reset, Vec::new()));
+            }
             return;
         };
         match record.kind {
@@ -317,6 +380,25 @@ impl Stage for TlsStage {
     fn tick(&mut self, now_ms: u64, out: &mut Out) {
         self.now = self.now.max(now_ms);
         let now = self.now;
+        // Records whose `Accepted` never came: reset.
+        let mut gone = Vec::new();
+        self.early.retain(|(came, connection, _, payload)| {
+            let keep = now.saturating_sub(*came) < EARLY_MS;
+            if !keep {
+                gone.push((*connection, payload.len()));
+            }
+            keep
+        });
+        for (connection, bytes) in gone {
+            self.early_bytes = self.early_bytes.saturating_sub(bytes);
+            if !out
+                .to_network
+                .iter()
+                .any(|(id, kind, _)| *id == connection && *kind == Kind::Reset)
+            {
+                out.to_network.push((connection, Kind::Reset, Vec::new()));
+            }
+        }
         let late: Vec<u32> = self
             .flows
             .iter()

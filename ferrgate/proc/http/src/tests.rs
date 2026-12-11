@@ -215,6 +215,48 @@ mod pipeline {
         }
     }
 
+    /// FG-F2: a request whose `Opened` has not been read yet is kept and
+    /// answered when the `Opened` comes; before, it was refused with a reset
+    /// and the client waited for an answer that never came.
+    #[test]
+    fn a_request_before_its_opened_is_answered_once_it_comes() {
+        let bytes = bundle_bytes();
+        let site = site(&bytes, false);
+        let date = HttpDate::from_unix(0);
+        let mut http = Endpoint::new(Options::default());
+        let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        let early = http.record(21, Kind::Data, request, &site, &date);
+        assert!(
+            early.records.is_empty() && early.control.is_empty(),
+            "{early:?}"
+        );
+        assert_eq!(http.early(), 1);
+        let opened = Message::Opened {
+            connection: 21,
+            listener: 0,
+            peer: address(40_000),
+            tls: false,
+            alpn: ferrgate_proto::Alpn::Http11,
+            sni: ferrgate_proto::Name::new(b"localhost").unwrap(),
+        };
+        let answer = http.control_with(&opened, &site, &date);
+        assert_eq!(http.early(), 0);
+        let text: Vec<u8> = answer
+            .records
+            .iter()
+            .filter(|(id, kind, _)| *id == 21 && *kind == Kind::Data)
+            .flat_map(|(_, _, payload)| payload.clone())
+            .collect();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"), "{text}");
+        assert!(text.contains(INDEX), "{text}");
+        // Kept records are bounded: the oldest goes, its connection reset.
+        for id in 0..u32::try_from(crate::endpoint::MOST_EARLY).unwrap() + 1 {
+            let _ = http.record(1_000 + id, Kind::Data, b"x", &site, &date);
+        }
+        assert_eq!(http.early(), crate::endpoint::MOST_EARLY);
+    }
+
     #[test]
     fn a_request_crosses_the_processes_and_its_answer_comes_back() {
         let bytes = bundle_bytes();

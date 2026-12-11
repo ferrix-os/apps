@@ -23,7 +23,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::time_provider::TimeProvider;
 
-use super::{TlsStage, pem};
+use super::{EARLY_MS, MOST_EARLY, TlsStage, pem};
 
 const LEAF: &str = include_str!("../../tls/tests/data/leaf.pem");
 const CA: &str = include_str!("../../tls/tests/data/ca.pem");
@@ -367,4 +367,84 @@ fn a_handshake_not_finished_in_time_is_closed() {
     stage.tick(1_000 + 10_000, &mut out);
     assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
     assert_eq!(stage.refused.len(), 1);
+}
+
+/// FG-F2: fg-net writes a connection's `Accepted` on the link, then its
+/// ClientHello on the ring; a turn that reads the ring first finds the
+/// ClientHello before the `Accepted`. It is kept, and the handshake goes on
+/// when the `Accepted` comes: before, it was answered with a reset and the
+/// handshake waited 10 s for a ClientHello that had come.
+#[test]
+fn a_client_hello_before_its_accepted_is_kept_until_it() {
+    let mut stage = stage();
+    let mut client = client(false);
+    let mut seen = Seen::default();
+    client.step().unwrap();
+    let hello = core::mem::take(&mut client.outgoing);
+    let mut out = Out::default();
+    stage.network_record(
+        Record {
+            connection: CONNECTION,
+            kind: Kind::Data,
+            payload: &hello,
+        },
+        &mut out,
+    );
+    assert!(out.to_network.is_empty(), "no reset: {:?}", out.to_network);
+    assert_eq!(stage.early(), 1);
+    let mut out = Out::default();
+    stage.accepted(
+        &Message::Accepted {
+            connection: CONNECTION,
+            listener: 0,
+            peer: endpoint(40_000),
+            local: endpoint(443),
+        },
+        &mut out,
+    );
+    assert_eq!(stage.early(), 0);
+    assert!(
+        out.to_network
+            .iter()
+            .any(|(_, kind, payload)| *kind == Kind::Data && !payload.is_empty()),
+        "the server's flight"
+    );
+    seen.take(out, &mut client);
+    run(&mut stage, &mut client, &mut seen).unwrap();
+    assert!(client.established);
+}
+
+/// A record whose `Accepted` never comes is reset once `EARLY_MS` passed,
+/// and the records kept are bounded.
+#[test]
+fn a_record_whose_accepted_never_comes_is_reset() {
+    let mut stage = stage();
+    let mut out = Out::default();
+    stage.tick(1_000, &mut out);
+    stage.network_record(
+        Record {
+            connection: 9,
+            kind: Kind::Data,
+            payload: b"hello",
+        },
+        &mut out,
+    );
+    stage.tick(1_000 + EARLY_MS - 1, &mut out);
+    assert!(out.to_network.is_empty());
+    stage.tick(1_000 + EARLY_MS, &mut out);
+    assert_eq!(out.to_network, vec![(9, Kind::Reset, Vec::new())]);
+    assert_eq!(stage.early(), 0);
+    let mut out = Out::default();
+    for at in 0..MOST_EARLY + 1 {
+        stage.network_record(
+            Record {
+                connection: 100 + u32::try_from(at).unwrap(),
+                kind: Kind::Data,
+                payload: b"x",
+            },
+            &mut out,
+        );
+    }
+    assert_eq!(stage.early(), MOST_EARLY);
+    assert_eq!(out.to_network.len(), 1, "past the bound, reset at once");
 }
