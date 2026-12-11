@@ -18,6 +18,8 @@ WebTransport, as a native Ferrix program in isolated processes. Start with
 | `lib/fgconf` | the configuration: a bounded TOML reader of ferrgate's own and the MVP's schema validated whole into a plan, every problem with its line |
 | `proc/shm` | a ring's VMO, made, mapped and seen as atomic words |
 | `tools/bundle` | the host's bundle builder: a directory into the bundle, and the digest line for the configuration |
+| `proc/unit` | a process as a unit of a native service: its start read, its links by name, two units' fgrings joined over their channel |
+| `tests/client`, `tests/site`, `tests/serve.rows.toml` | the app test `serve`: fg-net, fg-http and fg-files as units of one service under max, and a client unit on fg-net's wire in netd's place |
 | `proc/heap` | the native processes' allocator: size classes over a static arena, then VMOs, bounded |
 | `proc/files` | `fg-files`' answers from the bundle, every segment checked again |
 | `proc/net` | `fg-net`'s decisions over Ferrix's `ferrix-net` stack: the plan's listeners on steered ports only, the leased address as a fact, connection limits; driven end to end on the host behind a narrow frames-and-lease interface until Ferrix's NS-6a |

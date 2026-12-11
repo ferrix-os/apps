@@ -185,3 +185,11 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   `tools/bundle` (the host's bundle builder). Found under `max`: a shell-started program's two
   mappings of one VMO did not share their pages (`d11f-p5-start-2`); the `start` row reports that
   check and does not count it, and the question is the platform's.
+* 2026-12-11, the fifth piece (d11f, apps branch `wip/d11f-ferrgate-mvp2`): one request served end to
+  end under `max` by separate processes. `fg-net`, `fg-http` and `fg-files` are each a unit row of one
+  service (Ferrix's NS-4a), restarted whole when any ends, which is the MVP's supervision (the
+  coordinator's ruling: under `max` `fg-super` cannot spawn children, PROCESS_CREATE being compiled
+  out); their fgrings are made by each reader and exchanged over the units' channel links. Until NS-6a
+  steers ports, a test client unit with its own `ferrix-net` stack stands in for `netd` on `fg-net`'s
+  `wire` link, and the address is a fixed test lease. The app test `serve` runs it through Ferrix's
+  test-app `rows` hook (`wip/d11f-test-app-rows`, test images only).
