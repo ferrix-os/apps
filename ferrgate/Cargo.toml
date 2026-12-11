@@ -102,6 +102,11 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 
 [profile.dev]
 panic = "abort"
+# No debug info in the images: a unit row's image is started by Ferrix's
+# process builder, which takes at most 16 MiB (MAX_IMAGE_BYTES), and fg-tls
+# and the TLS test client with rustls's debug info are 27 and 29 MB, their
+# loadable segments about 3 MB (d11f-https-1: "could not be built").
+strip = "debuginfo"
 
 [profile.release]
 panic = "abort"
