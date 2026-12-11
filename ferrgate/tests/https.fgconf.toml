@@ -1,0 +1,31 @@
+# The app test `https`'s configuration (docs/CONFIG.md), handed to fg-net,
+# fg-http and fg-files as a sealed data file (Ferrix's NS-4a handed files,
+# declared in tests/tls.rows.toml until NS-5a's manifest carries it).
+
+[ferrgate]
+version = 1
+
+[[listener]]
+name = "https"
+address = "0.0.0.0:443"
+tls = true
+max_connections = 64
+max_connections_per_ip = 16
+
+# The test chain (proc/tls/tests/data); its key is named, never written here:
+# it is the key holder's, by id.
+[[certificate]]
+name = "test"
+hosts = ["ferrgate.test", "*.sites.test"]
+chain = "tls/test-chain.pem"
+key = "test-key"
+
+[[service]]
+name = "files"
+kind = "static"
+digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
+
+[[router]]
+name = "site"
+rule = { host = ["ferrgate.test"] }
+service = "files"

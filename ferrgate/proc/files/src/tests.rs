@@ -239,3 +239,22 @@ mod wire {
         );
     }
 }
+
+/// The test site's bundle as the build made it, and its digest.
+const BUILT: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/site.sha256"));
+
+#[test]
+fn the_test_configurations_name_the_test_sites_bundle() {
+    for text in [
+        include_str!("../../../tests/serve.fgconf.toml"),
+        include_str!("../../../tests/https.fgconf.toml"),
+        include_str!("../../../tests/proxy.fgconf.toml"),
+    ] {
+        let plan = ferrgate_unit::config::read_plan(text.as_bytes()).unwrap();
+        let (digest, _) = ferrgate_unit::config::static_files(&plan).unwrap();
+        assert_eq!(
+            &digest, BUILT,
+            "a test configuration's digest is not the built bundle's"
+        );
+    }
+}

@@ -27,10 +27,11 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub mod config;
 #[cfg(target_os = "none")]
 mod native;
 #[cfg(target_os = "none")]
-pub use native::{Joined, Unit, join, now, read, sleep};
+pub use native::{Joined, Unit, join, now, plan, read, sleep};
 
 /// A start's first bytes.
 pub const START: [u8; 8] = *b"FXUNIT01";

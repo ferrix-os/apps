@@ -98,6 +98,27 @@ from = "fg-test-upstream"
 to = "usr/lib/ferrgate/test/fg-test-upstream"
 mode = "755"
 
+# The app tests' configurations (docs/CONFIG.md), each handed to the units
+# that read it as a sealed data file by its test's rows: test images' data,
+# never a deployment's.
+[[package.files]]
+from = "tests/serve.fgconf.toml"
+source = "folder"
+to = "usr/lib/ferrgate/test/serve.toml"
+mode = "644"
+
+[[package.files]]
+from = "tests/https.fgconf.toml"
+source = "folder"
+to = "usr/lib/ferrgate/test/https.toml"
+mode = "644"
+
+[[package.files]]
+from = "tests/proxy.fgconf.toml"
+source = "folder"
+to = "usr/lib/ferrgate/test/proxy.toml"
+mode = "644"
+
 [build]
 kind = "cargo"
 

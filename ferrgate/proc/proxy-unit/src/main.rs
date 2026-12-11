@@ -6,6 +6,8 @@
 //! connections are `fg-net`'s (its `sock` link): it asks for each with
 //! `Connect` and has no socket of its own.
 //!
+//! Its upstream and route are the plan's (the configuration handed to it).
+//!
 //! One request at a time, as `fg-http` asks (it waits for each answer), and
 //! one upstream connection for each, closed after it: the pool's reuse
 //! comes with the request channel's concurrency.
@@ -35,12 +37,6 @@ use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
-/// The plan's upstream, 10.0.3.2:8080.
-const UPSTREAM: Endpoint = Endpoint {
-    address: [10, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    v6: false,
-    port: 8080,
-};
 /// The sock link's rings' capacity.
 const RING: usize = 65_536;
 /// The most upstream connections at once.
@@ -61,6 +57,18 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
+    let Some(config) = ferrgate_unit::plan(&unit, "fg-proxy") else {
+        return 6;
+    };
+    let Some(([a, b, c, d], port, pass_host)) = ferrgate_unit::config::upstream(&config) else {
+        ferrix_rt::notice!("fg-proxy: the plan has no proxy service");
+        return 6;
+    };
+    let upstream = Endpoint {
+        address: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        v6: false,
+        port,
+    };
     let (Some(proxy), Some(sock)) = (unit.end("proxy"), unit.end("sock")) else {
         ferrix_rt::notice!("fg-proxy: no `proxy` or `sock` link");
         return 2;
@@ -78,16 +86,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         return 4;
     };
     ferrix_rt::notice!(
-        "fg-proxy start {}: upstream 10.0.3.2:8080 through fg-net's sock link",
+        "fg-proxy start {}: the plan's upstream {a}.{b}.{c}.{d}:{port} through fg-net's sock link",
         unit.generation
     );
     let mut state = State {
         sock,
         rings,
         pool: Pool::new(POOL),
+        upstream,
         route: Upstream {
-            host: "upstream.test:8080".into(),
-            pass_host: true,
+            host: alloc::format!("{a}.{b}.{c}.{d}:{port}"),
+            pass_host,
         },
         record,
         served: 0,
@@ -128,6 +137,8 @@ struct State {
     sock: Channel<Kernel>,
     rings: Joined,
     pool: Pool,
+    /// The plan's upstream.
+    upstream: Endpoint,
     route: Upstream,
     record: Box<[u8; MOST_PAYLOAD]>,
     served: u64,
@@ -201,7 +212,7 @@ impl State {
             &self.sock,
             &Message::Connect {
                 connection: id.0,
-                to: UPSTREAM,
+                to: self.upstream,
             },
         );
         let deadline = now().saturating_add(Timeouts::DEFAULT.connect.saturating_mul(1_000_000));

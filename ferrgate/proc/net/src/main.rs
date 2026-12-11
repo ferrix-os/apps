@@ -10,6 +10,10 @@
 //! `Connect`, to the plan's upstreams alone; their bytes go on that link's
 //! rings. The upstreams are on an `uplink` wire with a fixed address until
 //! netd routes outbound connections.
+//!
+//! Its listeners and upstreams are the plan's: the configuration handed to
+//! it as a data file, validated whole at its start (a listener on a port
+//! the image does not steer is refused, and so is the start).
 
 #![no_std]
 #![no_main]
@@ -44,12 +48,6 @@ const UPLINK: Uplink = Uplink {
     mac: [0x52, 0x54, 0x00, 0x00, 0x01, 0x0F],
     address: [10, 0, 3, 15],
     prefix: 24,
-};
-/// The plan's one upstream, 10.0.3.2:8080.
-const UPSTREAM: Endpoint = Endpoint {
-    address: [10, 0, 3, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    v6: false,
-    port: 8080,
 };
 /// The longest idle wait.
 const IDLE: u64 = 10_000_000;
@@ -214,53 +212,78 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
-    let (next, tls) = match (unit.end("cipher"), unit.end("plain")) {
-        (Some(cipher), _) => (cipher, true),
-        (None, Some(plain)) => (plain, false),
-        (None, None) => {
-            ferrix_rt::notice!("fg-net: no `cipher` or `plain` link");
-            return 2;
-        }
+    let Some(config) = ferrgate_unit::plan(&unit, "fg-net") else {
+        return 7;
     };
     let Some(wire) = unit.end("wire") else {
         ferrix_rt::notice!("fg-net: no `wire` link");
         return 2;
     };
-    let port: u16 = if tls { 443 } else { 80 };
-    let next = match Peer::join(next) {
+    let tls_of: Vec<bool> = config
+        .listeners
+        .iter()
+        .map(|listener| listener.tls)
+        .collect();
+    // A TLS listener's connections go to fg-tls on the `cipher` link, a
+    // cleartext listener's to fg-http on the `plain` link.
+    let cipher = match peer(&mut unit, "cipher", tls_of.contains(&true)) {
         Ok(peer) => peer,
-        Err(why) => {
-            ferrix_rt::notice!("fg-net: rings: {why}");
-            return 3;
-        }
+        Err(code) => return code,
     };
-    // fg-proxy's outbound connections, when the service has it.
-    let (sock, uplink) = match (unit.end("sock"), unit.end("uplink")) {
-        (Some(sock), Some(uplink)) => match Peer::join(sock) {
-            Ok(peer) => (Some(peer), Some(uplink)),
-            Err(why) => {
-                ferrix_rt::notice!("fg-net: sock rings: {why}");
-                return 3;
+    let plain = match peer(&mut unit, "plain", tls_of.contains(&false)) {
+        Ok(peer) => peer,
+        Err(code) => return code,
+    };
+    let upstreams: Vec<Endpoint> = ferrgate_unit::config::upstream(&config)
+        .map(|([a, b, c, d], port, _)| Endpoint {
+            address: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            v6: false,
+            port,
+        })
+        .into_iter()
+        .collect();
+    // fg-proxy's outbound connections, when the plan has an upstream.
+    let (sock, uplink) = if upstreams.is_empty() {
+        (None, None)
+    } else {
+        match (unit.end("sock"), unit.end("uplink")) {
+            (Some(sock), Some(uplink)) => match Peer::join(sock) {
+                Ok(peer) => (Some(peer), Some(uplink)),
+                Err(why) => {
+                    ferrix_rt::notice!("fg-net: sock rings: {why}");
+                    return 3;
+                }
+            },
+            _ => {
+                ferrix_rt::notice!(
+                    "fg-net: the plan has an upstream, and no `sock` or `uplink` link"
+                );
+                return 2;
             }
-        },
-        _ => (None, None),
+        }
     };
     let plan = Plan {
         mac: MAC,
         mtu: 1500,
-        steered: vec![port],
-        listeners: vec![Listener {
-            port,
-            max_connections: 64,
-            max_per_address: 16,
-            backlog: 16,
-        }],
-        upstreams: if sock.is_some() {
-            vec![UPSTREAM]
-        } else {
-            Vec::new()
-        },
+        steered: ferrgate_unit::config::STEERED.to_vec(),
+        listeners: config
+            .listeners
+            .iter()
+            .map(|listener| Listener {
+                port: listener.port,
+                max_connections: usize::try_from(listener.max_connections).unwrap_or(usize::MAX),
+                max_per_address: usize::try_from(listener.max_connections_per_ip)
+                    .unwrap_or(usize::MAX),
+                backlog: 16,
+            })
+            .collect(),
+        upstreams,
     };
+    let ports: Vec<u16> = plan
+        .listeners
+        .iter()
+        .map(|listener| listener.port)
+        .collect();
     let Ok(mut net) = Net::new(plan, now()) else {
         ferrix_rt::notice!("fg-net: the plan was refused");
         return 4;
@@ -275,11 +298,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         return 4;
     }
     ferrix_rt::notice!(
-        "fg-net start {}: rings joined with {}, listening on 10.0.2.15:{port}{}",
+        "fg-net start {}: the plan's listeners on 10.0.2.15 at {ports:?}{}",
         unit.generation,
-        if tls { "fg-tls" } else { "fg-http" },
         if sock.is_some() {
-            "; fg-proxy's outbound to 10.0.3.2:8080 alone, from 10.0.3.15"
+            "; fg-proxy's outbound to the plan's upstream alone, from 10.0.3.15"
         } else {
             ""
         }
@@ -291,11 +313,12 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     };
     let mut state = State {
         net,
-        next,
+        cipher,
+        plain,
+        tls_of,
         sock,
         wire,
         uplink,
-        tls,
         frame: vec![0_u8; FRAME],
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
@@ -323,14 +346,36 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     }
 }
 
+/// The peer on link `name`, joined, when the plan needs it.
+fn peer(unit: &mut Unit, name: &str, needed: bool) -> Result<Option<Peer>, i32> {
+    if !needed {
+        return Ok(None);
+    }
+    let Some(link) = unit.end(name) else {
+        ferrix_rt::notice!("fg-net: the plan's listeners need a `{name}` link");
+        return Err(2);
+    };
+    match Peer::join(link) {
+        Ok(peer) => Ok(Some(peer)),
+        Err(why) => {
+            ferrix_rt::notice!("fg-net: {name} rings: {why}");
+            Err(3)
+        }
+    }
+}
+
 /// The process's state.
 struct State {
     net: Net,
-    next: Peer,
+    /// fg-tls, for the TLS listeners.
+    cipher: Option<Peer>,
+    /// fg-http, for the cleartext listeners.
+    plain: Option<Peer>,
+    /// Whether each listener, by the plan's index, is TLS.
+    tls_of: Vec<bool>,
     sock: Option<Peer>,
     wire: Channel<Kernel>,
     uplink: Option<Channel<Kernel>>,
-    tls: bool,
     frame: Vec<u8>,
     chunk: Vec<u8>,
     record: Box<[u8; MOST_PAYLOAD]>,
@@ -341,16 +386,18 @@ impl State {
     fn turn(&mut self, millis: u64) -> Result<bool, &'static str> {
         let mut moved = self.frames_in(millis)?;
         moved |= self.announce();
-        moved |= self.next_control()?;
+        for next in [&mut self.cipher, &mut self.plain].into_iter().flatten() {
+            moved |= next_control(next)?;
+        }
         moved |= self.sock_control(millis)?;
         moved |= self.settled();
-        moved |= self.next.network_bytes(&mut self.net, &mut self.chunk);
-        moved |= self.next.records_in(&mut self.record);
-        moved |= self.next.records_out(&mut self.net, millis);
-        if let Some(sock) = &mut self.sock {
-            moved |= sock.network_bytes(&mut self.net, &mut self.chunk);
-            moved |= sock.records_in(&mut self.record);
-            moved |= sock.records_out(&mut self.net, millis);
+        for peer in [&mut self.cipher, &mut self.plain, &mut self.sock]
+            .into_iter()
+            .flatten()
+        {
+            moved |= peer.network_bytes(&mut self.net, &mut self.chunk);
+            moved |= peer.records_in(&mut self.record);
+            moved |= peer.records_out(&mut self.net, millis);
         }
         moved |= self.frames_out(millis)?;
         Ok(moved)
@@ -379,8 +426,21 @@ impl State {
         let mut moved = false;
         while let Some(accepted) = self.net.accept() {
             moved = true;
-            self.next.flows.insert(accepted.connection, Flow::default());
-            let message = if self.tls {
+            let tls = self
+                .tls_of
+                .get(usize::from(accepted.listener))
+                .copied()
+                .unwrap_or(false);
+            let Some(next) = (if tls {
+                self.cipher.as_mut()
+            } else {
+                self.plain.as_mut()
+            }) else {
+                self.net.close(accepted.connection);
+                continue;
+            };
+            next.flows.insert(accepted.connection, Flow::default());
+            let message = if tls {
                 Message::Accepted {
                     connection: accepted.connection,
                     listener: accepted.listener,
@@ -397,27 +457,9 @@ impl State {
                     sni: Name::EMPTY,
                 }
             };
-            send(&self.next.link, &message);
+            send(&next.link, &message);
         }
         moved
-    }
-
-    /// The next process's control: a reset. A graceful end comes as an end
-    /// record after the answer's last bytes.
-    fn next_control(&mut self) -> Result<bool, &'static str> {
-        let mut moved = false;
-        let mut message = [0_u8; MOST];
-        while let Some((length, _)) = read(&self.next.link, &mut message)? {
-            moved = true;
-            if let Ok(Message::Close {
-                connection,
-                graceful: false,
-            }) = decode(message.get(..length).unwrap_or(&[]))
-            {
-                self.next.reset(connection);
-            }
-        }
-        Ok(moved)
     }
 
     /// fg-proxy's control: a connection to open, or one to reset.
@@ -488,6 +530,24 @@ impl State {
         }
         Ok(moved)
     }
+}
+
+/// The next process's control: a reset. A graceful end comes as an end
+/// record after the answer's last bytes.
+fn next_control(next: &mut Peer) -> Result<bool, &'static str> {
+    let mut moved = false;
+    let mut message = [0_u8; MOST];
+    while let Some((length, _)) = read(&next.link, &mut message)? {
+        moved = true;
+        if let Ok(Message::Close {
+            connection,
+            graceful: false,
+        }) = decode(message.get(..length).unwrap_or(&[]))
+        {
+            next.reset(connection);
+        }
+    }
+    Ok(moved)
 }
 
 /// Open fg-proxy's connection `theirs` to `to`, or tell it why not.

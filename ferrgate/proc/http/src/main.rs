@@ -100,9 +100,6 @@ impl Files for Remote {
 /// timeout and a margin (fg-proxy answers 504 at its own deadline).
 const PROXY_PATIENCE: u64 = 40_000_000_000;
 
-/// The proxied route's prefix: `/app/...` goes to fg-proxy.
-const PROXIED: &str = "app";
-
 /// `fg-proxy` over its channel.
 struct RemoteProxy {
     link: Channel<Kernel>,
@@ -139,6 +136,9 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
+    let Some(config) = ferrgate_unit::plan(&unit, "fg-http") else {
+        return 7;
+    };
     let (Some(plain), Some(files)) = (unit.end("plain"), unit.end("files")) else {
         ferrix_rt::notice!("fg-http: no `plain` or `files` link");
         return 2;
@@ -151,16 +151,25 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         }
     };
     let remote = Remote { link: files };
-    // The proxied route, when the service has fg-proxy.
-    let proxy = unit.end("proxy").map(|link| RemoteProxy { link });
+    let hidden = ferrgate_unit::config::static_files(&config).is_some_and(|(_, hidden)| hidden);
+    // The proxied route, when the plan has one: fg-proxy on its link.
+    let prefix = ferrgate_unit::config::proxied_prefix(&config);
+    let proxy = match (prefix, unit.end("proxy")) {
+        (Some(_), Some(link)) => Some(RemoteProxy { link }),
+        (Some(_), None) => {
+            ferrix_rt::notice!("fg-http: the plan has a proxied route, and no `proxy` link");
+            return 2;
+        }
+        (None, _) => None,
+    };
     let site = Site {
         files: &remote,
         tls: false,
         policy: Policy::DEFAULT,
-        hidden: false,
-        proxy: proxy.as_ref().map(|proxy| Route {
-            prefix: PROXIED,
-            proxy,
+        hidden,
+        proxy: prefix.zip(proxy.as_ref()).map(|(prefix, proxy)| Route {
+            prefix,
+            proxy: proxy as &dyn Proxy,
         }),
         peer: None,
     };
@@ -168,7 +177,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         "fg-http start {}: rings joined{}",
         unit.generation,
         if proxy.is_some() {
-            "; /app/ goes to fg-proxy"
+            "; the plan's proxied route goes to fg-proxy"
         } else {
             ""
         }

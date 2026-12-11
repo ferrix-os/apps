@@ -35,4 +35,5 @@ ferrgate-unit.workspace = true
 ferrgate-bundle-tool = { path = "../../tools/bundle" }
 
 [dev-dependencies]
+ferrgate-unit.workspace = true
 ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }

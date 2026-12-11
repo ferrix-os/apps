@@ -215,3 +215,12 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   must not send `Date`. Under `max` a unit's realtime read is refused (d11f-https-2), so `fg-http`
   and `fg-proxy` write their responses with `HttpDate::NO_CLOCK` and send no `Date` until the
   platform gives units a trusted clock; the coordinator has raised the clock with the platform.
+* 2026-12-11, the eighth piece (d11f, same branch): the units start from the configuration. Each test
+  hands its `fgconf` file (`tests/*.fgconf.toml`) as a sealed data file (Ferrix's NS-4a handed files,
+  kind `data`) to the units that read it, declared in its rows file until NS-5a's manifest carries
+  it; each unit reads and validates it whole at its start (`proc/unit`'s `config`) and does not start
+  on any problem, each said on the log. `fg-net` takes its listeners and upstreams from it, `fg-files`
+  opens its bundle only by the static service's digest, `fg-http` its proxied route and `hidden`, and
+  `fg-proxy` its upstream. A listener on a port the image does not steer (80 and 443 until NS-6a's
+  grant) and a private key written inline are refused. Not yet from it: host routing (`fg-http`
+  answers every host), `redirect_to_https`, middlewares, and `fg-tls`'s names and chain.

@@ -92,6 +92,36 @@ impl Unit {
     }
 }
 
+/// The unit's plan, from its first handed file: `None`, each problem said
+/// on the log under `who`, when there is none or it is not a good one.
+#[must_use]
+pub fn plan(unit: &Unit, who: &str) -> Option<ferrgate_fgconf::plan::Plan> {
+    let Some(file) = unit.handed.first() else {
+        ferrix_rt::notice!("{who}: no configuration was handed to it");
+        return None;
+    };
+    let size = file
+        .size()
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(0)
+        .min(crate::config::MOST_BYTES.saturating_add(1));
+    let mut bytes = alloc::vec![0_u8; size];
+    if file.read(&mut bytes, 0).is_err() {
+        ferrix_rt::notice!("{who}: its configuration did not read");
+        return None;
+    }
+    match crate::config::read_plan(&bytes) {
+        Ok(plan) => Some(plan),
+        Err(problems) => {
+            for problem in problems {
+                ferrix_rt::notice!("{who}: the configuration is refused: {problem}");
+            }
+            None
+        }
+    }
+}
+
 /// A link's two rings, joined: the one this unit reads and the one it
 /// writes.
 pub struct Joined {

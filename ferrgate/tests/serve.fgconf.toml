@@ -1,0 +1,26 @@
+# The app test `serve`'s configuration (docs/CONFIG.md), handed to fg-net,
+# fg-http and fg-files as a sealed data file (Ferrix's NS-4a handed files,
+# declared in tests/serve.rows.toml until NS-5a's manifest carries it). Each
+# unit reads and validates it whole at its start, and refuses to start on
+# any problem.
+
+[ferrgate]
+version = 1
+
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+max_connections = 64
+max_connections_per_ip = 16
+
+# The test site's bundle (tests/site, built by proc/files/build.rs), by its
+# SHA-256: fg-files opens its bundle only if it is this one.
+[[service]]
+name = "files"
+kind = "static"
+digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
+
+[[router]]
+name = "site"
+rule = { host = ["ferrgate.test"] }
+service = "files"

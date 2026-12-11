@@ -1,0 +1,41 @@
+# The app test `proxy-https`'s configuration (docs/CONFIG.md), handed to
+# fg-net, fg-http, fg-files and fg-proxy as a sealed data file (Ferrix's NS-4a
+# handed files, declared in tests/proxy.rows.toml until NS-5a's manifest
+# carries it). fg-net opens outbound connections to the proxy services'
+# upstreams alone.
+
+[ferrgate]
+version = 1
+
+[[listener]]
+name = "https"
+address = "0.0.0.0:443"
+tls = true
+max_connections = 64
+max_connections_per_ip = 16
+
+[[certificate]]
+name = "test"
+hosts = ["ferrgate.test", "*.sites.test"]
+chain = "tls/test-chain.pem"
+key = "test-key"
+
+[[service]]
+name = "files"
+kind = "static"
+digest = "5807d8274db62088f2d2965ecf6a7355199388924041bfe8ffc148f7860321ee"
+
+[[service]]
+name = "app"
+kind = "proxy"
+upstream = "10.0.3.2:8080"
+
+[[router]]
+name = "site"
+rule = { host = ["ferrgate.test"] }
+service = "files"
+
+[[router]]
+name = "app"
+rule = { host = ["ferrgate.test"], path_prefix = "/app/" }
+service = "app"

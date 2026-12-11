@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+ferrgate-fgconf.workspace = true
 ferrgate-proto.workspace = true
 ferrgate-ring.workspace = true
 ferrgate-shm.workspace = true

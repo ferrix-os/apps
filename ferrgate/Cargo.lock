@@ -406,6 +406,7 @@ dependencies = [
 name = "ferrgate-unit"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-fgconf",
  "ferrgate-proto",
  "ferrgate-ring",
  "ferrgate-shm",
