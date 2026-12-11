@@ -148,7 +148,7 @@ fn get(stack: &mut Stack, link: u32, wire: &Channel<Kernel>) -> Vec<u8> {
         }
         let _ = wire.wait_one(
             Signals::READABLE,
-            Deadline::At(now().saturating_add(1_000_000)),
+            Deadline::At(now().saturating_add(5_000_000)),
         );
     }
     stack.close(socket);

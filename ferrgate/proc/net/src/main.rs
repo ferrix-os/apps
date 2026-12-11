@@ -33,6 +33,8 @@ const RING: usize = 65_536;
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x00, 0x00, 0x0F];
 /// The test lease's address.
 const ADDRESS: [u8; 4] = [10, 0, 2, 15];
+/// The longest idle wait, in nanoseconds.
+const IDLE: u64 = 10_000_000;
 /// The largest frame.
 const FRAME: usize = 2048;
 
@@ -115,9 +117,14 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         };
         if !moved {
+            // Until the stack's next timer, at most IDLE: rings carry no
+            // doorbell yet, so fg-http's answers wait at worst this long.
+            let timer = state.net.poll_at().map_or(IDLE, |at| {
+                at.saturating_sub(millis).saturating_mul(1_000_000)
+            });
             let _ = state.wire.wait_one(
                 Signals::READABLE,
-                Deadline::At(now().saturating_add(1_000_000)),
+                Deadline::At(now().saturating_add(timer.clamp(1_000_000, IDLE))),
             );
         }
     }

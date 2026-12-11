@@ -33,6 +33,9 @@ ferrix_rt::entry!(main);
 
 /// The rings' capacity.
 const RING: usize = 65_536;
+/// How long fg-http waits on its link when nothing moved: rings carry no
+/// doorbell yet, so this is their latency at worst.
+const IDLE: u64 = 10_000_000;
 /// How long a fetch may take before it is answered 503.
 const FETCH_PATIENCE: u64 = 2_000_000_000;
 
@@ -145,10 +148,9 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         };
         if !moved {
-            let _ = state.plain.wait_one(
-                Signals::READABLE,
-                Deadline::At(now().saturating_add(1_000_000)),
-            );
+            let _ = state
+                .plain
+                .wait_one(Signals::READABLE, Deadline::At(now().saturating_add(IDLE)));
         }
     }
 }
