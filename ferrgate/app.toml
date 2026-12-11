@@ -359,7 +359,6 @@ service = "tests/keys-tpm.service.toml"
 # 80 and 443 and the outbound range are fg-net's; a `net` link boots once Ferrix's NS-6a builds the
 # pair. The key holder is fg-keys, its key sealed in the platform's TPM slot 0 (Ferrix's
 # TPM-SEALED-KEYS.md): its first start generates it and prints its certificate request, and it
-# serves fg-tls once `chain` is a chain for that request. The site bundle is the tests' until a
 # serves fg-tls once `chain` is a chain for that request. fg-proxy serves the demo's proxied route
 # (deploy/ferrgate.fgconf.toml: /app/ to an upstream on the LAN). The site bundle is the tests' until a
 # deployment's.
