@@ -135,6 +135,20 @@ source = "folder"
 to = "usr/lib/ferrgate/test/test-chain.pem"
 mode = "644"
 
+# The deployment's configuration and certificate chain, handed to the units as a sealed data image
+# and a public file by [service] (below). The chain is the test chain until a deployment's.
+[[package.files]]
+from = "deploy/ferrgate.fgconf.toml"
+source = "folder"
+to = "etc/ferrgate/ferrgate.toml"
+mode = "644"
+
+[[package.files]]
+from = "deploy/chain.pem"
+source = "folder"
+to = "etc/ferrgate/chain.pem"
+mode = "644"
+
 [build]
 kind = "cargo"
 
@@ -205,7 +219,8 @@ expect = ["fg-test-client: GET / answered HTTP/1.1 200 OK through fg-net, fg-htt
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-rows = "tests/serve.rows.toml"
+# rows = "tests/serve.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
+# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
 
 # HTTPS served end to end under max by separate processes (the MVP's core
 # path): fg-net, fg-tls, the key holder, fg-http and fg-files, each a unit
@@ -222,7 +237,8 @@ expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-rows = "tests/tls.rows.toml"
+# rows = "tests/tls.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
+# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
 
 # A request proxied over HTTPS under max: the `https` service with fg-proxy
 # behind fg-http (tests/proxy.rows.toml). The client's `GET /app/hello`,
@@ -239,4 +255,116 @@ expect = ["fg-test-client-tls: GET https://ferrgate.test/app/hello answered HTTP
 profiles = ["max"]
 memory = "2048"
 timeout = "600"
-rows = "tests/proxy.rows.toml"
+# rows = "tests/proxy.rows.toml": refused beside [service] (Ferrix NATIVE-SERVICES-MANIFEST §7) until the
+# per-test [service] overlay is ruled; this branch is a pin branch, never landed.
+
+# ferrgate as a native service (Ferrix's NATIVE-SERVICES-MANIFEST.md §2, NS-5a): the MVP's units,
+# each its own process, as the app tests' rows run them, less the test client and upstream. Ports
+# 80 and 443 and the outbound range are fg-net's; a `net` link boots once Ferrix's NS-6a builds the
+# pair. The key holder is the test one until NS-13's TPM-sealed key (MVP-STATUS.md §3), and the
+# site bundle stays built into fg-files until fg-files reads it as a handed data image.
+[service]
+restart = "up-to 2"
+
+[[service.unit]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "tls"
+image = "usr/lib/ferrgate/fg-tls"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain"]
+
+[[service.unit]]
+name = "keys"
+image = "usr/lib/ferrgate/test/fg-keys-test"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.unit]]
+name = "http"
+image = "usr/lib/ferrgate/fg-http"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "proxy"
+image = "usr/lib/ferrgate/fg-proxy"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.image]]
+name = "config"
+file = "etc/ferrgate/ferrgate.toml"
+kind = "data"
+
+[[service.image]]
+name = "chain"
+file = "etc/ferrgate/chain.pem"
+kind = "public"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "80"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "443"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+ports = "61000-61999"
+
+# Each link its own name (Ferrix NS-5a): fg-http's cleartext link from fg-net is `clear`, its link
+# from fg-tls `plain`.
+[[service.link]]
+from = "net"
+to = "tls"
+name = "cipher"
+
+[[service.link]]
+from = "net"
+to = "http"
+name = "clear"
+
+[[service.link]]
+from = "tls"
+to = "http"
+name = "plain"
+
+[[service.link]]
+from = "tls"
+to = "keys"
+name = "keys"
+
+[[service.link]]
+from = "http"
+to = "files"
+name = "files"
+
+[[service.link]]
+from = "http"
+to = "proxy"
+name = "proxy"
+
+[[service.link]]
+from = "proxy"
+to = "net"
+name = "sock"

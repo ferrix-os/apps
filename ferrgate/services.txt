@@ -1,0 +1,24 @@
+# The partitions description, rendered by check-partitions.py from the bytes it accepted.
+
+
+service ferrgate: restarts 2, debug-log rate 1024 bytes a second
+  unit ferrgate-net: image usr/lib/ferrgate/fg-net, promise 4194304 bytes, limit 33554432 bytes
+    handed data etc/ferrgate/ferrgate.toml
+    net net: tcp 80, 443, 61000-61999; udp -
+    channel cipher: to ferrgate-tls
+    channel clear: to ferrgate-http
+  unit ferrgate-tls: image usr/lib/ferrgate/fg-tls, promise 4194304 bytes, limit 33554432 bytes
+    handed data etc/ferrgate/ferrgate.toml
+    handed public etc/ferrgate/chain.pem
+    channel plain: to ferrgate-http
+    channel keys: to ferrgate-keys
+  unit ferrgate-keys: image usr/lib/ferrgate/test/fg-keys-test, promise 4194304 bytes, limit 33554432 bytes
+  unit ferrgate-http: image usr/lib/ferrgate/fg-http, promise 4194304 bytes, limit 33554432 bytes
+    handed data etc/ferrgate/ferrgate.toml
+    channel files: to ferrgate-files
+    channel proxy: to ferrgate-proxy
+  unit ferrgate-files: image usr/lib/ferrgate/fg-files, promise 4194304 bytes, limit 33554432 bytes
+    handed data etc/ferrgate/ferrgate.toml
+  unit ferrgate-proxy: image usr/lib/ferrgate/fg-proxy, promise 4194304 bytes, limit 33554432 bytes
+    handed data etc/ferrgate/ferrgate.toml
+    channel sock: to ferrgate-net
