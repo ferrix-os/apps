@@ -83,11 +83,13 @@ impl Unit {
         })
     }
 
-    /// Take the channel end of the link named `name`.
+    /// Take the channel end of the next link named `name` not yet taken: a
+    /// unit may have several of one name (fg-http's `plain` from fg-tls and
+    /// from a cleartext listener's fg-net).
     pub fn end(&mut self, name: &str) -> Option<Channel<Kernel>> {
         self.ends
             .iter_mut()
-            .find(|(each, _, _)| each == name)
+            .find(|(each, _, end)| each == name && end.is_some())
             .and_then(|(_, _, end)| end.take())
     }
 }
