@@ -29,6 +29,7 @@ ferrgate-tlsglue.workspace = true
 rustls.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
+ferrgate-guest-glue = { path = "../guest-glue" }
 ferrix-rt = { path = "../../../../system/native/rt" }
 
 [dev-dependencies]

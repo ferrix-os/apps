@@ -1,0 +1,17 @@
+[package]
+name = "ferrgate-proxy"
+description = "fg-proxy: requests re-written for one cleartext HTTP/1.1 upstream, its responses read strictly, forwarded headers set by ferrgate alone, timeouts and a connection pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the proxy's logic, sans-IO, which the host tests; the
+# process around it (its channel from fg-http, its sockets at fg-net) comes
+# with the process skeleton.
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+ferrgate-http1.workspace = true

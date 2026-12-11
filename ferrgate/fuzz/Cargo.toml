@@ -2,7 +2,9 @@
 # of its own, as Ferrix's src/tests/fuzz is, so `cargo fuzz` picks its own
 # profile and its instrumented build stays out of the app's target directory.
 # Not a member of ferrgate's workspace; found by the fuzz warden's discovery
-# (Ferrix's NS-10b), its corpora kept out of the repository.
+# (Ferrix's NS-10b), its corpora kept out of the repository (seeds.py writes
+# a few into corpus/). Its crates are vendored in third_party/ and read from
+# there alone (.cargo/config.toml; `python3 ../tools/vendor.py fuzz`).
 
 [package]
 name = "ferrgate-fuzz"
@@ -16,9 +18,10 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-libfuzzer-sys = "0.4"
+libfuzzer-sys = "=0.4.13"
 ferrgate-http1 = { path = "../lib/http1" }
 ferrgate-pathrules = { path = "../lib/pathrules" }
+ferrgate-proxy = { path = "../proc/proxy" }
 
 [[bin]]
 name = "fg_h1_request"
@@ -37,6 +40,20 @@ bench = false
 [[bin]]
 name = "fg_path"
 path = "fuzz_targets/fg_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_h1_response"
+path = "fuzz_targets/fg_h1_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_proxy_exchange"
+path = "fuzz_targets/fg_proxy_exchange.rs"
 test = false
 doc = false
 bench = false

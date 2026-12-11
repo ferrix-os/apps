@@ -1,0 +1,16 @@
+# The fuzz workspace's crates (libfuzzer-sys and what it needs) are vendored
+# in fuzz/third_party/ by `python3 tools/vendor.py fuzz` and read from there
+# alone, as the app's are from ../third_party (Ferrix's ND-7: no network at
+# build). This file's source replacement overrides the app's for this
+# workspace: libfuzzer-sys's build script compiles libFuzzer's C++, which the
+# app's own third_party/ may not hold (Ferrix's docs/APPS.md §3.2), so the two
+# directories stay apart. The fuzz build runs on the gate host only and never
+# goes into an image.
+[source.crates-io]
+replace-with = "fuzz-vendored-sources"
+
+[source.fuzz-vendored-sources]
+directory = "third_party"
+
+[net]
+offline = true

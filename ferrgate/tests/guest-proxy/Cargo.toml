@@ -1,0 +1,27 @@
+[package]
+name = "ferrgate-guest-proxy"
+description = "fg-proxy-selftest: a test program for the guest, fg-proxy's logic between fg-http's request parser and an upstream in memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# A test image's program (VERIFICATION.md §3): what the app test `proxy`
+# runs in the guest. Built for the kernel's targets only.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-proxy-selftest"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrgate-http1.workspace = true
+ferrgate-proxy.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrgate-guest-glue = { path = "../guest-glue" }
+ferrix-rt = { path = "../../../../system/native/rt" }

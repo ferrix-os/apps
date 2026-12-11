@@ -32,6 +32,13 @@ from = "fg-tls-selftest"
 to = "usr/lib/ferrgate/test/fg-tls-selftest"
 mode = "755"
 
+# A test image's program, for the app test `proxy` (below): fg-proxy's logic
+# between fg-http's request parser and an upstream in memory.
+[[package.files]]
+from = "fg-proxy-selftest"
+to = "usr/lib/ferrgate/test/fg-proxy-selftest"
+mode = "755"
+
 [build]
 kind = "cargo"
 
@@ -66,6 +73,21 @@ memory = "2048"
 name = "tls"
 guest = "/usr/lib/ferrgate/test/fg-tls-selftest"
 expect = ["fg-tls-selftest: first start generated and sealed a key, printed a request, serves nothing yet", "fg-tls-selftest: key unsealed from the test TPM, the chain's leaf carries it", "fg-tls-selftest: provider A known answers ok", "fg-tls-selftest: handshake ok X25519MLKEM768 TLS13_CHACHA20_POLY1305_SHA256 ferrgate.test http/1.1", "fg-tls-selftest: data ok both ways", "fg-tls-selftest: classical X25519 refused", "fg-tls-selftest: passed"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+
+# The reverse proxy under max (MVP.7): fg-http's parser reads a client's
+# request with forwarding fields it may not send; fg-proxy writes the
+# upstream request, which an upstream in memory reads with the strict request
+# parser; the upstream's chunked answer relayed with ferrgate's head; a
+# malformed answer 502, a silent upstream 504 at its deadline, the pool's
+# reuse and cap. One process: fg-proxy's channel and sockets come with the
+# skeleton.
+[[test]]
+name = "proxy"
+guest = "/usr/lib/ferrgate/test/fg-proxy-selftest"
+expect = ["fg-proxy-selftest: upstream request is ferrgate's, the client's forwarding fields dropped", "fg-proxy-selftest: response relayed, Server and X-Powered-By dropped, secure headers added", "fg-proxy-selftest: malformed upstream answered 502, its connection closed", "fg-proxy-selftest: slow upstream answered 504 at its first-byte deadline", "fg-proxy-selftest: pool reused its connection and held its cap", "fg-proxy-selftest: passed"]
 profiles = ["max"]
 memory = "2048"
 timeout = "600"

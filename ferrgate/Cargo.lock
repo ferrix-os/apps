@@ -155,10 +155,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-guest-glue"
+version = "0.1.0"
+dependencies = [
+ "ferrix-rt",
+]
+
+[[package]]
+name = "ferrgate-guest-proxy"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-guest-glue",
+ "ferrgate-http1",
+ "ferrgate-proxy",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-guest-tls"
 version = "0.1.0"
 dependencies = [
  "ferrgate-crypto",
+ "ferrgate-guest-glue",
  "ferrgate-keyproto",
  "ferrgate-keys",
  "ferrgate-provider-a",
@@ -243,6 +261,13 @@ dependencies = [
  "libcrux-ml-kem",
  "libcrux-sha2",
  "zeroize",
+]
+
+[[package]]
+name = "ferrgate-proxy"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-http1",
 ]
 
 [[package]]

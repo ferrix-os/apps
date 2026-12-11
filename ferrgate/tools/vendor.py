@@ -39,9 +39,14 @@ import subprocess
 import sys
 import tomllib
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+APP = pathlib.Path(__file__).resolve().parent.parent
+# `python3 tools/vendor.py fuzz` vendors the fuzz workspace's crates into
+# fuzz/third_party/, for the host alone: the fuzz targets' build (with
+# libFuzzer's C++) runs on the gate host and never goes into an image.
+FUZZ = len(sys.argv) > 1 and sys.argv[1] == "fuzz"
+ROOT = APP / "fuzz" if FUZZ else APP
 THIRD = ROOT / "third_party"
-TARGETS = (
+TARGETS = ("x86_64-unknown-linux-gnu",) if FUZZ else (
     "x86_64-unknown-linux-gnu",
     "x86_64-unknown-none",
     "aarch64-unknown-none-softfloat",
@@ -117,16 +122,28 @@ def stub(directory: pathlib.Path) -> None:
     )
 
 
-CONFIG = ROOT / ".cargo" / "config.toml"
-ASIDE = ROOT / ".cargo" / "config.toml.vendoring"
+# Every .cargo/config.toml cargo reads here: the workspace's own and, for
+# the fuzz workspace, the app's above it, whose source replacement and
+# offline switch would apply to it too.
+CONFIGS = [path for path in {ROOT / ".cargo" / "config.toml", APP / ".cargo" / "config.toml"} if path.exists()]
+
+
+def set_aside() -> None:
+    for config in CONFIGS:
+        config.rename(config.with_suffix(".toml.vendoring"))
+
+
+def restore() -> None:
+    for config in CONFIGS:
+        config.with_suffix(".toml.vendoring").rename(config)
 
 
 def main() -> int:
-    CONFIG.rename(ASIDE)
+    set_aside()
     try:
         return vendor()
     finally:
-        ASIDE.rename(CONFIG)
+        restore()
 
 
 def vendor() -> int:
@@ -151,7 +168,7 @@ def vendor() -> int:
             stubbed.append(directory.name)
     # Resolve again against third_party/ with its stubs, offline, and drop
     # what the lock no longer names.
-    ASIDE.rename(CONFIG)
+    restore()
     try:
         run("cargo", "generate-lockfile", "--offline")
         locked = {
@@ -160,7 +177,7 @@ def vendor() -> int:
             if "source" in package
         }
     finally:
-        CONFIG.rename(ASIDE)
+        set_aside()
     for directory in sorted(THIRD.iterdir()):
         if directory.is_dir() and directory.name not in locked:
             shutil.rmtree(directory)

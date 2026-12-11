@@ -1,0 +1,12 @@
+[package]
+name = "ferrgate-guest-glue"
+description = "What ferrgate's guest test programs share: a heap of mmap(2) memory, lines on standard output, the realtime clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Built for the kernel's targets only (its source is empty elsewhere).
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }

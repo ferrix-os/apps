@@ -1,0 +1,16 @@
+# ferrgate vendoring stub: no ferrgate build compiles getrandom (tools/vendor.py)
+[package]
+name = "getrandom"
+version = "0.4.4"
+edition = "2024"
+build = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+name = "getrandom"
+
+[features]
+"std" = []
+"sys_rng" = []
+"wasm_js" = []
