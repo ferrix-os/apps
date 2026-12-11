@@ -670,41 +670,7 @@ fn read_middlewares(root: &Table, reading: &mut Reading) -> Vec<Middleware> {
         let place = "[[middleware]]";
         let name = reading.string(table, place, "name");
         let kind = match reading.string(table, place, "kind").as_deref() {
-            Some("headers") => {
-                reading.keys(table, place, &["name", "kind", "set"]);
-                let mut set = Vec::new();
-                match table.get("set") {
-                    Some(Item {
-                        value: Value::Table(fields),
-                        ..
-                    }) => {
-                        for (field, item) in fields.entries() {
-                            let good_name = !field.is_empty()
-                                && field.bytes().all(|byte| {
-                                    byte.is_ascii_lowercase()
-                                        || byte.is_ascii_digit()
-                                        || byte == b'-'
-                                });
-                            match &item.value {
-                                Value::String(value)
-                                    if good_name && value.bytes().all(|byte| matches!(byte, 0x20..=0x7E)) =>
-                                {
-                                    set.push((field.to_string(), value.clone()));
-                                }
-                                _ => reading.problem(
-                                    item.line,
-                                    format!("{place}: `set.{field}` is a lower-case name and a printable value"),
-                                ),
-                            }
-                        }
-                    }
-                    Some(item) => {
-                        reading.problem(item.line, format!("{place}: `set` is a table of headers"))
-                    }
-                    None => {}
-                }
-                Some(MiddlewareKind::Headers { set })
-            }
+            Some("headers") => Some(read_headers(table, place, reading)),
             Some("strip_prefix") => {
                 reading.keys(table, place, &["name", "kind", "prefix"]);
                 reading.string(table, place, "prefix").and_then(|prefix| {
@@ -741,6 +707,50 @@ fn read_middlewares(root: &Table, reading: &mut Reading) -> Vec<Middleware> {
         middlewares.push(Middleware { name, kind });
     }
     middlewares
+}
+
+/// A header the `headers` middleware sets: a lower-case name and a printable
+/// value.
+fn header_field(name: &str, value: &Value) -> Option<(String, String)> {
+    let good_name = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    match value {
+        Value::String(text)
+            if good_name && text.bytes().all(|byte| matches!(byte, 0x20..=0x7E)) =>
+        {
+            Some((name.to_string(), text.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// A `headers` middleware's table.
+fn read_headers(table: &Table, place: &str, reading: &mut Reading) -> MiddlewareKind {
+    reading.keys(table, place, &["name", "kind", "set"]);
+    let mut set = Vec::new();
+    match table.get("set") {
+        Some(Item {
+            value: Value::Table(fields),
+            ..
+        }) => {
+            for (field, item) in fields.entries() {
+                match header_field(field, &item.value) {
+                    Some(pair) => set.push(pair),
+                    None => reading.problem(
+                        item.line,
+                        format!(
+                            "{place}: `set.{field}` is a lower-case name and a printable value"
+                        ),
+                    ),
+                }
+            }
+        }
+        Some(item) => reading.problem(item.line, format!("{place}: `set` is a table of headers")),
+        None => {}
+    }
+    MiddlewareKind::Headers { set }
 }
 
 /// A path prefix's segments, by the path rules: `/` is none.
@@ -858,7 +868,7 @@ fn read_routers(
             service,
         });
     }
-    routers.sort_by(|one, other| other.priority.cmp(&one.priority));
+    routers.sort_by_key(|router| core::cmp::Reverse(router.priority));
     routers
 }
 

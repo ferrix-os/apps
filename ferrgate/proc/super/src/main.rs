@@ -68,6 +68,15 @@ fn ring_over_vmo() -> Result<(), &'static str> {
     let writing = Region::map(copy, bytes).map_err(|_| "second-map")?;
     let mut read_side = Shared(reading.words());
     let mut write_side = Shared(writing.words());
+    // The two mappings are one memory, or no ring can join two processes.
+    let probe = 0x6667_7269_6e67_0001_u64;
+    if let (Some(first), Some(second)) = (reading.words().get(60), writing.words().get(60)) {
+        first.store(probe, core::sync::atomic::Ordering::SeqCst);
+        if second.load(core::sync::atomic::Ordering::SeqCst) != probe {
+            return Err("two-mappings-not-shared");
+        }
+        first.store(0, core::sync::atomic::Ordering::SeqCst);
+    }
     let mut reader = Reader::create(&mut read_side, RING).map_err(|_| "ring-create")?;
     let mut writer = Writer::attach(&write_side).map_err(|_| "ring-attach")?;
     let mut buffer = [0_u8; MOST_PAYLOAD];
