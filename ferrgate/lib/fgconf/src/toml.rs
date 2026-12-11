@@ -403,7 +403,7 @@ impl Reader<'_> {
         };
         if digits
             .iter()
-            .any(|&byte| matches!(byte, b'.' | b':' | b'e' | b'E'))
+            .any(|&byte| matches!(byte, b'.' | b':' | b'e' | b'E' | b'-' | b'T'))
             || digits.starts_with(b"inf")
             || digits.starts_with(b"nan")
         {
@@ -601,8 +601,8 @@ pub fn parse(text: &str) -> Result<Table, Error> {
                 if reader.bump() != Some(b']') || (array && reader.bump() != Some(b']')) {
                     return Err(reader.error("expected ] after a table's name"));
                 }
-                reader.end_of_line()?;
                 header(&mut root, &path, array, &reader)?;
+                reader.end_of_line()?;
                 current = path;
             }
             Some(_) => {
@@ -613,9 +613,9 @@ pub fn parse(text: &str) -> Result<Table, Error> {
                 reader.spaces();
                 let depth = current.len().saturating_add(key.len());
                 let item = reader.value(depth)?;
-                reader.end_of_line()?;
                 let table = walk(&mut root, &current, &reader)?;
                 insert(table, &key, item, &reader)?;
+                reader.end_of_line()?;
             }
         }
     }

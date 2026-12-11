@@ -261,8 +261,8 @@ fn every_rule_refuses_with_a_sentence() {
             "a private key written in the configuration",
         ),
         (
-            "path_prefix = \"/api/\" }",
-            "}",
+            ", path_prefix = \"/api/\" }",
+            " }",
             "both match GET http://example.org/ at priority 0",
         ),
     ];
