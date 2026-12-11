@@ -114,8 +114,11 @@ impl Proxy for RemoteProxy {
         tls: bool,
         persist: Persist,
     ) -> bool {
-        ferrgate_proxy_unit::request(id, head, body, peer, tls, persist)
-            .is_ok_and(|request| self.link.write(&request).is_ok())
+        // TRACE (temporary): the http-to-proxy wire, per request id.
+        let sent = ferrgate_proxy_unit::request(id, head, body, peer, tls, persist)
+            .is_ok_and(|request| self.link.write(&request).is_ok());
+        ferrix_rt::notice!("fg-http: trace: request {id} sent to fg-proxy: {sent}");
+        sent
     }
 }
 
@@ -364,6 +367,12 @@ impl State {
 
     /// A whole answer to connection `id`, written to its peer's ring.
     fn deliver(&mut self, id: u32, reading: &Reading, site: &Site<'_>) {
+        // TRACE (temporary): the http-to-proxy wire, per request id.
+        ferrix_rt::notice!(
+            "fg-http: trace: answer {id} from fg-proxy, {} bytes, owner {:?}",
+            reading.bytes.len(),
+            self.owners.get(&id)
+        );
         let answer = self.endpoint.answered(
             id,
             &reading.bytes,

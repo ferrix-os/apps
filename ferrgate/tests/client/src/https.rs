@@ -229,6 +229,19 @@ fn proxy(wire: &mut Wire, ask: u32) {
         .max()
         .unwrap_or(0);
     let capped = three.iter().all(|(answer, _)| answer.is_ok()) && most_open > 0 && most_open <= 2;
+    // TRACE (temporary): each of the three slow requests' own result.
+    for (at, (answer, took)) in three.iter().enumerate() {
+        match answer {
+            Ok(bytes) => ferrix_rt::notice!(
+                "fg-test-client-tls: trace: slow {at}: {} bytes in {took} ms, open {:?} (ask {ask})",
+                bytes.len(),
+                number_after(bytes, b" open ")
+            ),
+            Err(why) => ferrix_rt::notice!(
+                "fg-test-client-tls: trace: slow {at}: FAILED in {took} ms: {why} (ask {ask})"
+            ),
+        }
+    }
     // A big answer through every ring: within the bound only if each
     // reader rings its writer when it frees room.
     let big = wire.get_tls_all(&mut clients(1), &[&get("/app/big")]);

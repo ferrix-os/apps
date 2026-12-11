@@ -225,6 +225,13 @@ impl State {
             },
         );
         self.waiting.push_back(request.id);
+        // TRACE (temporary): the http-to-proxy wire, per request id.
+        ferrix_rt::notice!(
+            "fg-proxy: trace: request {} queued, {} waiting, {} jobs",
+            request.id,
+            self.waiting.len(),
+            self.jobs.len()
+        );
     }
 
     /// Answer job `id` 502 at once.
@@ -271,6 +278,10 @@ impl State {
             };
             moved = true;
             self.waiting.pop_front();
+            ferrix_rt::notice!(
+                "fg-proxy: trace: request {id} on connection {}",
+                connection.0
+            );
             if let Some(job) = self.jobs.get_mut(&id) {
                 job.connection = Some(connection);
             }
@@ -441,6 +452,11 @@ impl State {
             return;
         };
         reply(&self.proxy, id, &job.out, close_of(outcome));
+        ferrix_rt::notice!(
+            "fg-proxy: trace: request {id} answered, {} bytes, connection {:?}",
+            job.out.len(),
+            job.connection.map(|connection| connection.0)
+        );
         if let Outcome::Failed { status, why, .. } = outcome {
             ferrix_rt::notice!("fg-proxy: answered {status}: {why:?}");
         } else {
