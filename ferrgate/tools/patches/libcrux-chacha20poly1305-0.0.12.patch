@@ -18,3 +18,10 @@
  /// Entry points for the valgrind constant-time tests in `ctgrind-test`.
  #[cfg(valgrind_ct_test)]
  #[doc(hidden)]
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -29,2 +29,4 @@
+ [features]
++default = ["ferrgate-quic-v1"]
++ferrgate-quic-v1 = []
+ check-secret-independence = ["libcrux-secrets/check-secret-independence"]

@@ -27,6 +27,8 @@ license = "Apache-2.0"
 repository = "https://github.com/celabshq/libcrux"
 
 [features]
+default = ["ferrgate-quic-v1"]
+ferrgate-quic-v1 = []
 check-secret-independence = ["libcrux-secrets/check-secret-independence"]
 
 [lib]

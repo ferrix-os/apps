@@ -170,15 +170,11 @@ check accept it, and a re-vendor reapplies the patch or fails if it no longer ap
 adds no file to the crate (xtask's check wants every file listed), stays as small as its reason,
 and is re-read, and dropped if upstream has made it unneeded, whenever the crate is updated.
 
-**A warm target directory keeps the unpatched build.** cargo fingerprints a vendored crate by its
-name, version and source, not by its files, so a target directory that built the crate before a
-patch changed it goes on linking the old build. Found on 2026-12-12: provider A failed to compile
-against the patched `chacha20_block` in a target directory warm from the published crate until
-`cargo clean -p libcrux-chacha20poly1305` (for each target). A patch that adds a function fails
-loudly; one that changes only behaviour would link stale code silently. So whoever adds or
-changes a patch cleans that crate in every target directory that built it (the gate pool's slots
-included), and says so in the commit. A fix that cannot be forgotten, such as a version suffix on
-a patched crate so its package id changes, is open.
+**Warm builds.** Cargo can reuse an unpatched vendored artifact when its package id and features
+stay the same. The pinned libcrux release has no default features upstream. Its local manifest
+enables only a marker, `ferrgate-quic-v1`, by default. This changes the artifact fingerprint even on
+a host that previously built provider A. Bump that marker when changing the patch. The num-traits
+patch removes a build dependency, which changes the dependency graph.
 
 | Crate | Patch | Why |
 |---|---|---|
