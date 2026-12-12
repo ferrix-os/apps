@@ -152,9 +152,8 @@ pub fn date_agrees(answer: &[u8], before: Option<u64>, after: Option<u64>) -> bo
     use alloc::string::ToString as _;
     match (field(answer, b"date"), before, after) {
         (None, None, None) => true,
-        (Some(text), Some(from), Some(to)) if to >= from && to - from < 60 => {
-            (from..=to).any(|second| ferrgate_http1::HttpDate::from_unix(second).to_string() == text)
-        }
+        (Some(text), Some(from), Some(to)) if to >= from && to - from < 60 => (from..=to)
+            .any(|second| ferrgate_http1::HttpDate::from_unix(second).to_string() == text),
         _ => false,
     }
 }
@@ -173,7 +172,8 @@ mod tests {
     fn the_date_agrees_with_the_kernels_clock_or_is_absent_without_one() {
         // 784111777 is Sun, 06 Nov 1994 08:49:37 GMT (RFC 9110 §5.6.7).
         let dated = b"HTTP/1.1 200 OK\r\ndate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\nDate: no";
-        let undated = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT";
+        let undated =
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT";
         assert!(date_agrees(dated, Some(784_111_776), Some(784_111_777)));
         assert!(!date_agrees(dated, Some(784_111_778), Some(784_111_779)));
         assert!(!date_agrees(dated, None, None));

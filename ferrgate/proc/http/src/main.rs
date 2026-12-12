@@ -364,13 +364,9 @@ impl State {
 
     /// A whole answer to connection `id`, written to its peer's ring.
     fn deliver(&mut self, id: u32, reading: &Reading, site: &Site<'_>) {
-        let answer = self.endpoint.answered(
-            id,
-            &reading.bytes,
-            reading.close_client,
-            site,
-            &date_now(),
-        );
+        let answer =
+            self.endpoint
+                .answered(id, &reading.bytes, reading.close_client, site, &date_now());
         if let Some(peer) = self
             .owners
             .get(&id)
