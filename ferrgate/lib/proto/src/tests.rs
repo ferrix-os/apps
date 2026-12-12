@@ -43,6 +43,14 @@ fn every() -> Vec<Message> {
             alpn: Alpn::None,
             sni: Name::new(b"").unwrap(),
         },
+        Message::Opened {
+            connection: 11,
+            listener: 1,
+            peer: v4(192, 0, 2, 7, 40000),
+            tls: true,
+            alpn: Alpn::H2,
+            sni: Name::new(b"example.org").unwrap(),
+        },
         Message::Closed {
             connection: 3,
             why: Why::Timeout,
@@ -138,9 +146,21 @@ fn values_out_of_range_are_refused() {
         changed[length - 1] = bad;
         assert_eq!(decode(&changed[..length]), Err(Refused::Value), "{bad}");
     }
-    let mut alpn = opened;
-    alpn[1 + 4 + 2 + 19 + 1] = 2;
-    assert_eq!(decode(&alpn[..length]), Err(Refused::Value));
+    // The ALPN's byte: 0, 1 and 2 are values; 3 and past are not.
+    let at = 1 + 4 + 2 + 19 + 1;
+    for (byte, alpn) in [(0, Alpn::None), (1, Alpn::Http11), (2, Alpn::H2)] {
+        let mut changed = opened;
+        changed[at] = byte;
+        assert!(
+            matches!(decode(&changed[..length]), Ok(Message::Opened { alpn: read, .. }) if read == alpn),
+            "{byte}"
+        );
+    }
+    for byte in [3, 0x7f, 0xff] {
+        let mut changed = opened;
+        changed[at] = byte;
+        assert_eq!(decode(&changed[..length]), Err(Refused::Value), "{byte}");
+    }
 }
 
 #[test]

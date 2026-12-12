@@ -386,6 +386,7 @@ impl State {
             return Ok(false);
         };
         let mut moved = false;
+        let mut records = Vec::new();
         let mut message = [0_u8; MOST];
         while let Some((length, _)) = read(&peer.plain, &mut message)? {
             moved = true;
@@ -400,8 +401,15 @@ impl State {
                     _ => {}
                 }
                 let answer = self.endpoint.control(&control);
+                for (connection, why) in &answer.refused {
+                    ferrix_rt::notice!("fg-http: connection {connection} closed: {why}");
+                }
+                records.extend(answer.records);
                 send(&peer.plain, &answer.control);
             }
+        }
+        if let Some(peer) = self.peers.get_mut(at) {
+            peer.waiting.extend(records);
         }
         Ok(moved)
     }

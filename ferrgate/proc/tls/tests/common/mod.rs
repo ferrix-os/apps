@@ -13,7 +13,7 @@ use ferrgate_keyproto::{ChannelError, KeyChannel};
 use ferrgate_keys::source::MemorySource;
 use ferrgate_keys::{Grant, Holder, KeySpec, Purpose};
 use ferrgate_tls::conn::{Phase, TlsConnection};
-use ferrgate_tls::{SetupError, Site};
+use ferrgate_tls::{SetupError, Site, Versions};
 use rustls::pki_types::CertificateDer;
 
 pub const CA: &str = include_str!("../data/ca.pem");
@@ -210,8 +210,14 @@ pub fn provider() -> rustls::crypto::CryptoProvider {
     ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, TestRandom::leaked())
 }
 
-/// The test site: ferrgate.test and *.sites.test, the leaf and the CA.
+/// The test site: ferrgate.test and *.sites.test, the leaf and the CA,
+/// HTTP/1.1 alone.
 pub fn site(chain_pem: &str) -> Site {
+    site_serving(chain_pem, Versions::HTTP1)
+}
+
+/// The test site, serving `versions`.
+pub fn site_serving(chain_pem: &str, versions: Versions) -> Site {
     Site {
         names: vec!["ferrgate.test".into(), "*.sites.test".into()],
         chain: pem(chain_pem)
@@ -220,6 +226,7 @@ pub fn site(chain_pem: &str) -> Site {
             .map(CertificateDer::from)
             .collect(),
         key: KEY,
+        versions,
     }
 }
 
@@ -231,11 +238,23 @@ pub fn server(
     Result<Arc<rustls::ServerConfig>, SetupError>,
     Arc<ThreadChannel>,
 ) {
+    server_serving(chain_pem, key_pem, Versions::HTTP1)
+}
+
+/// The same, serving `versions`.
+pub fn server_serving(
+    chain_pem: &str,
+    key_pem: &str,
+    versions: Versions,
+) -> (
+    Result<Arc<rustls::ServerConfig>, SetupError>,
+    Arc<ThreadChannel>,
+) {
     let channel = holder(key_pem, tls_grant());
     let config = ferrgate_tls::server_config(
         provider(),
         Arc::new(rustls::time_provider::DefaultTimeProvider),
-        &site(chain_pem),
+        &site_serving(chain_pem, versions),
         channel.clone(),
     );
     (config, channel)

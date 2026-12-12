@@ -8,7 +8,9 @@
 //!
 //! * [`server_config`]: the profile of TLS.md §2 as rustls's `ServerConfig`:
 //!   TLS 1.3 only, `X25519MLKEM768` only (D-4), ECDSA P-256 only (D-5),
-//!   strict SNI, `http/1.1` (the MVP has no HTTP/2), no tickets, no
+//!   strict SNI, ALPN from the listener's protocols ([`alpn_offer`]: `h2`
+//!   first, then `http/1.1`; one the client offers none of is
+//!   `no_application_protocol`), no tickets, no
 //!   resumption, no 0-RTT, no certificate compression, no client
 //!   authentication. The certificate chain is checked at setup: its leaf's
 //!   key must be a P-256 key (an RSA leaf is refused by name) and must be the
@@ -27,7 +29,6 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrgate_keyproto::{KeyChannel, KeyId, Refusal};
@@ -42,8 +43,45 @@ pub mod conn;
 pub mod hello;
 pub mod signer;
 
-/// The application protocol the MVP speaks (no HTTP/2 yet, PHASES.md §2.1).
+/// HTTP/1.1's ALPN name.
 pub const ALPN_HTTP1: &[u8] = b"http/1.1";
+/// HTTP/2's ALPN name (RFC 9113 §3.2). HTTP/3's, `h3`, is QUIC's and never
+/// offered here.
+pub const ALPN_H2: &[u8] = b"h2";
+
+/// The HTTP versions a TLS listener serves, from the plan's `protocols`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Versions {
+    /// `http/1.1`.
+    pub http1: bool,
+    /// `h2`.
+    pub h2: bool,
+}
+
+impl Versions {
+    /// HTTP/1.1 alone.
+    pub const HTTP1: Versions = Versions {
+        http1: true,
+        h2: false,
+    };
+}
+
+/// The ALPN names offered for `versions`, in the server's order of
+/// preference (TLS.md §2.4): `h2` first, then `http/1.1`. rustls picks the
+/// first of these the client offered; a client offering none gets no ALPN
+/// and is HTTP/1.1, and one offering only others is refused with
+/// `no_application_protocol`.
+#[must_use]
+pub fn alpn_offer(versions: Versions) -> Vec<Vec<u8>> {
+    let mut offer = Vec::new();
+    if versions.h2 {
+        offer.push(ALPN_H2.to_vec());
+    }
+    if versions.http1 {
+        offer.push(ALPN_HTTP1.to_vec());
+    }
+    offer
+}
 
 /// What a TLS listener serves: its names, its chain, its key's id.
 #[derive(Debug, Clone)]
@@ -54,6 +92,8 @@ pub struct Site {
     pub chain: Vec<CertificateDer<'static>>,
     /// The key holder's id of the leaf's key.
     pub key: KeyId,
+    /// The HTTP versions offered by ALPN.
+    pub versions: Versions,
 }
 
 /// Why a listener's TLS could not be set up.
@@ -61,6 +101,9 @@ pub struct Site {
 pub enum SetupError {
     /// No host name, or no certificate.
     Empty,
+    /// No HTTP version to offer: rustls would then negotiate no ALPN with
+    /// anyone instead of refusing what it does not serve.
+    NoVersion,
     /// The leaf certificate does not parse.
     BadCertificate,
     /// The leaf's key is RSA: ferrgate serves none (D-5).
@@ -104,6 +147,10 @@ pub fn server_config(
     if site.names.is_empty() {
         return Err(SetupError::Empty);
     }
+    let alpn = alpn_offer(site.versions);
+    if alpn.is_empty() {
+        return Err(SetupError::NoVersion);
+    }
     let parsed = ParsedCertificate::try_from(leaf).map_err(|_| SetupError::BadCertificate)?;
     let spki = parsed.subject_public_key_info();
     if ferrgate_keyproto::p256_point_of_spki(spki.as_ref()).is_none() {
@@ -131,7 +178,7 @@ pub fn server_config(
             names: site.names.clone(),
             key: Arc::new(certified),
         }));
-    config.alpn_protocols = vec![ALPN_HTTP1.to_vec()];
+    config.alpn_protocols = alpn;
     // No resumption of any kind (TLS.md §2.4): no tickets, no session cache.
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;

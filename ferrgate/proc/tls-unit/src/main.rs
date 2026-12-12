@@ -20,7 +20,7 @@ use ferrgate_heap as _;
 use ferrgate_keyproto::{ChannelError, KeyChannel, MAX_RESPONSE};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
-use ferrgate_tls::Site;
+use ferrgate_tls::{Site, Versions};
 use ferrgate_tls_unit::{TlsStage, certificates};
 use ferrgate_unit::{Bell, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
@@ -118,11 +118,29 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(chain) = chain(&unit) else {
         return 7;
     };
+    // One configuration serves every TLS listener, so they must offer the
+    // same versions: a listener without h2 must not negotiate it.
+    let mut offers = plan
+        .listeners
+        .iter()
+        .filter(|listener| listener.tls)
+        .map(|listener| Versions {
+            http1: listener.protocols.http1,
+            h2: listener.protocols.h2,
+        });
+    let versions = offers.next().unwrap_or(Versions::HTTP1);
+    if offers.any(|other| other != versions) {
+        ferrix_rt::notice!(
+            "fg-tls: TLS listeners serving different protocols need a configuration each, which fg-tls does not have yet"
+        );
+        return 7;
+    }
     let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
     let site = Site {
         names: certificate.hosts.clone(),
         chain: chain.into_iter().map(CertificateDer::from).collect(),
         key: KEY,
+        versions,
     };
     let config = match ferrgate_tls::server_config(
         provider,

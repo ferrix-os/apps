@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use ferrgate_http1::{HttpDate, Options};
-use ferrgate_proto::{Message, StreamId};
+use ferrgate_proto::{Alpn, Message, StreamId};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 
 use crate::{After, Connection, Site};
@@ -24,6 +24,8 @@ pub struct Answer {
     pub records: Vec<(u32, Kind, Vec<u8>)>,
     /// Control messages back.
     pub control: Vec<Message>,
+    /// Connections closed unserved, and why, for the log.
+    pub refused: Vec<(u32, &'static str)>,
 }
 
 /// An open connection: its requests, and what its `Opened` said.
@@ -31,6 +33,7 @@ pub struct Answer {
 struct Open {
     http: Connection,
     tls: bool,
+    alpn: Alpn,
     peer: ferrgate_proto::Endpoint,
     sni: ferrgate_proto::Name,
     redirect: bool,
@@ -70,9 +73,18 @@ impl Endpoint {
         self.connections.len()
     }
 
+    /// The protocol `connection` opened with, while it is open.
+    #[must_use]
+    pub fn alpn(&self, connection: u32) -> Option<Alpn> {
+        self.connections.get(&connection).map(|open| open.alpn)
+    }
+
     /// A control message from the ring's other end: `Opened` opens a
     /// connection; `Closed` forgets one. Past [`MOST_CONNECTIONS`], or for
-    /// an id already open, it is refused with a reset.
+    /// an id already open, it is refused with a reset. One that settled
+    /// `h2` is ended cleanly, unserved: fg-http speaks HTTP/1.1 alone, and a
+    /// valid plan offers no `h2` until it speaks HTTP/2 (fgconf's
+    /// `SERVED`), so this is a guard, not a path.
     pub fn control(&mut self, message: &Message) -> Answer {
         let mut answer = Answer::default();
         match *message {
@@ -80,11 +92,18 @@ impl Endpoint {
                 connection,
                 listener,
                 tls,
+                alpn,
                 peer,
                 sni,
-                ..
             } => {
-                if self.connections.len() >= MOST_CONNECTIONS
+                if alpn == Alpn::H2 {
+                    answer.records.push((connection, Kind::End, Vec::new()));
+                    answer.control.push(Message::Close {
+                        connection,
+                        graceful: true,
+                    });
+                    answer.refused.push((connection, "h2.not_served"));
+                } else if self.connections.len() >= MOST_CONNECTIONS
                     || self.connections.contains_key(&connection)
                 {
                     answer.control.push(Message::Close {
@@ -102,6 +121,7 @@ impl Endpoint {
                         Open {
                             http: Connection::new(self.options.clone()),
                             tls,
+                            alpn,
                             peer,
                             sni,
                             redirect,

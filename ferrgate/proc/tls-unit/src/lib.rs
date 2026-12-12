@@ -96,6 +96,20 @@ pub fn pem(text: &str) -> Vec<u8> {
     out
 }
 
+/// The protocol a handshake settled, as `fg-http` is told it: `h2`,
+/// `http/1.1`, or none (no ALPN: HTTP/1.1 too). rustls settles only what the
+/// configuration offered, so anything else is none.
+#[must_use]
+pub fn alpn_of(settled: &[u8]) -> Alpn {
+    if settled == ferrgate_tls::ALPN_H2 {
+        Alpn::H2
+    } else if settled == ferrgate_tls::ALPN_HTTP1 {
+        Alpn::Http11
+    } else {
+        Alpn::None
+    }
+}
+
 /// One connection.
 struct Flow {
     tls: TlsConnection,
@@ -168,11 +182,7 @@ impl TlsStage {
                 listener: flow.listener,
                 peer: flow.peer,
                 tls: true,
-                alpn: if alpn == ferrgate_tls::ALPN_HTTP1 {
-                    Alpn::Http11
-                } else {
-                    Alpn::None
-                },
+                alpn: alpn_of(alpn),
                 sni: Name::new(name.as_bytes()).unwrap_or(Name::EMPTY),
             });
             self.handshakes.push(Handshake {

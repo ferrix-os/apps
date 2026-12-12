@@ -192,6 +192,7 @@ fn steps(
             CertificateDer::from(pem(CA)),
         ],
         key: KEY,
+        versions: ferrgate_tls::Versions::HTTP1,
     };
     let config = ferrgate_tls::server_config(provider(), time.clone(), &site, channel)
         .map_err(|error| format!("server setup: {error:?}"))?;

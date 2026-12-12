@@ -367,6 +367,52 @@ mod pipeline {
     }
 
     #[test]
+    fn a_connection_that_settled_h2_is_ended_cleanly_unserved() {
+        let bytes = bundle_bytes();
+        let site = site(&bytes, true);
+        let mut http = Endpoint::new(Options::default());
+        let opened = |connection, alpn| Message::Opened {
+            connection,
+            listener: 1,
+            peer: address(40_002),
+            tls: true,
+            alpn,
+            sni: ferrgate_proto::Name::new(b"localhost").unwrap(),
+        };
+        let answer = http.control(&opened(8, ferrgate_proto::Alpn::H2));
+        assert_eq!(answer.records, [(8, Kind::End, Vec::new())]);
+        assert_eq!(
+            answer.control,
+            [Message::Close {
+                connection: 8,
+                graceful: true
+            }]
+        );
+        assert_eq!(answer.refused, [(8, "h2.not_served")]);
+        assert_eq!(http.open(), 0);
+        assert_eq!(http.alpn(8), None);
+        // Its bytes, should any come, find no connection.
+        let answer = http.record(
+            8,
+            Kind::Data,
+            b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+            &site,
+            &HttpDate::from_unix(0),
+        );
+        assert!(answer.records.is_empty());
+        // HTTP/1.1, by ALPN or by none, is served and its protocol kept.
+        for (connection, alpn) in [
+            (9, ferrgate_proto::Alpn::Http11),
+            (10, ferrgate_proto::Alpn::None),
+        ] {
+            let answer = http.control(&opened(connection, alpn));
+            assert_eq!(answer, Default::default());
+            assert_eq!(http.alpn(connection), Some(alpn));
+        }
+        assert_eq!(http.open(), 2);
+    }
+
+    #[test]
     fn bytes_of_a_connection_never_opened_are_refused() {
         let bytes = bundle_bytes();
         let site = site(&bytes, false);
