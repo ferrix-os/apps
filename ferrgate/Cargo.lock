@@ -302,6 +302,7 @@ dependencies = [
  "ferrgate-heap",
  "ferrgate-http1",
  "ferrgate-proto",
+ "ferrgate-proxy",
  "ferrgate-proxy-unit",
  "ferrgate-ring",
  "ferrgate-stage",

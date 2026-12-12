@@ -25,6 +25,7 @@ extern crate alloc;
 
 pub mod endpoint;
 pub mod exchange;
+pub mod proxy_response;
 
 use alloc::string::String;
 use alloc::vec::Vec;
