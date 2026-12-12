@@ -308,15 +308,27 @@ configuration cannot buy unbounded behaviour by naming a large number:
 | `header_section` | 32 KiB | 256 KiB |
 | `header_count` | 100 | 1,000 |
 | `body` | 1 MiB | 64 GiB (streamed; buffered bodies ≤ 64 MiB) |
-| `h2` concurrent streams | 100 | 1,000 |
-| HTTP/2 window per connection | 1 MiB | 16 MiB |
-| QUIC streams per connection | 100 | 1,000 |
+| `limits.h2.concurrent_streams` | 100 | 1,000 |
+| `limits.h2.connection_window`, HTTP/2's window per connection | 1 MiB | 16 MiB (at least 65,535, RFC 9113's initial window) |
+| `limits.quic.streams`, QUIC streams per connection | 100 | 1,000 |
 | WebSocket message | 4 MiB | 64 MiB |
 | Connections per listener | 4,000 | what the memory budget admits (§5.2) |
 | Routers | — | 10,000 |
 | Middlewares per chain | — | 16 |
 | Upstreams per service | — | 256 |
 | Timeouts | per `PROTOCOLS.md` §7 | each between 100 ms and 24 h |
+
+The budgets `PROTOCOLS.md` names beyond this table (`limits.h2.continuation_frames`,
+`limits.quic.unvalidated`, `timeouts.h2_goaway`, `timeouts.h2_stall`) are compiled-in defaults
+until the step that serves their protocol adds them here with their ranges; `timeouts.h2_goaway`
+has no default yet. `quic.retry` takes `"always"` alone: the threshold mode of `PROTOCOLS.md` §4.1
+has no name until it is built.
+
+**A protocol is configured only once it is served.** `fgconf` reads `protocols = ["h2"]` and
+`["h3"]` and checks every rule of them (h2 only with TLS, h3 only on its own listener, a TCP and a
+UDP listener on one port), and then refuses the plan while this build serves neither: one
+constant, `plan::SERVED`, says what it serves, and each step turns its protocol on there when it
+lands (A3 for `h2`, A8 for `h3`).
 
 ## 5. Validation
 

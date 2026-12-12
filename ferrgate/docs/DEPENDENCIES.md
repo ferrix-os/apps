@@ -165,6 +165,16 @@ check accept it, and a re-vendor reapplies the patch or fails if it no longer ap
 adds no file to the crate (xtask's check wants every file listed), stays as small as its reason,
 and is re-read, and dropped if upstream has made it unneeded, whenever the crate is updated.
 
+**A warm target directory keeps the unpatched build.** cargo fingerprints a vendored crate by its
+name, version and source, not by its files, so a target directory that built the crate before a
+patch changed it goes on linking the old build. Found on 2026-12-12: provider A failed to compile
+against the patched `chacha20_block` in a target directory warm from the published crate until
+`cargo clean -p libcrux-chacha20poly1305` (for each target). A patch that adds a function fails
+loudly; one that changes only behaviour would link stale code silently. So whoever adds or
+changes a patch cleans that crate in every target directory that built it (the gate pool's slots
+included), and says so in the commit. A fix that cannot be forgotten, such as a version suffix on
+a patched crate so its package id changes, is open.
+
 | Crate | Patch | Why |
 |---|---|---|
 | `libcrux-chacha20poly1305` 0.0.12 | adds `pub fn chacha20_block(key, nonce, counter) -> [u8; 64]` to `src/lib.rs`: one block of the crate's own HACL* ChaCha20, which it keeps `pub(crate)` inside a private `mod hacl` (11 lines, no change to existing code) | QUIC header protection with ChaCha20 (RFC 9001 §5.4.4) needs the bare cipher at a chosen counter and nonce, which the AEAD's API cannot give; the patch keeps the primitive provider A's verified one rather than adding a second ChaCha20 crate (d12h, 2026-12-12) |

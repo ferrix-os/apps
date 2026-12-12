@@ -235,3 +235,8 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   MVP's middlewares (PHASES.md §2.1) are in: `strip_prefix` before the target and `headers` on its
   responses; the `redirect` service is a target. `fg-http` reads fg-tls's `plain` link and a cleartext
   listener's `clear` link from fg-net (link names are unique within an app). The other middlewares of ROUTING.md §4 are after the MVP.
+* 2026-12-12, HTTP/2 and HTTP/3 prepared (d12h, apps branch `wip/d12h-h2-groundwork`, not
+  pinned): `fg-http`'s protocol-neutral exchange and proxied requests by stream, the protocols in
+  the configuration behind a serving gate, ALPN `h2`, `lib/hpack`, `lib/http2`'s frame layer,
+  QUIC's header protection and rustls's QUIC suites over provider A, datagram records in fgring.
+  What is left for A3 and A8, and Ferrix's DF gap, are PHASES.md §2.3.

@@ -9,7 +9,7 @@ are ferrgate's own.
 
 | Object | What it is | Lives in |
 |---|---|---|
-| **Listener** (Traefik: entrypoint) | an address, a port, a protocol set (`http`, `https`, `h3`), TLS options, connection limits, timeouts | `fg-net`, `fg-tls`, `fg-quic` |
+| **Listener** (Traefik: entrypoint) | an address, a port, a protocol set (`http1`, `h2`, `h3`, `CONFIG.md` §3), TLS options, connection limits, timeouts | `fg-net`, `fg-tls`, `fg-quic` |
 | **Group** | an isolation group (`PROCESSES.md` §4.4): host names, certificates, its shards | everywhere |
 | **Router** | a rule over the canonical request, a priority, a chain of middlewares, one service | `fg-http` |
 | **Middleware** | one step from a fixed vocabulary (§4), configured | `fg-http` (and `fg-auth`, `fg-cache` for theirs) |

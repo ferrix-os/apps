@@ -181,6 +181,12 @@ The connection's window is raised to `limits.h2.connection_window` (1 MiB) and n
 * Fields that are never indexed (`Authorization`, `Cookie` values longer than 20 bytes and
   `Set-Cookie` going out) are sent with the never-indexed representation (RFC 7541 §7.1.3), so a
   compression oracle in the table (CRIME's HTTP/2 form) cannot reach them.
+* A header list past the limit ends the **connection**, not only its stream: decoding stopped part
+  way, so the decoder's dynamic table no longer matches the peer's, and every later block would be
+  read against the wrong table (`lib/hpack`, 2026-12-12). RFC 9113 §10.5.1 allows a 431 and going
+  on only to a decoder that finished the block. `Cookie` values of 20 bytes or fewer go out
+  without indexing too (short values are the guessable ones, RFC 7541 §7.1.3), and a field that
+  arrived never-indexed is sent on that way (§6.2.3).
 
 ### 3.3 Frames and streams
 
@@ -190,6 +196,10 @@ The connection's window is raised to `limits.h2.connection_window` (1 MiB) and n
   and the header-list limit counted as the bytes arrive, not at the end. That is the
   CONTINUATION flood of 2024 (h2's RUSTSEC-2024-0332 among others): a server that buffers
   until `END_HEADERS` can be made to hold unbounded bytes.
+  Past either bound the connection ends with `ENHANCE_YOUR_CALM`, not `COMPRESSION_ERROR`: the
+  block was refused for its size, not for a decoding fault. The first frame after the preface
+  must be a `SETTINGS` that is not an ACK (§3.4), padding must be zero, and a padded frame too
+  short for its pad length is a connection error.
 * **Pseudo-headers** (RFC 9113 §8.3): exactly `:method`, `:scheme`, `:path` (non-empty, except
   `OPTIONS *`), `:authority` or `Host` (both must agree), each once, all before any regular field;
   `:protocol` only with extended `CONNECT`. Field names with upper case, connection-specific
@@ -216,6 +226,7 @@ it, `GOAWAY(ENHANCE_YOUR_CALM)` and the connection closes after its in-flight st
 | `SETTINGS` flood | 10 a second, and an `ACK` owed for at most 4 |
 | Empty `DATA` / `HEADERS` / `CONTINUATION` frames (h2 RUSTSEC-2026-0258) | 100 zero-length frames per 10 s |
 | `WINDOW_UPDATE` and `PRIORITY` floods | 1,000 per 10 s each |
+| Frames of unknown types, skipped (RFC 9113 §5.5) | 1,000 per 10 s (`lib/http2`'s addition, 2026-12-12) |
 | Window held at zero (data dribble, slow read) | a stream whose window stays closed past `timeouts.h2_stall` (30 s) is reset; a connection whose window does past it is closed |
 | Requests per connection | `limits.keepalive_requests` streams, then `GOAWAY` |
 

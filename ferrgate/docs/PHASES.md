@@ -103,6 +103,56 @@ ferrgate in all: 374 points (the first plan's 345, plus 29 for the cut: the inte
 the image-only configuration, the interim test controls, and the rework when `lode`, reload and
 `btrfsd` content arrive). The platform: 139 (NATIVE-SERVICES.md §11).
 
+### 2.3 HTTP/2 and HTTP/3: what is ready, what is left (2026-12-12)
+
+The customer asked for everything HTTP/2 and HTTP/3 need prepared, and for A3 started. Apps branch
+`wip/d12h-h2-groundwork` holds it, merged from four streams (`wip/d12h-hpack`, `-h2frames`,
+`-config`, `-quicprep`); host tests 226 to 350, all passing, none of it served yet.
+
+**In place, for both:**
+
+* `fg-http` answers through a protocol-neutral exchange (`proc/http/src/exchange.rs`): routing,
+  the targets, the secure headers and the middlewares give a response as a value, and HTTP/1.1's
+  codec (`Connection`) keeps only ordering, pipelining and keep-alive. A proxied request travels to
+  `fg-proxy` under a `StreamId` (connection and stream, `lib/proto`), and an answer under a stream
+  the connection no longer awaits is dropped.
+* `fgconf`: listeners' `protocols` (`http1`, `h2`, `h3`) with their rules, `quic.retry`,
+  `[limits.h2]`, `[limits.quic]`, `[timeouts] handshake`, ports unique per transport, UDP grants;
+  `plan::SERVED` refuses `h2` and `h3` until each is served (CONFIG.md §4).
+* ALPN: `Alpn::H2` on the TLS boundary; `fg-tls` offers `h2` before `http/1.1` from the plan; a
+  client offering only unknown protocols gets `no_application_protocol`. `fg-http` closes an `h2`
+  connection (`h2.not_served`) until A3's codec is in. `fg-tls` holds one rustls configuration
+  for all its listeners, so it refuses to start when they disagree on protocols; per-listener
+  configurations are A3's.
+
+**A3, HTTP/2, in place:** `lib/hpack` (RFC 7541 whole, Appendix C's examples, the any-split and
+round-trip properties, `fg_hpack`) and `lib/http2`'s frame layer (every frame type, the header-block
+guard, the flood budgets as `budget::Meter`, the writer, `fg_h2_frames`). **Left for A3:** the
+streams' states and flow control over the frame layer; the HTTP/2 codec in `fg-http` over the
+exchange (HPACK fed the header fragments, requests to `RequestHead`, `Ready` answers to `HEADERS`
+and `DATA`); `fg-proxy`'s answer as a value rather than HTTP/1.1 bytes, so an HTTP/2 stream can
+carry it; `fg-files`' fetch without blocking the process, keyed by `StreamId`; per-listener ALPN
+in `fg-tls`; turning `h2` on in `plan::SERVED`; the app test `h2` with `curl` and `h2spec`, and its
+controls (VERIFICATION.md §4). The encoder indexes every field it may: before `fg-proxy` shares an
+HTTP/2 upstream connection between clients it needs a per-field policy (RFC 7541 §7.1.1).
+
+**A8, HTTP/3, in place:** QUIC's header protection (`HeaderProtect`: AES-128 and ChaCha20, provider
+A, the ChaCha20 block by a local libcrux patch, DEPENDENCIES.md §5.1), rustls's QUIC suites over
+provider A (packet keys, header protection, the §6.6 limits) and the Retry integrity tag, all of
+RFC 9001 Appendix A's vectors passing; `fgring` datagram records carrying a UDP datagram with its
+peer, one record each. **Decided (the customer, 2026-12-12): `fg-quic` is built with `std`**, since
+rustls's QUIC handshake driver (`quic::ServerConnection`) exists only with its `std` feature; that
+`std` is Ferrix's `ferrix-std`, a crate (Ferrix's `docs/roadmap/native-std.md`, branch
+`wip/d12h-ferrix-std`). **Left for A8:** the QUIC transport crate (D-3), QPACK with the static
+table only (D-24), the HTTP/3 codec over the exchange, `fg-quic` itself, `fg-net`'s UDP listeners
+and its routing by connection id (PROCESSES.md §5.3), UDP 443 in `app.toml`'s ports, `Alt-Svc`,
+turning `h3` on, the app test `h3`. **Ferrix's side:** UDP sockets, `netd`'s UDP steering, the
+manifest's UDP ports, timers and the random fill exist; `ferrix-net` sends every IPv4 datagram
+with DF clear and fragments it when it is large (`output.rs`), where RFC 9000 §14 forbids a QUIC
+datagram fragmented and asks for DF set, so ferrgate needs a DF option on a UDP socket before A8
+ships; ECN marks (RFC 9000 §13.4, optional) and IPv6 for native services (NS-6b) are absent; no
+UDP flow through `netd` has a row yet.
+
 ### Later, each a decision
 
 | What | Points | Decision |
@@ -178,7 +228,9 @@ ML-KEM, X25519, ChaCha20-Poly1305, SHA-2 and P-256 are the verified ones and the
 
 * That libcrux, graviola and the RustCrypto set build `no_std` for Ferrix's native targets, and
   graviola's licence (P0.6).
-* rustls's `quic` module's `no_std` status, which `fg-quic` relies on.
+* ~~rustls's `quic` module's `no_std` status, which `fg-quic` relies on.~~ Checked 2026-12-12: its keys,
+  header protection and suites are `no_std`; its handshake driver is `std` only, so `fg-quic` is
+  built with `ferrix-std` (§2.3).
 * `netd`'s cost per frame with a steering table, and `fg-net`'s throughput: no measurement exists.
 * Whether K9 lets a job set a lower level for a child job (finer levels inside ferrgate); the
   design states the fallback.
