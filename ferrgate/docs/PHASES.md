@@ -121,9 +121,9 @@ The customer asked for everything HTTP/2 and HTTP/3 need prepared, and for A3 st
   `plan::SERVED` refuses `h2` and `h3` until each is served (CONFIG.md §4).
 * ALPN: `Alpn::H2` on the TLS boundary; `fg-tls` offers `h2` before `http/1.1` from the plan; a
   client offering only unknown protocols gets `no_application_protocol`. `fg-http` closes an `h2`
-  connection (`h2.not_served`) until A3's codec is in. `fg-tls` holds one rustls configuration
-  for all its listeners, so it refuses to start when they disagree on protocols; per-listener
-  configurations are A3's.
+  connection (`h2.not_served`) until A3's codec is in. Each TCP TLS listener has its own ALPN configuration. The handshake
+  timeout runs from accept, including time spent waiting for the first byte. Missing ALPN is
+  refused on a listener serving only HTTP/2.
 
 **A3, HTTP/2, in place:** `lib/hpack` (RFC 7541 whole, Appendix C's examples, the any-split and
 round-trip properties, `fg_hpack`) and `lib/http2`'s frame layer (every frame type, the header-block
@@ -131,8 +131,7 @@ guard, the flood budgets as `budget::Meter`, the writer, `fg_h2_frames`). **Left
 streams' states and flow control over the frame layer; the HTTP/2 codec in `fg-http` over the
 exchange (HPACK fed the header fragments, requests to `RequestHead`, `Ready` answers to `HEADERS`
 and `DATA`); `fg-proxy`'s answer as a value rather than HTTP/1.1 bytes, so an HTTP/2 stream can
-carry it; `fg-files`' fetch without blocking the process, keyed by `StreamId`; per-listener ALPN
-in `fg-tls`; turning `h2` on in `plan::SERVED`; the app test `h2` with `curl` and `h2spec`, and its
+carry it; `fg-files`' fetch without blocking the process, keyed by `StreamId`; turning `h2` on in `plan::SERVED`; the app test `h2` with `curl` and `h2spec`, and its
 controls (VERIFICATION.md §4). The encoder indexes every field it may: before `fg-proxy` shares an
 HTTP/2 upstream connection between clients it needs a per-field policy (RFC 7541 §7.1.1).
 

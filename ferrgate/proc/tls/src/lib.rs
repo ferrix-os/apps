@@ -69,7 +69,7 @@ impl Versions {
 /// The ALPN names offered for `versions`, in the server's order of
 /// preference (TLS.md §2.4): `h2` first, then `http/1.1`. rustls picks the
 /// first of these the client offered; a client offering none gets no ALPN
-/// and is HTTP/1.1, and one offering only others is refused with
+/// and is HTTP/1.1 where enabled. Offering only others is refused with
 /// `no_application_protocol`.
 #[must_use]
 pub fn alpn_offer(versions: Versions) -> Vec<Vec<u8>> {
@@ -176,6 +176,7 @@ pub fn server_config(
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(StrictSni {
             names: site.names.clone(),
+            require_alpn: !site.versions.http1,
             key: Arc::new(certified),
         }));
     config.alpn_protocols = alpn;
@@ -199,6 +200,8 @@ pub fn server_config(
 /// ever shown.
 #[derive(Debug)]
 struct StrictSni {
+    /// A TLS client omitting ALPN can only speak HTTP/1.1.
+    require_alpn: bool,
     /// The names served.
     names: Vec<String>,
     /// The chain and the remote key.
@@ -207,6 +210,9 @@ struct StrictSni {
 
 impl ResolvesServerCert for StrictSni {
     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        if self.require_alpn && client_hello.alpn().is_none() {
+            return None;
+        }
         let name = client_hello.server_name()?;
         hello::matches(&self.names, name).then(|| Arc::clone(&self.key))
     }

@@ -88,6 +88,10 @@ fn provider(classical: bool) -> CryptoProvider {
 }
 
 fn stage() -> TlsStage {
+    TlsStage::new(vec![Some(config(ferrgate_tls::Versions::HTTP1))], 10_000)
+}
+
+fn config(versions: ferrgate_tls::Versions) -> Arc<rustls::ServerConfig> {
     let site = Site {
         names: vec!["ferrgate.test".into(), "*.sites.test".into()],
         chain: vec![
@@ -95,17 +99,16 @@ fn stage() -> TlsStage {
             CertificateDer::from(pem(CA)),
         ],
         key: ferrgate_test_keys::KEY,
-        versions: ferrgate_tls::Versions::HTTP1,
+        versions,
     };
     let held = ferrgate_test_keys::start(&RANDOM).unwrap();
-    let config = ferrgate_tls::server_config(
+    ferrgate_tls::server_config(
         provider(false),
         Arc::new(Clock),
         &site,
         Arc::new(Local(Mutex::new(held))),
     )
-    .unwrap();
-    TlsStage::new(config)
+    .unwrap()
 }
 
 fn client(classical: bool) -> Client {
@@ -183,11 +186,15 @@ fn run(
 }
 
 fn accept(stage: &mut TlsStage) {
+    accept_on(stage, 0);
+}
+
+fn accept_on(stage: &mut TlsStage, listener: u16) {
     let mut out = Out::default();
     stage.accepted(
         &Message::Accepted {
             connection: CONNECTION,
-            listener: 0,
+            listener,
             peer: endpoint(40_000),
             local: endpoint(443),
         },
@@ -379,4 +386,71 @@ fn the_settled_protocol_is_told_to_fg_http_by_its_value() {
     // h3 is QUIC's and never comes through fg-tls.
     assert_eq!(alpn_of(b"h3"), Alpn::None);
     assert_eq!(alpn_of(b"h2c"), Alpn::None);
+}
+
+#[test]
+fn the_listener_selects_the_offer_without_renumbering_cleartext_ports() {
+    use ferrgate_tls::Versions;
+    let mut stage = TlsStage::new(
+        vec![
+            None,
+            Some(config(Versions {
+                http1: false,
+                h2: true,
+            })),
+            Some(config(Versions::HTTP1)),
+        ],
+        250,
+    );
+    for listener in [0, 3, u16::MAX] {
+        let mut out = Out::default();
+        stage.accepted(
+            &Message::Accepted {
+                connection: CONNECTION,
+                listener,
+                peer: endpoint(40_000),
+                local: endpoint(443),
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out.control_to_network,
+            vec![Message::Close {
+                connection: CONNECTION,
+                graceful: false
+            }]
+        );
+        assert_eq!(stage.open(), 0);
+    }
+    accept_on(&mut stage, 1);
+    let mut seen = Seen::default();
+    let mut first = client(false);
+    assert!(run(&mut stage, &mut first, &mut seen).is_err());
+    assert!(!first.established && seen.controls.is_empty());
+    assert_eq!(stage.open(), 0);
+    accept_on(&mut stage, 2);
+    let mut second = client(false);
+    run(&mut stage, &mut second, &mut seen).unwrap();
+    assert!(second.established);
+    assert!(matches!(
+        seen.controls.as_slice(),
+        [Message::Opened {
+            listener: 2,
+            alpn: Alpn::Http11,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn handshake_timeout_comes_from_the_plan() {
+    let mut stage = TlsStage::new(vec![Some(config(ferrgate_tls::Versions::HTTP1))], 250);
+    let mut out = Out::default();
+    stage.tick(1_000, &mut out);
+    accept(&mut stage);
+    stage.tick(1_249, &mut out);
+    assert_eq!(stage.open(), 1);
+    stage.tick(1_250, &mut out);
+    assert_eq!(stage.open(), 0);
+    assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
 }

@@ -75,6 +75,13 @@ mod tests {
     }
 
     #[test]
+    fn h2_alone_does_not_fall_back_to_http1_without_alpn() {
+        let outcome = handshake(offering(&[]), "ferrgate.test", config(H2));
+        assert!(matches!(outcome.server.phase(), Phase::Failed(_)));
+        assert!(outcome.client_error.is_some());
+    }
+
+    #[test]
     fn a_client_offering_none_is_http1() {
         for versions in [Versions::HTTP1, BOTH] {
             let outcome = handshake(offering(&[]), "ferrgate.test", config(versions));

@@ -70,7 +70,7 @@ It uses an in-memory TPM and a disposable test issuer.
 | Feature | ferrgate |
 |---|---|
 | SNI | required on TLS listeners by default (`tls.sni = "strict"`): a ClientHello with no SNI or an unknown name is refused (`unrecognized_name`) and no default certificate is shown. Traefik calls this `sniStrict` (off by default there); nginx documents `ssl_reject_handshake on` in a default server |
-| ALPN | `h2`, `http/1.1`; `h3` on QUIC; `acme-tls/1` only for a name with a TLS-ALPN-01 challenge in flight. A client offering none gets HTTP/1.1; offering only unknown protocols is `no_application_protocol` |
+| ALPN | `h2`, `http/1.1`; `h3` on QUIC; `acme-tls/1` only for a name with a TLS-ALPN-01 challenge in flight. A client omitting ALPN gets HTTP/1.1 only if the listener serves it. A listener restricted to h2 refuses that client. A client offering only unknown protocols is `no_application_protocol` |
 | Session tickets, PSK resumption | **off**. A full handshake per connection costs one ECDSA signature and one hybrid key exchange. Tickets need a ticket-encryption key whose theft lets an attacker resume sessions as the server's peer and, with PSK-only modes, read them; resumption state is state to protect. A later phase may add **stateful** resumption (`psk_dhe_ke` only, a ticket that is an opaque id into `fg-tls`'s own memory, no ticket key) if handshake cost is measured to matter (D-6) |
 | 0-RTT | **never**: replayable (RFC 8446 §8; nginx's documentation warns the same of `ssl_early_data`) |
 | Post-handshake client authentication | no |

@@ -121,14 +121,11 @@ struct Flow {
     since: u64,
 }
 
-/// How long a handshake may take, milliseconds: a client that has not
-/// finished it by then is closed, so half-open handshakes free their places
-/// (apart from the keep-alive idle timeout of a connection that has).
-pub const HANDSHAKE_MS: u64 = 10_000;
-
-/// `fg-tls`'s stage: one server configuration, its connections.
+/// The configurations follow the plan's listener order, including empty
+/// entries for ports that never send connections to this process.
 pub struct TlsStage {
-    config: Arc<ServerConfig>,
+    configs: Vec<Option<Arc<ServerConfig>>>,
+    handshake_ms: u64,
     flows: BTreeMap<u32, Flow>,
     /// Handshakes finished since the log last took them.
     pub handshakes: Vec<Handshake>,
@@ -148,11 +145,13 @@ impl core::fmt::Debug for TlsStage {
 }
 
 impl TlsStage {
-    /// A stage serving `config`.
+    /// Each TCP TLS listener has its own offer. The handshake deadline
+    /// starts at accept, including time spent waiting for the first byte.
     #[must_use]
-    pub const fn new(config: Arc<ServerConfig>) -> TlsStage {
+    pub fn new(configs: Vec<Option<Arc<ServerConfig>>>, handshake_ms: u32) -> TlsStage {
         TlsStage {
-            config,
+            configs,
+            handshake_ms: u64::from(handshake_ms),
             flows: BTreeMap::new(),
             handshakes: Vec::new(),
             refused: Vec::new(),
@@ -238,7 +237,14 @@ impl Stage for TlsStage {
         else {
             return;
         };
-        match TlsConnection::new(Arc::clone(&self.config)) {
+        let Some(Some(config)) = self.configs.get(usize::from(listener)) else {
+            out.control_to_network.push(Message::Close {
+                connection,
+                graceful: false,
+            });
+            return;
+        };
+        match TlsConnection::new(Arc::clone(config)) {
             Ok(tls) => {
                 self.flows.insert(
                     connection,
@@ -350,7 +356,7 @@ impl Stage for TlsStage {
         let late: Vec<u32> = self
             .flows
             .iter()
-            .filter(|(_, flow)| !flow.opened && now.saturating_sub(flow.since) >= HANDSHAKE_MS)
+            .filter(|(_, flow)| !flow.opened && now.saturating_sub(flow.since) >= self.handshake_ms)
             .map(|(&connection, _)| connection)
             .collect();
         for connection in late {

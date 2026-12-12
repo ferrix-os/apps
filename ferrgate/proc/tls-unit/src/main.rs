@@ -118,42 +118,35 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(chain) = chain(&unit) else {
         return 7;
     };
-    // One configuration serves every TLS listener, so they must offer the
-    // same versions: a listener without h2 must not negotiate it.
-    let mut offers = plan
-        .listeners
-        .iter()
-        .filter(|listener| listener.tls)
-        .map(|listener| Versions {
-            http1: listener.protocols.http1,
-            h2: listener.protocols.h2,
-        });
-    let versions = offers.next().unwrap_or(Versions::HTTP1);
-    if offers.any(|other| other != versions) {
-        ferrix_rt::notice!(
-            "fg-tls: TLS listeners serving different protocols need a configuration each, which fg-tls does not have yet"
-        );
-        return 7;
-    }
-    let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
-    let site = Site {
+    // Retain every index in fg-net's plan. Cleartext and QUIC entries
+    // have no TCP TLS configuration and cannot accept a TLS handoff.
+    let keys: Arc<dyn KeyChannel> = Arc::new(Keys(keys));
+    let mut site = Site {
         names: certificate.hosts.clone(),
         chain: chain.into_iter().map(CertificateDer::from).collect(),
         key: KEY,
-        versions,
+        versions: Versions::HTTP1,
     };
-    let config = match ferrgate_tls::server_config(
-        provider,
-        Arc::new(KernelClock),
-        &site,
-        Arc::new(Keys(keys)),
-    ) {
-        Ok(config) => config,
-        Err(error) => {
-            ferrix_rt::notice!("fg-tls: setup refused: {error:?}");
-            return 3;
+    let mut configs = Vec::with_capacity(plan.listeners.len());
+    for listener in &plan.listeners {
+        if !listener.tls {
+            configs.push(None);
+            continue;
         }
-    };
+        site.versions = Versions {
+            http1: listener.protocols.http1,
+            h2: listener.protocols.h2,
+        };
+        let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
+        match ferrgate_tls::server_config(provider, Arc::new(KernelClock), &site, Arc::clone(&keys))
+        {
+            Ok(config) => configs.push(Some(config)),
+            Err(error) => {
+                ferrix_rt::notice!("fg-tls: setup refused: {error:?}");
+                return 3;
+            }
+        }
+    }
     let (network, application) = match (join(&cipher, RING), join(&plain, RING)) {
         (Ok(network), Ok(application)) => (network, application),
         _ => {
@@ -170,7 +163,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // The rings' reader and writer go to the child; their VMOs stay in
     // `network` and `application`, which live as long as the loop.
     let mut child = Child::new(
-        TlsStage::new(config),
+        TlsStage::new(configs, plan.timeouts.handshake_ms),
         Side::new(network.reader, network.writer),
         Side::new(application.reader, application.writer),
     );

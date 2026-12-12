@@ -163,7 +163,7 @@ impl Default for Limits {
 /// `[timeouts]`: the defaults every listener takes (`docs/PROTOCOLS.md` §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
-    /// `handshake`: a TLS or QUIC handshake's time from its first byte,
+    /// `handshake`: a TLS handshake from accept or QUIC from its first byte,
     /// milliseconds, 10 s by default.
     pub handshake_ms: u32,
 }
