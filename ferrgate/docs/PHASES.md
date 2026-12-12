@@ -147,7 +147,9 @@ rustls's QUIC handshake driver (`quic::ServerConnection`) exists only with its `
 
 **2026-12-13**. Static QPACK (D-24) is in `lib/qpack`. It includes the field section encoder,
 incremental decoder and checks for the two instruction streams at zero capacity. `fg_qpack`
-checks split inputs, the size limit and round trips. HTTP/3 stays disabled.
+checks split inputs, the size limit and round trips. `lib/http3` handles stream types, control
+frames and SETTINGS, validates request and response fields and body lengths, and writes frame
+headers. `fg_h3_frames` checks split inputs. HTTP/3 stays disabled.
 
 **Left for A8:** the QUIC transport crate (D-3), the HTTP/3 codec over the exchange, `fg-quic` itself, `fg-net`'s UDP listeners
 and its routing by connection id (PROCESSES.md §5.3), UDP 443 in `app.toml`'s ports, `Alt-Svc`,

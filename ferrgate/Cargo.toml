@@ -24,6 +24,7 @@ members = [
     "lib/hpack",
     "lib/qpack",
     "lib/http2",
+    "lib/http3",
     "lib/bundle",
     "lib/ring",
     "lib/proto",
@@ -67,6 +68,7 @@ ferrgate-http1 = { path = "lib/http1" }
 ferrgate-hpack = { path = "lib/hpack" }
 ferrgate-qpack = { path = "lib/qpack" }
 ferrgate-http2 = { path = "lib/http2" }
+ferrgate-http3 = { path = "lib/http3" }
 ferrgate-bundle = { path = "lib/bundle" }
 ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }

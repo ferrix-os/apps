@@ -322,6 +322,15 @@ name = "ferrgate-http2"
 version = "0.1.0"
 
 [[package]]
+name = "ferrgate-http3"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-http1",
+ "ferrgate-pathrules",
+ "ferrgate-qpack",
+]
+
+[[package]]
 name = "ferrgate-keyproto"
 version = "0.1.0"
 

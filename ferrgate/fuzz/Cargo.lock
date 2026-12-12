@@ -27,6 +27,7 @@ dependencies = [
  "ferrgate-hpack",
  "ferrgate-http1",
  "ferrgate-http2",
+ "ferrgate-http3",
  "ferrgate-pathrules",
  "ferrgate-proxy",
  "ferrgate-qpack",
@@ -47,6 +48,15 @@ dependencies = [
 [[package]]
 name = "ferrgate-http2"
 version = "0.1.0"
+
+[[package]]
+name = "ferrgate-http3"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-http1",
+ "ferrgate-pathrules",
+ "ferrgate-qpack",
+]
 
 [[package]]
 name = "ferrgate-pathrules"

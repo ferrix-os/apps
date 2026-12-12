@@ -41,6 +41,16 @@ def main() -> None:
         b"\x03\x81\x10\x11",
     ]):
         (directory / f"seed-{index}").write_bytes(b"\x03" + wire)
+    directory = HERE / "corpus" / "fg_h3_frames"
+    directory.mkdir(parents=True, exist_ok=True)
+    for index, (mode, wire) in enumerate([
+        (0, b"\0\x04\x04\x01\x00\x07\x00\x07\x01\x03"),
+        (0, b"\x03\x40\x7f\x80\x01"),
+        (1, b"\x01\x08\x00\x00\xd1\xd7\xc1\x50\x01x\x00\x02ok"),
+        (1, b"\x21\x01x\x01\x03\x00\x00\x10"),
+        (2, b"\x01\x03\x00\x00\xd8\x01\x03\x00\x00\xd9\x00\x03abc\x01\x02\x00\x00"),
+    ]):
+        (directory / f"seed-{index}").write_bytes(bytes([mode, 3]) + wire)
     print("seeds written under", HERE / "corpus")
 
 

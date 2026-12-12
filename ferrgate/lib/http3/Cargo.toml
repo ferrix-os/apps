@@ -1,0 +1,13 @@
+[package]
+name = "ferrgate-http3"
+description = "Bounded HTTP/3 stream framing and field semantics over static QPACK"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferrgate-http1.workspace = true
+ferrgate-pathrules.workspace = true
+ferrgate-qpack.workspace = true

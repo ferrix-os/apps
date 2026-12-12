@@ -298,8 +298,11 @@ advisories, nine of them in 2026.
   `SETTINGS_MAX_FIELD_SECTION_SIZE` 32 KiB; `SETTINGS_ENABLE_CONNECT_PROTOCOL` 1 (RFC 9220) and
   `SETTINGS_H3_DATAGRAM` 1 (RFC 9297) where a route needs them.
 * The same request rules as HTTP/2 (pseudo-headers, forbidden fields, lengths), RFC 9114 §4.3.
-* Frames: `DATA`, `HEADERS`, `SETTINGS`, `GOAWAY`, `CANCEL_PUSH` (no push), `MAX_PUSH_ID` refused;
-  reserved and unknown frame types skipped within a bound of 64 KiB per stream.
+* `lib/http3` handles `DATA`, `HEADERS`, `SETTINGS` and `GOAWAY`. It validates a client's
+  non-decreasing `MAX_PUSH_ID` without issuing pushes. Every `CANCEL_PUSH` therefore refers to
+  an unpromised ID and fails with `H3_ID_ERROR`. Unknown frame payloads share a 64 KiB budget per
+  stream. Reserved HTTP/2 frames are forbidden (RFC 9114 §7.2.8). Settings are bounded at 64
+  pairs and 1 KiB, and at most 16 informational responses precede the final response.
 * The flood budgets of §3.4 apply in their HTTP/3 forms: streams opened and cancelled
   (`STOP_SENDING`, `RESET_STREAM`) count as Rapid Reset does.
 * `Alt-Svc` (RFC 7838) is added to HTTP/1.1 and HTTP/2 responses for routes with an HTTP/3
