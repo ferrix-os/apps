@@ -29,7 +29,7 @@
 //! records (`h2.frame_too_large`, `h2.rapid_reset`, ...). A connection error
 //! ends the reader; a stream error is reported and reading goes on.
 //!
-//! Stream states, flow-control accounting and HPACK are the layers above:
+//! [`streams`] tracks stream state and flow control above the reader. HPACK
 //! field block fragments are opaque bytes here.
 
 #![cfg_attr(not(test), no_std)]
@@ -44,6 +44,7 @@ pub mod error;
 pub mod frame;
 pub mod limits;
 pub mod reader;
+pub mod streams;
 pub mod writer;
 
 pub mod check;

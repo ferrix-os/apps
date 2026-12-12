@@ -19,6 +19,20 @@ pub enum Scope {
 /// Why a connection or a stream is ended: each a reason code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
+    /// No more requests may run at once.
+    Concurrency,
+    /// Trailing HEADERS did not end the stream or included Content-Length.
+    Trailers,
+    /// DATA bytes disagree with the declared content length.
+    BodyLength,
+    /// A flow-control window exceeded its limit.
+    FlowControl,
+    /// A new request reused a closed or skipped identifier.
+    ReusedStream,
+    /// The peer already ended its side of this stream.
+    ClosedStream,
+    /// An invalid identifier or an operation on an idle stream.
+    IdleStream,
     /// The first 24 bytes are not the client's preface (§3.4).
     BadPreface,
     /// The preface is not followed by a SETTINGS frame (§3.4).
@@ -72,6 +86,13 @@ impl Reason {
     #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
+            Reason::Concurrency => "h2.concurrency",
+            Reason::Trailers => "h2.trailers",
+            Reason::BodyLength => "h2.body_length",
+            Reason::FlowControl => "h2.flow_control",
+            Reason::ReusedStream => "h2.reused_stream",
+            Reason::ClosedStream => "h2.closed_stream",
+            Reason::IdleStream => "h2.idle_stream",
             Reason::BadPreface => "h2.bad_preface",
             Reason::PrefaceNotSettings => "h2.preface_not_settings",
             Reason::FrameTooLarge => "h2.frame_too_large",

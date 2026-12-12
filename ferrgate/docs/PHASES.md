@@ -127,8 +127,9 @@ The customer asked for everything HTTP/2 and HTTP/3 need prepared, and for A3 st
 
 **A3, HTTP/2, in place:** `lib/hpack` (RFC 7541 whole, Appendix C's examples, the any-split and
 round-trip properties, `fg_hpack`) and `lib/http2`'s frame layer (every frame type, the header-block
-guard, the flood budgets as `budget::Meter`, the writer, `fg_h2_frames`). **Left for A3:** the
-streams' states and flow control over the frame layer; the HTTP/2 codec in `fg-http` over the
+guard, the flood budgets as `budget::Meter`, the writer, `fg_h2_frames`). The stream table in `lib/http2` tracks both halves of
+each request and both flow-control windows. It checks declared lengths, charges padding and
+retains send debt across SETTINGS changes. **Left for A3:** the HTTP/2 codec in `fg-http` over the
 exchange (HPACK fed the header fragments, requests to `RequestHead`, `Ready` answers to `HEADERS`
 and `DATA`); `fg-proxy`'s answer as a value rather than HTTP/1.1 bytes, so an HTTP/2 stream can
 carry it; `fg-files`' fetch without blocking the process, keyed by `StreamId`; turning `h2` on in `plan::SERVED`; the app test `h2` with `curl` and `h2spec`, and its
