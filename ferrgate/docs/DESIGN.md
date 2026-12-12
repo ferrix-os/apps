@@ -212,9 +212,12 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   each upstream connection after its request; a body on the proxied route is 413 until the channel
   carries one. The app test `proxy-https` runs eight units (`tests/proxy.rows.toml`).
 * `Date` (RFC 9110 §6.6.1): an origin server without a clock it can trust to be reasonably accurate
-  must not send `Date`. Under `max` a unit's realtime read is refused (d11f-https-2), so `fg-http`
-  and `fg-proxy` write their responses with `HttpDate::NO_CLOCK` and send no `Date` until the
-  platform gives units a trusted clock; the coordinator has raised the clock with the platform.
+  must not send `Date`. Until Ferrix's NS-11a a unit's realtime read was refused under `max`
+  (d11f-https-2). Since it, `CLOCK_READ` 1 answers the kernel's wall clock in whole seconds: the
+  RTC's time at boot, never corrected, which the customer counts as reasonably accurate for `Date`
+  (2026-12-12). `fg-http` and `fg-proxy` write their responses with its date (`ferrgate_unit::
+  wall_seconds`), and with `HttpDate::NO_CLOCK`, no `Date`, wherever the kernel refuses it. Nothing
+  else reads it (ledger 12243 W8): fg-tls gives TLS no time of day, as before.
 * 2026-12-11, the eighth piece (d11f, same branch): the units start from the configuration. Each test
   hands its `fgconf` file (`tests/*.fgconf.toml`) as a sealed data file (Ferrix's NS-4a handed files,
   kind `data`) to the units that read it, declared in its rows file until NS-5a's manifest carries

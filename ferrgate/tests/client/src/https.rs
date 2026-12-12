@@ -63,10 +63,9 @@ struct KernelClock;
 impl TimeProvider for KernelClock {
     fn current_time(&self) -> Option<UnixTime> {
         // The pinned verifier takes no time from it; rustls asks all the
-        // same. A unit's realtime read was refused under max (d11f-https-2):
-        // then the day the test chain was made, inside its validity.
-        let nanos = lift_calls::clock_read(Kernel, 1).unwrap_or(CHAIN_MADE);
-        Some(UnixTime::since_unix_epoch(Duration::from_nanos(nanos)))
+        // same. The day the test chain was made, inside its validity: the
+        // kernel's wall clock is for `Date` alone (ledger 12243 W8).
+        Some(UnixTime::since_unix_epoch(Duration::from_nanos(CHAIN_MADE)))
     }
 }
 
@@ -339,7 +338,9 @@ fn hybrid(wire: &mut Wire, ask: u32) -> bool {
         }
     };
     let started = ferrgate_unit::now();
+    let clock_before = ferrgate_unit::wall_seconds();
     let asked = wire.get_tls(&mut client, REQUEST);
+    let clock_after = ferrgate_unit::wall_seconds();
     let millis = ferrgate_unit::now()
         .saturating_sub(started)
         .checked_div(1_000_000)
@@ -350,6 +351,9 @@ fn hybrid(wire: &mut Wire, ask: u32) -> bool {
             let group = client.group().unwrap_or_default();
             let suite = client.suite().unwrap_or_default();
             let served = verdict.served() && millis <= SLOW;
+            if verdict.served() {
+                date_line(&answer, clock_before, clock_after, ask);
+            }
             if served {
                 ferrix_rt::notice!(
                     "fg-test-client-tls: GET https://ferrgate.test/ answered {} over TLS 1.3 {group} {suite} through fg-net, fg-tls, fg-http and fg-files, the bundle's page in {millis} ms (ask {ask})",
@@ -378,6 +382,22 @@ fn hybrid(wire: &mut Wire, ask: u32) -> bool {
             );
             false
         }
+    }
+}
+
+/// The page's `Date` against the kernel's wall clock read around the
+/// request (NS-11a, ledger 12243 W8), said: one row's line on a kernel that
+/// keeps a wall clock and on one that does not.
+fn date_line(answer: &[u8], before: Option<u64>, after: Option<u64>, ask: u32) {
+    let field = ferrgate_test_client::field(answer, b"date").unwrap_or("none");
+    if ferrgate_test_client::date_agrees(answer, before, after) {
+        ferrix_rt::notice!(
+            "fg-test-client-tls: the page's Date agrees with the kernel's wall clock: {field} (ask {ask})"
+        );
+    } else {
+        ferrix_rt::notice!(
+            "fg-test-client-tls: the page's Date is {field}, the kernel's wall clock {before:?} to {after:?} (ask {ask})"
+        );
     }
 }
 

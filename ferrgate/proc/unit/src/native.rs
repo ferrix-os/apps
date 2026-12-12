@@ -20,6 +20,19 @@ pub fn now() -> u64 {
     ferrix_rt::native::lift_calls::clock_read(Kernel, 0).unwrap_or(0)
 }
 
+/// The wall clock in whole seconds since the epoch: `CLOCK_READ` question 1
+/// (Ferrix's NATIVE-SERVICES.md §8, NS-11a), or `None` where the kernel refuses
+/// it: unset (`BAD_STATE`), a kernel before NS-11a (`INVALID_ARGS`) or one that
+/// does not answer `CLOCK_READ` (`ENOSYS`). Untrusted: the RTC's time at boot,
+/// never corrected. Good for a `Date` header; never for a certificate or an
+/// expiry another component relies on.
+#[must_use]
+pub fn wall_seconds() -> Option<u64> {
+    // `CLOCK_REALTIME_SECONDS`, by number: the apps build against kernels
+    // older than the constant.
+    ferrix_rt::native::lift_calls::clock_read(Kernel, 1).ok()
+}
+
 /// Wait `nanos` on a channel nobody writes.
 pub fn sleep(nanos: u64) {
     if let Ok((quiet, _other)) = ferrix_rt::native::channel::create(Kernel) {

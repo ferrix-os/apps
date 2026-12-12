@@ -36,7 +36,7 @@ use ferrgate_proxy_unit::{
     CHUNK, MOST_REQUEST, Start, answer, chunk, read_request, start, upstream_request,
 };
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
+use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 
@@ -203,7 +203,7 @@ impl State {
 
     /// Take a request: a job waiting for a connection, or its 502 now.
     fn request(&mut self, message: &[u8]) {
-        let date = HttpDate::NO_CLOCK;
+        let date = date_now();
         let Ok(request) = read_request(message) else {
             // Not a request: fg-http is wrong, and there is no id to answer.
             ferrix_rt::notice!("fg-proxy: a message that is not a request");
@@ -356,7 +356,7 @@ impl State {
         let Some(id) = up.job else {
             return;
         };
-        let date = HttpDate::NO_CLOCK;
+        let date = date_now();
         if let Some(job) = self.jobs.get_mut(&id) {
             let outcome = if up.open {
                 job.exchange.upstream_closed(&date, &mut job.out)
@@ -375,7 +375,7 @@ impl State {
     /// The upstreams' bytes, each to its connection's job.
     fn records(&mut self) -> bool {
         let mut moved = false;
-        let date = HttpDate::NO_CLOCK;
+        let date = date_now();
         let mut incoming = self.rings.incoming();
         let pressed = self.rings.reader.pressed(&incoming).unwrap_or(false);
         let mut settled = Vec::new();
@@ -421,7 +421,7 @@ impl State {
 
     /// The jobs' timeouts.
     fn ticks(&mut self) -> bool {
-        let date = HttpDate::NO_CLOCK;
+        let date = date_now();
         let now = millis();
         let mut late = Vec::new();
         for (&id, job) in &mut self.jobs {
@@ -502,4 +502,12 @@ fn tell(link: &Channel<Kernel>, message: &Message) {
     if let Ok(length) = encode(message, &mut bytes) {
         let _ = link.write(bytes.get(..length).unwrap_or(&[]));
     }
+}
+
+/// The `Date` to send now: the wall clock when the kernel answers it, else
+/// none (RFC 9110 §6.6.1: no clock, no `Date`). The customer counts the
+/// kernel's RTC-from-boot clock as reasonably accurate (Ferrix's
+/// docs/backlog/DECISIONS.md, 2026-12-12).
+fn date_now() -> HttpDate {
+    wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix)
 }

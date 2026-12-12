@@ -142,6 +142,23 @@ pub fn base64(bytes: &[u8]) -> alloc::string::String {
     out
 }
 
+/// Whether `answer`'s `Date` agrees with the kernel's wall clock, read in
+/// whole seconds just before (`before`) and just after (`after`) the
+/// request (Ferrix's NATIVE-SERVICES.md §8, NS-11a; ledger 12243 W8): an
+/// IMF-fixdate naming a second between the two when the kernel answered,
+/// and no `Date` at all when it refused both reads.
+#[must_use]
+pub fn date_agrees(answer: &[u8], before: Option<u64>, after: Option<u64>) -> bool {
+    use alloc::string::ToString as _;
+    match (field(answer, b"date"), before, after) {
+        (None, None, None) => true,
+        (Some(text), Some(from), Some(to)) if to >= from && to - from < 60 => {
+            (from..=to).any(|second| ferrgate_http1::HttpDate::from_unix(second).to_string() == text)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +167,18 @@ mod tests {
     fn a_pem_block_decodes() {
         let text = "x\n-----BEGIN TEST-----\nAAEC/w==\n-----END TEST-----\n";
         assert_eq!(tls::pem(text), [0, 1, 2, 255]);
+    }
+
+    #[test]
+    fn the_date_agrees_with_the_kernels_clock_or_is_absent_without_one() {
+        // 784111777 is Sun, 06 Nov 1994 08:49:37 GMT (RFC 9110 §5.6.7).
+        let dated = b"HTTP/1.1 200 OK\r\ndate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\nDate: no";
+        let undated = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT";
+        assert!(date_agrees(dated, Some(784_111_776), Some(784_111_777)));
+        assert!(!date_agrees(dated, Some(784_111_778), Some(784_111_779)));
+        assert!(!date_agrees(dated, None, None));
+        assert!(date_agrees(undated, None, None));
+        assert!(!date_agrees(undated, Some(784_111_777), Some(784_111_777)));
     }
 
     #[test]

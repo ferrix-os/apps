@@ -27,7 +27,7 @@ use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_proxy_unit::{Reading, answer_id};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
+use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
@@ -369,7 +369,7 @@ impl State {
             &reading.bytes,
             reading.close_client,
             site,
-            &HttpDate::NO_CLOCK,
+            &date_now(),
         );
         if let Some(peer) = self
             .owners
@@ -414,7 +414,7 @@ impl State {
             return false;
         };
         let mut moved = false;
-        let date = HttpDate::NO_CLOCK;
+        let date = date_now();
         let mut incoming = peer.rings.incoming();
         let pressed = peer.rings.reader.pressed(&incoming).unwrap_or(false);
         while let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer) {
@@ -469,4 +469,12 @@ fn send(link: &Channel<Kernel>, messages: &[Message]) {
             let _ = link.write(bytes.get(..length).unwrap_or(&[]));
         }
     }
+}
+
+/// The `Date` to send now: the wall clock when the kernel answers it, else
+/// none (RFC 9110 §6.6.1: no clock, no `Date`). The customer counts the
+/// kernel's RTC-from-boot clock as reasonably accurate (Ferrix's
+/// docs/backlog/DECISIONS.md, 2026-12-12).
+fn date_now() -> HttpDate {
+    wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix)
 }

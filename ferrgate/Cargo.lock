@@ -356,6 +356,7 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-crypto",
  "ferrgate-heap",
+ "ferrgate-http1",
  "ferrgate-provider-a",
  "ferrgate-tlsglue",
  "ferrgate-unit",

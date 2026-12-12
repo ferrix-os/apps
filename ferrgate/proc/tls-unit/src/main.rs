@@ -14,7 +14,6 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::time::Duration;
 
 use ferrgate_crypto::{Random, RandomFailed};
 use ferrgate_heap as _;
@@ -55,14 +54,16 @@ impl Random for KernelRandom {
 
 static RANDOM: KernelRandom = KernelRandom;
 
-/// The realtime clock.
+/// No clock: TLS gets no time of day. Ferrix's wall clock (`CLOCK_READ` 1,
+/// NATIVE-SERVICES.md §8, NS-11a) is untrusted and answers only the `Date`
+/// header (ledger 12243 W8); before NS-11a this read was refused, so TLS has
+/// always run without one. A trusted clock for TLS is ND-6's.
 #[derive(Debug)]
 struct KernelClock;
 
 impl TimeProvider for KernelClock {
     fn current_time(&self) -> Option<UnixTime> {
-        let nanos = lift_calls::clock_read(Kernel, 1).ok()?;
-        Some(UnixTime::since_unix_epoch(Duration::from_nanos(nanos)))
+        None
     }
 }
 

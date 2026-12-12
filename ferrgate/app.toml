@@ -280,12 +280,15 @@ service = "tests/serve.service.toml"
 # wire does a TLS 1.3 handshake offering X25519MLKEM768 alone, the test
 # chain's leaf pinned, and GETs the bundle's page; fg-tls's CertificateVerify
 # is signed by the key holder over its link. Every third ask a client
-# offering classical X25519 alone is refused. Each line is said again, so
-# the row sees them after the shell starts.
+# offering classical X25519 alone is refused. The page's Date agrees with
+# the kernel's wall clock, read around the request: present to the second
+# where the kernel keeps one (Ferrix's NS-11a), absent where it refuses
+# (ledger 12243 W8). Each line is said again, so the row sees them after
+# the shell starts.
 [[test]]
 name = "https"
 guest = "sleep 30"
-expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_", "fg-test-client-tls: a client offering classical X25519 alone was refused", "fg-test-client-tls: a request for a.sites.test on a connection for ferrgate.test answered HTTP/1.1 421 Misdirected Request", "fg-test-client-tls: a request for a.sites.test, a name no router has, answered HTTP/1.1 404 Not Found", "fg-test-client-tls: GET http://ferrgate.test/hello?x=1 answered HTTP/1.1 308 Permanent Redirect to https://ferrgate.test/hello?x=1"]
+expect = ["fg-test-client-tls: GET https://ferrgate.test/ answered HTTP/1.1 200 OK over TLS 1.3 X25519MLKEM768 TLS13_", "fg-test-client-tls: a client offering classical X25519 alone was refused", "fg-test-client-tls: a request for a.sites.test on a connection for ferrgate.test answered HTTP/1.1 421 Misdirected Request", "fg-test-client-tls: a request for a.sites.test, a name no router has, answered HTTP/1.1 404 Not Found", "fg-test-client-tls: GET http://ferrgate.test/hello?x=1 answered HTTP/1.1 308 Permanent Redirect to https://ferrgate.test/hello?x=1", "fg-test-client-tls: the page's Date agrees with the kernel's wall clock"]
 profiles = ["max"]
 memory = "2048"
 timeout = "600"

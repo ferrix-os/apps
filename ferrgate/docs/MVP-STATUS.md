@@ -21,7 +21,11 @@ it as a sealed data file, and refuses to start on any problem in it.
 | `start` | fg-super's self-test, shell-started | the bundle and fg-http's and fg-files' code in one process |
 | `tls`, `proxy` | d11t's self-tests, shell-started | TLS 1.3 and the proxy logic in one process each |
 
-Responses carry no `Date`: a unit has no trusted clock under `max` yet (RFC 9110 §6.6.1). The
+Responses carry `Date` from the kernel's wall clock (`CLOCK_READ` 1, Ferrix's NS-11a), the RTC's
+time from boot, which the customer counts as reasonably accurate for it (2026-12-12; RFC 9110
+§6.6.1); on a kernel that refuses the read they carry none. Only `Date` reads it: TLS runs without
+a time of day (ledger 12243 W8). The `https` row checks the page's `Date` against the kernel's
+clock read around the request, present or absent with it. The
 site bundle is a sealed data file handed to fg-files, mapped read-only and opened only by the
 plan's digest (no bundle is built in). Units sleep on doorbells: a ring's writer sends `Wake` on the
 link, and each unit waits on a port armed on all its links (the platform has no user signal on an
@@ -74,7 +78,7 @@ proxy channel against hostile messages, fgconf's schema and refusals.
 | the key holder with the host tests' public test key in a test TPM (`fg-keys-test`), in the `https` and `proxy-https` tests only | a chain issued for `fg-keys`'s own TPM-sealed key, which the deployment's `[service]` now runs (`keys-tpm` test) | a CA's certificate for the printed request |
 | the test certificate chain as a public handed file | a deployment's chain | NS-5a's data images |
 | test service files (d11t) beside the deployment `[service]` | a test's own service in its image | NS-5a, landing |
-| no `Date` | a trusted realtime clock for units | the platform (raised by the coordinator) |
+| `Date` from an untrusted clock | a time service trusted enough for TLS | the platform (ND-6) |
 
 ## 4. What remains for the MVP
 
