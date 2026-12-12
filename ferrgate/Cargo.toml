@@ -22,6 +22,7 @@ members = [
     "lib/pathrules",
     "lib/http1",
     "lib/hpack",
+    "lib/http2",
     "lib/bundle",
     "lib/ring",
     "lib/proto",
@@ -63,6 +64,7 @@ publish = false
 ferrgate-pathrules = { path = "lib/pathrules" }
 ferrgate-http1 = { path = "lib/http1" }
 ferrgate-hpack = { path = "lib/hpack" }
+ferrgate-http2 = { path = "lib/http2" }
 ferrgate-bundle = { path = "lib/bundle" }
 ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }

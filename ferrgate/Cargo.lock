@@ -228,6 +228,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-http2"
+version = "0.1.0"
+
+[[package]]
 name = "ferrgate-keyproto"
 version = "0.1.0"
 

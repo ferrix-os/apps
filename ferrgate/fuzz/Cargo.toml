@@ -21,6 +21,7 @@ cargo-fuzz = true
 libfuzzer-sys = "=0.4.13"
 ferrgate-hpack = { path = "../lib/hpack" }
 ferrgate-http1 = { path = "../lib/http1" }
+ferrgate-http2 = { path = "../lib/http2" }
 ferrgate-pathrules = { path = "../lib/pathrules" }
 ferrgate-proxy = { path = "../proc/proxy" }
 
@@ -62,6 +63,13 @@ bench = false
 [[bin]]
 name = "fg_hpack"
 path = "fuzz_targets/fg_hpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fg_h2_frames"
+path = "fuzz_targets/fg_h2_frames.rs"
 test = false
 doc = false
 bench = false

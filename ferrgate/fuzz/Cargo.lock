@@ -26,6 +26,7 @@ version = "0.0.0"
 dependencies = [
  "ferrgate-hpack",
  "ferrgate-http1",
+ "ferrgate-http2",
  "ferrgate-pathrules",
  "ferrgate-proxy",
  "libfuzzer-sys",
@@ -41,6 +42,10 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-pathrules",
 ]
+
+[[package]]
+name = "ferrgate-http2"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-pathrules"
