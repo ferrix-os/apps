@@ -23,7 +23,7 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::time_provider::TimeProvider;
 
-use super::{TlsStage, pem};
+use super::{TlsStage, alpn_of, pem};
 
 const LEAF: &str = include_str!("../../tls/tests/data/leaf.pem");
 const CA: &str = include_str!("../../tls/tests/data/ca.pem");
@@ -95,6 +95,7 @@ fn stage() -> TlsStage {
             CertificateDer::from(pem(CA)),
         ],
         key: ferrgate_test_keys::KEY,
+        versions: ferrgate_tls::Versions::HTTP1,
     };
     let held = ferrgate_test_keys::start(&RANDOM).unwrap();
     let config = ferrgate_tls::server_config(
@@ -367,4 +368,15 @@ fn a_handshake_not_finished_in_time_is_closed() {
     stage.tick(1_000 + 10_000, &mut out);
     assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
     assert_eq!(stage.refused.len(), 1);
+}
+
+#[test]
+fn the_settled_protocol_is_told_to_fg_http_by_its_value() {
+    assert_eq!(alpn_of(b"h2"), Alpn::H2);
+    assert_eq!(alpn_of(b"http/1.1"), Alpn::Http11);
+    // No ALPN: HTTP/1.1, which fg-http reads none as.
+    assert_eq!(alpn_of(b""), Alpn::None);
+    // h3 is QUIC's and never comes through fg-tls.
+    assert_eq!(alpn_of(b"h3"), Alpn::None);
+    assert_eq!(alpn_of(b"h2c"), Alpn::None);
 }

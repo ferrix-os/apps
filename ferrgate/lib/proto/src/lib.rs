@@ -91,6 +91,9 @@ pub enum Alpn {
     None,
     /// `http/1.1`.
     Http11,
+    /// `h2`: HTTP/2 over TLS. HTTP/3's `h3` is never one: it is QUIC's, and
+    /// never passes through `fg-tls`.
+    H2,
 }
 
 /// Why a connection ended.
@@ -383,6 +386,7 @@ pub fn encode(message: &Message, bytes: &mut [u8]) -> Result<usize, Refused> {
             out.put(&[match alpn {
                 Alpn::None => 0,
                 Alpn::Http11 => 1,
+                Alpn::H2 => 2,
             }])?;
             out.put(&[sni.length])?;
             out.put(sni.as_bytes())?;
@@ -462,6 +466,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Refused> {
             let alpn = match input.byte()? {
                 0 => Alpn::None,
                 1 => Alpn::Http11,
+                2 => Alpn::H2,
                 _ => return Err(Refused::Value),
             };
             let length = usize::from(input.byte()?);
