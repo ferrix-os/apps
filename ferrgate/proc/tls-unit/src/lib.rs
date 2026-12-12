@@ -274,6 +274,17 @@ impl Stage for TlsStage {
                 self.flows.remove(&connection);
                 return;
             }
+            // A UDP datagram on a TLS stream: fg-net is wrong, and the
+            // connection is dropped on both sides.
+            Kind::Datagram => {
+                out.to_network.push((connection, Kind::Reset, Vec::new()));
+                if flow.opened {
+                    out.to_application
+                        .push((connection, Kind::Reset, Vec::new()));
+                }
+                self.flows.remove(&connection);
+                return;
+            }
         }
         self.after(connection, out);
     }
@@ -303,6 +314,15 @@ impl Stage for TlsStage {
             }
             Kind::Reset => {
                 out.to_network.push((connection, Kind::Reset, Vec::new()));
+                self.flows.remove(&connection);
+                return;
+            }
+            // A datagram on a plaintext stream: the application is wrong,
+            // and the connection is dropped on both sides.
+            Kind::Datagram => {
+                out.to_network.push((connection, Kind::Reset, Vec::new()));
+                out.to_application
+                    .push((connection, Kind::Reset, Vec::new()));
                 self.flows.remove(&connection);
                 return;
             }

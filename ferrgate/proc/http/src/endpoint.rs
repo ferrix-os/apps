@@ -165,6 +165,16 @@ impl Endpoint {
             Kind::Reset => {
                 self.connections.remove(&connection);
             }
+            // A UDP datagram on a stream's connection: the peer is wrong,
+            // and the connection is dropped.
+            Kind::Datagram => {
+                answer.records.push((connection, Kind::Reset, Vec::new()));
+                answer.control.push(Message::Close {
+                    connection,
+                    graceful: false,
+                });
+                self.connections.remove(&connection);
+            }
         }
         answer
     }
