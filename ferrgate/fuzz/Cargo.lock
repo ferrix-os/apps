@@ -24,11 +24,16 @@ dependencies = [
 name = "ferrgate-fuzz"
 version = "0.0.0"
 dependencies = [
+ "ferrgate-hpack",
  "ferrgate-http1",
  "ferrgate-pathrules",
  "ferrgate-proxy",
  "libfuzzer-sys",
 ]
+
+[[package]]
+name = "ferrgate-hpack"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-http1"

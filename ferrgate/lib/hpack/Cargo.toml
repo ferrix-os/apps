@@ -1,0 +1,10 @@
+[package]
+name = "ferrgate-hpack"
+description = "ferrgate's HPACK (RFC 7541): an incremental, sans-IO header block decoder with hard limits, and an encoder that keeps secrets out of the table"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
