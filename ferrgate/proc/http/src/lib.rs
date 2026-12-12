@@ -6,8 +6,9 @@
 //! [`Connection`], HTTP/1.1's codec, reads requests with `ferrgate-http1`'s
 //! parser one at a time, writes [`exchange`]'s answers in order, and keeps
 //! what is HTTP/1.1's own: pipelining, keep-alive and `Connection: close`.
-//! HTTP/2's and HTTP/3's codecs take [`exchange`]'s answers the same way,
-//! many requests at once, each under its own [`StreamId`].
+//! [`multiplex`] maps validated HPACK and QPACK fields to the exchange
+//! and its answers back to fields. The stream codecs own DATA accounting,
+//! END_STREAM or FIN and the lifetime of each [`StreamId`].
 //!
 //! The MVP's static route answers `GET` and `HEAD` from the sealed
 //! files `fg-files` answers ([`ferrgate_files::Files`]), with the
@@ -25,6 +26,7 @@ extern crate alloc;
 
 pub mod endpoint;
 pub mod exchange;
+pub mod multiplex;
 pub mod proxy_response;
 
 use alloc::string::String;
