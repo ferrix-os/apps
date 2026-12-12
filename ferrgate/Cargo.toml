@@ -21,6 +21,7 @@ resolver = "3"
 members = [
     "lib/pathrules",
     "lib/http1",
+    "lib/hpack",
     "lib/bundle",
     "lib/ring",
     "lib/proto",
@@ -61,6 +62,7 @@ publish = false
 [workspace.dependencies]
 ferrgate-pathrules = { path = "lib/pathrules" }
 ferrgate-http1 = { path = "lib/http1" }
+ferrgate-hpack = { path = "lib/hpack" }
 ferrgate-bundle = { path = "lib/bundle" }
 ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }

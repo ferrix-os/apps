@@ -199,6 +199,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-hpack"
+version = "0.1.0"
+
+[[package]]
 name = "ferrgate-http"
 version = "0.1.0"
 dependencies = [
