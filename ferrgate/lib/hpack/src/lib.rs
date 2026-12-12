@@ -52,7 +52,7 @@ pub mod field;
 pub mod limits;
 pub mod table;
 
-mod huffman;
+pub mod huffman;
 mod integer;
 mod tables;
 
@@ -69,3 +69,10 @@ pub use table::Table;
 mod examples;
 #[cfg(test)]
 mod tests;
+
+/// Write the prefixed integer common to HPACK and QPACK (RFC 7541 §5.1).
+/// The caller supplies the field's high bits in `flags`.
+pub fn encode_prefixed<const BITS: u8>(out: &mut alloc::vec::Vec<u8>, flags: u8, value: u64) {
+    const { assert!(BITS >= 1 && BITS <= 8) };
+    integer::encode(out, flags, BITS, value);
+}

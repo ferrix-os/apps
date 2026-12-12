@@ -162,7 +162,7 @@ pub(crate) fn step(state: u8, nibble: u8) -> Step {
 }
 
 /// Whether a string may end at `state`.
-pub(crate) fn end(state: u8) -> Result<(), Error> {
+pub fn end(state: u8) -> Result<(), Error> {
     match TABLES.ends.get(usize::from(state)).copied() {
         Some(END_OK) => Ok(()),
         Some(END_TOO_LONG) => Err(Error::HuffmanPaddingTooLong),
@@ -171,7 +171,8 @@ pub(crate) fn end(state: u8) -> Result<(), Error> {
 }
 
 /// The bytes `data` takes Huffman-coded.
-pub(crate) fn encoded_len(data: &[u8]) -> usize {
+#[must_use]
+pub fn encoded_len(data: &[u8]) -> usize {
     let bits = data.iter().fold(0usize, |bits, &byte| {
         let length = HUFFMAN
             .get(usize::from(byte))
@@ -182,7 +183,7 @@ pub(crate) fn encoded_len(data: &[u8]) -> usize {
 }
 
 /// Writes `data` Huffman-coded, padded with the start of `EOS` (ones).
-pub(crate) fn encode(data: &[u8], out: &mut Vec<u8>) {
+pub fn encode(data: &[u8], out: &mut Vec<u8>) {
     // Bits not yet written, in the low `pending` bits of `held`: fewer than
     // 8 between symbols, so a 30-bit code more fits 64.
     let mut held = 0u64;
@@ -203,4 +204,25 @@ pub(crate) fn encode(data: &[u8], out: &mut Vec<u8>) {
         let pad = 8u32.saturating_sub(pending);
         out.push((held << pad) as u8 | (u8::MAX >> pending));
     }
+}
+
+/// Decodes one byte of a Huffman string from `state` into `buffer`, which
+/// may grow to `budget` bytes: the state after it.
+/// Start with state zero, then call [`end`] after the last byte.
+pub fn decode_byte(buffer: &mut Vec<u8>, budget: usize, state: u8, byte: u8) -> Result<u8, Error> {
+    let mut state = state;
+    for nibble in [byte >> 4, byte & 0x0f] {
+        let step = step(state, nibble);
+        if step.flags & Step::FAIL != 0 {
+            return Err(Error::HuffmanEos);
+        }
+        if step.flags & Step::EMIT != 0 {
+            if buffer.len() >= budget {
+                return Err(Error::HeaderListTooLarge);
+            }
+            buffer.push(step.symbol);
+        }
+        state = step.next;
+    }
+    Ok(state)
 }

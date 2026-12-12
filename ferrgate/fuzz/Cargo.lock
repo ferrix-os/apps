@@ -29,6 +29,7 @@ dependencies = [
  "ferrgate-http2",
  "ferrgate-pathrules",
  "ferrgate-proxy",
+ "ferrgate-qpack",
  "libfuzzer-sys",
 ]
 
@@ -56,6 +57,13 @@ name = "ferrgate-proxy"
 version = "0.1.0"
 dependencies = [
  "ferrgate-http1",
+]
+
+[[package]]
+name = "ferrgate-qpack"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-hpack",
 ]
 
 [[package]]

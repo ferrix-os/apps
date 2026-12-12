@@ -142,8 +142,13 @@ RFC 9001 Appendix A's vectors passing; `fgring` datagram records carrying a UDP 
 peer, one record each. **Decided (the customer, 2026-12-12): `fg-quic` is built with `std`**, since
 rustls's QUIC handshake driver (`quic::ServerConnection`) exists only with its `std` feature; that
 `std` is Ferrix's `ferrix-std`, a crate (Ferrix's `docs/roadmap/native-std.md`, branch
-`wip/d12h-ferrix-std`). **Left for A8:** the QUIC transport crate (D-3), QPACK with the static
-table only (D-24), the HTTP/3 codec over the exchange, `fg-quic` itself, `fg-net`'s UDP listeners
+`wip/d12h-ferrix-std`).
+
+**2026-12-13**. Static QPACK (D-24) is in `lib/qpack`. It includes the field section encoder,
+incremental decoder and checks for the two instruction streams at zero capacity. `fg_qpack`
+checks split inputs, the size limit and round trips. HTTP/3 stays disabled.
+
+**Left for A8:** the QUIC transport crate (D-3), the HTTP/3 codec over the exchange, `fg-quic` itself, `fg-net`'s UDP listeners
 and its routing by connection id (PROCESSES.md §5.3), UDP 443 in `app.toml`'s ports, `Alt-Svc`,
 turning `h3` on, the app test `h3`. **Ferrix's side:** UDP sockets, `netd`'s UDP steering, the
 manifest's UDP ports, timers and the random fill exist; `ferrix-net` sends every IPv4 datagram

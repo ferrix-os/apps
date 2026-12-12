@@ -12,7 +12,7 @@ use core::mem;
 
 use crate::error::Error;
 use crate::field::{Field, field_size};
-use crate::huffman::{self, Step};
+use crate::huffman;
 use crate::integer::{Integer, Start};
 use crate::limits::Limits;
 use crate::table::Table;
@@ -226,7 +226,7 @@ impl Decoder {
             Stage::Huffman(part, left, state) => {
                 let budget = self.budget(part)?;
                 let buffer = self.buffer(part);
-                let state = huffman_byte(buffer, budget, state, byte)?;
+                let state = huffman::decode_byte(buffer, budget, state, byte)?;
                 let left = left.saturating_sub(1);
                 if left == 0 {
                     huffman::end(state)?;
@@ -424,24 +424,4 @@ impl Decoder {
             Part::Value => &mut self.value,
         }
     }
-}
-
-/// Decodes one byte of a Huffman string from `state` into `buffer`, which
-/// may grow to `budget` bytes: the state after it.
-fn huffman_byte(buffer: &mut Vec<u8>, budget: usize, state: u8, byte: u8) -> Result<u8, Error> {
-    let mut state = state;
-    for nibble in [byte >> 4, byte & 0x0f] {
-        let step = huffman::step(state, nibble);
-        if step.flags & Step::FAIL != 0 {
-            return Err(Error::HuffmanEos);
-        }
-        if step.flags & Step::EMIT != 0 {
-            if buffer.len() >= budget {
-                return Err(Error::HeaderListTooLarge);
-            }
-            buffer.push(step.symbol);
-        }
-        state = step.next;
-    }
-    Ok(state)
 }

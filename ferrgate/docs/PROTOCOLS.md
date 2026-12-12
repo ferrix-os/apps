@@ -283,8 +283,14 @@ advisories, nine of them in 2026.
 
 ### 4.2 HTTP/3 and QPACK
 
-* Control stream, QPACK encoder and decoder streams: one each from each side; a second is
-  `H3_STREAM_CREATION_ERROR`.
+* Each peer opens one control stream and may open up to one QPACK encoder and one decoder
+  stream. A duplicate is `H3_STREAM_CREATION_ERROR`. Closing one of these critical streams is
+  `H3_CLOSED_CRITICAL_STREAM`. With zero capacity, `lib/qpack` refuses all peer encoder
+  instructions and accepts only stream cancellations from the peer's decoder
+  ([RFC 9204](https://www.rfc-editor.org/rfc/rfc9204.html) §§2.2.2.2, 3.2.3, 4.2).
+* One `lib/qpack` decoder consumes each HEADERS payload. It checks the uncompressed size
+  including 32 bytes per field and releases fields in order only at a valid end. The encoder
+  preserves the never-indexed flag and sets it on credentials and cookies.
 * **SETTINGS**: `SETTINGS_QPACK_MAX_TABLE_CAPACITY` **0** and `SETTINGS_QPACK_BLOCKED_STREAMS`
   **0** at first: the peer's encoder may then use only the static table and literals, which
   removes the decoder's dynamic table, its blocked streams and every state that comes with them.

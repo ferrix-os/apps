@@ -29,9 +29,10 @@ upgrading a VM with a sealed P-256 key.
 | `proc/net` | `fg-net`'s decisions over Ferrix's `ferrix-net` stack: the plan's listeners on steered ports only, the leased address as a fact, connection limits; driven end to end on the host behind a narrow frames-and-lease interface until Ferrix's NS-6a |
 | `proc/http` | `fg-http`'s turn on a connection: the static route, secure headers, refusals |
 | `proc/super` | `fg-super`'s decisions (start order, restart with back-off, quarantine, its children's log lines and their budget), its self-test, and its native program; started from a shell it runs the self-test (the app test `start`), as a service row it is a skeleton until Ferrix's NS-4a |
+| `lib/qpack` | Static QPACK for HTTP/3 (RFC 9204), with incremental bounded decoding, sensitive field handling and instruction stream checks. `tools/qpack_table.py` generates the 99 static entries. |
 | `lib/hpack` | HPACK (`docs/PROTOCOLS.md` §3.2, RFC 7541): an incremental decoder fed a header block's fragments, the header list counted as it decodes, and an encoder with never-indexed fields; its tables generated from the RFC's text by `tools/hpack_tables.py` |
 | `lib/http2` | HTTP/2's frame layer (`docs/PROTOCOLS.md` §3, RFC 9113): the preface, a sans-IO frame reader with every frame type checked, the header-block guard against the CONTINUATION flood, the frame writer, and the flood budgets of §3.4 (`budget`). Not yet the streams' states, flow control or the server: step A3 |
-| `fuzz/` | fuzz targets: the parser under any cutting, the upstream round trip, the path rules, HPACK under splitting and its round trip, HTTP/2's frames |
+| `fuzz/` | fuzz targets: the parser under any cutting, the upstream round trip, the path rules, HPACK and QPACK under splitting and round trips, HTTP/2's frames |
 
 `cargo xtask check-apps` (Ferrix's) runs the host tests of every crate here. Ferrix's main
 repository knows no app: ferrgate relies on its generic native-services capabilities

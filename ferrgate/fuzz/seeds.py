@@ -30,6 +30,17 @@ def main() -> None:
         for index, response in enumerate(RESPONSES):
             for flag in flags:
                 (directory / f"seed-{index}-{flag:02x}").write_bytes(bytes([flag]) + response)
+    directory = HERE / "corpus" / "fg_qpack"
+    directory.mkdir(parents=True, exist_ok=True)
+    for index, wire in enumerate([
+        b"\0\0\x51\x0b/index.html",
+        b"\0\0\xd1\xd7\xc1\x50\x8c\xf1\xe3\xc2\xe5\xf2\x3a\x6b\xa0\xab\x90\xf4\xff",
+        b"\0\0\x7f\x45\x03key",
+        b"\0\0\x21x\x01y",
+        b"\0\0\xff\x23",
+        b"\x03\x81\x10\x11",
+    ]):
+        (directory / f"seed-{index}").write_bytes(b"\x03" + wire)
     print("seeds written under", HERE / "corpus")
 
 

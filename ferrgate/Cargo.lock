@@ -418,6 +418,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-qpack"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-hpack",
+]
+
+[[package]]
 name = "ferrgate-ring"
 version = "0.1.0"
 

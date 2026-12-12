@@ -23,7 +23,7 @@ use crate::table::{Table, static_find};
 
 /// How a field may be represented.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Indexing {
+pub enum Indexing {
     /// Indexed, or added to the table.
     Allowed,
     /// A literal without indexing.
@@ -36,7 +36,8 @@ pub(crate) enum Indexing {
 const SHORT_COOKIE: usize = 20;
 
 /// How `field` may be represented.
-pub(crate) fn indexing(field: FieldRef<'_>) -> Indexing {
+#[must_use]
+pub fn indexing(field: FieldRef<'_>) -> Indexing {
     let name = field.name;
     if field.never_indexed
         || name.eq_ignore_ascii_case(b"authorization")
