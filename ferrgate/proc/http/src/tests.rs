@@ -306,6 +306,7 @@ mod pipeline {
                     Kind::Data => answered.extend_from_slice(&buffer[..record.length]),
                     Kind::End => ended = true,
                     Kind::Reset => panic!("reset"),
+                    Kind::Datagram => panic!("datagram"),
                 }
             }
         }

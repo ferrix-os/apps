@@ -76,6 +76,17 @@ mod hacl {
     pub(crate) mod chacha20;
 }
 
+/// One block of the bare ChaCha20 key stream (RFC 8439 §2.3), HACL*'s, at
+/// block `counter` under `key` and `nonce`. Added by ferrgate's local patch
+/// (ferrgate/tools/patches/, docs/DEPENDENCIES.md §5), for QUIC header
+/// protection (RFC 9001 §5.4.4); not in the published crate.
+pub fn chacha20_block(key: &[u8; KEY_LEN], nonce: &[u8; NONCE_LEN], counter: u32) -> [u8; 64] {
+    let zeros = [0u8; 64];
+    let mut block = [0u8; 64];
+    hacl::chacha20::chacha20_encrypt(64, &mut block, &zeros, key, nonce, counter);
+    block
+}
+
 /// Entry points for the valgrind constant-time tests in `ctgrind-test`.
 #[cfg(valgrind_ct_test)]
 #[doc(hidden)]

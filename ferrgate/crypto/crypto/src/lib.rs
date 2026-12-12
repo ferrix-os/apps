@@ -122,6 +122,42 @@ pub const TAG_LEN: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AeadError;
 
+/// QUIC header protection (RFC 9001 §5.4): the mask one sample of a
+/// packet's ciphertext gives under a header protection key. What the mask
+/// is applied to, and where the sample is taken, is the QUIC transport's.
+pub trait HeaderProtect: Send + Sync + fmt::Debug {
+    /// The key's length in bytes: the length of the packet protection key of
+    /// the suite it belongs to.
+    fn key_len(&self) -> usize;
+
+    /// The mask of `sample` under `key`: AES's is the first five bytes of
+    /// the sample encrypted as one block (§5.4.3), ChaCha20's the first
+    /// five of the key stream whose counter is the sample's first four bytes
+    /// (little-endian) and whose nonce is its other twelve (§5.4.4).
+    ///
+    /// # Errors
+    ///
+    /// [`HeaderProtectError`] when the key is not [`HeaderProtect::key_len`]
+    /// long.
+    fn mask(
+        &self,
+        key: &[u8],
+        sample: &[u8; HP_SAMPLE_LEN],
+    ) -> Result<[u8; HP_MASK_LEN], HeaderProtectError>;
+}
+
+/// A header protection sample's length: 16 bytes for every suite of TLS.md
+/// §2 (RFC 9001 §5.4.2).
+pub const HP_SAMPLE_LEN: usize = 16;
+
+/// A header protection mask's length: the first byte's bits and at most
+/// four packet number bytes (RFC 9001 §5.4.1).
+pub const HP_MASK_LEN: usize = 5;
+
+/// A header protection key of the wrong length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderProtectError;
+
 /// X25519 (RFC 7748).
 pub trait X25519: Send + Sync + fmt::Debug {
     /// The public key of `secret`.
@@ -214,6 +250,13 @@ pub struct Provider {
     pub aes128_gcm: &'static dyn Aead,
     /// AES-256-GCM.
     pub aes256_gcm: &'static dyn Aead,
+    /// QUIC header protection with AES-128 (the AES-128-GCM suite's).
+    /// AES-256's is not here: no suite ferrgate offers is AES-256-GCM
+    /// (TLS.md §2.1 makes it a policy option, and `fg-quic` does not offer
+    /// it until a policy names it).
+    pub aes128_hp: &'static dyn HeaderProtect,
+    /// QUIC header protection with ChaCha20 (the ChaCha20-Poly1305 suite's).
+    pub chacha20_hp: &'static dyn HeaderProtect,
     /// X25519.
     pub x25519: &'static dyn X25519,
     /// ML-KEM-768.

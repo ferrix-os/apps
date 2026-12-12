@@ -30,7 +30,17 @@
 //! 32  (reserved)             32 bytes
 //! 64  data                   capacity bytes
 //! record: connection u32, kind u8, 0 u8, length u16, payload, padding to 8
+//! datagram payload: endpoint (family u8, address, port u16), datagram
 //! ```
+//!
+//! A [`Kind::Datagram`] record carries one UDP datagram and its peer (the
+//! source of one received, the destination of one to send), for `fg-quic`
+//! (PROCESSES.md §5.3): its payload begins with the encoded [`Endpoint`] and
+//! the rest is the datagram. **Datagram records are never merged or split**:
+//! one record is one UDP datagram, its boundaries kept from the socket to the
+//! peer and back, unlike [`Kind::Data`], whose records are pieces of a byte
+//! stream any process may cut or join. A datagram whose payload with its
+//! endpoint would exceed [`MOST_PAYLOAD`] is refused at write, never cut.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
@@ -178,6 +188,10 @@ pub enum Kind {
     End,
     /// The connection is to be dropped at once.
     Reset,
+    /// One UDP datagram, its payload an encoded [`Endpoint`] and the
+    /// datagram ([`encode_datagram`], [`decode_datagram`]). Never merged with
+    /// another, never split. A stream's connection refuses it.
+    Datagram,
 }
 
 impl Kind {
@@ -186,6 +200,7 @@ impl Kind {
             Kind::Data => 1,
             Kind::End => 2,
             Kind::Reset => 3,
+            Kind::Datagram => 4,
         }
     }
 
@@ -194,6 +209,7 @@ impl Kind {
             1 => Some(Kind::Data),
             2 => Some(Kind::End),
             3 => Some(Kind::Reset),
+            4 => Some(Kind::Datagram),
             _ => None,
         }
     }
@@ -209,7 +225,8 @@ pub enum Corrupt {
     /// The peer's index is behind ours or more than a ring ahead.
     Index,
     /// A record's kind is unknown, its padding not zero, its length over the
-    /// limit or past what was written, or an end with a payload.
+    /// limit or past what was written, an end with a payload, or a datagram
+    /// whose endpoint does not decode.
     Record,
 }
 
@@ -221,6 +238,151 @@ impl fmt::Display for Corrupt {
             Corrupt::Record => "ring record bad",
         })
     }
+}
+
+/// A UDP peer: an IPv4 or IPv6 address and a port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endpoint {
+    /// IPv4: the address in network order.
+    V4 {
+        /// The address, as on the wire.
+        address: [u8; 4],
+        /// The port.
+        port: u16,
+    },
+    /// IPv6: the address in network order.
+    V6 {
+        /// The address, as on the wire.
+        address: [u8; 16],
+        /// The port.
+        port: u16,
+    },
+}
+
+/// An IPv4 endpoint's family byte.
+const FAMILY_V4: u8 = 4;
+/// An IPv6 endpoint's family byte.
+const FAMILY_V6: u8 = 6;
+/// An encoded IPv4 endpoint's size: family, address, port.
+pub const ENDPOINT_V4: usize = 7;
+/// An encoded IPv6 endpoint's size: family, address, port.
+pub const ENDPOINT_V6: usize = 19;
+
+impl Endpoint {
+    /// Its encoded size.
+    #[must_use]
+    pub const fn encoded_len(&self) -> usize {
+        match self {
+            Endpoint::V4 { .. } => ENDPOINT_V4,
+            Endpoint::V6 { .. } => ENDPOINT_V6,
+        }
+    }
+
+    /// The longest datagram a record can carry to or from this endpoint.
+    #[must_use]
+    pub const fn most_datagram(&self) -> usize {
+        MOST_PAYLOAD.saturating_sub(self.encoded_len())
+    }
+
+    /// Whether it can be a datagram's peer: not port 0, not the unspecified
+    /// address.
+    fn usable(&self) -> bool {
+        match self {
+            Endpoint::V4 { address, port } => *port != 0 && *address != [0; 4],
+            Endpoint::V6 { address, port } => *port != 0 && *address != [0; 16],
+        }
+    }
+
+    /// The encoding: family (4 or 6), address in network order, port
+    /// little-endian. `into` holds at least [`ENDPOINT_V6`] bytes.
+    fn encode(&self, into: &mut [u8; ENDPOINT_V6]) -> usize {
+        let (family, address, port): (u8, &[u8], u16) = match self {
+            Endpoint::V4 { address, port } => (FAMILY_V4, address, *port),
+            Endpoint::V6 { address, port } => (FAMILY_V6, address, *port),
+        };
+        let mut at = 0;
+        for byte in core::iter::once(family)
+            .chain(address.iter().copied())
+            .chain(port.to_le_bytes())
+        {
+            if let Some(slot) = into.get_mut(at) {
+                *slot = byte;
+            }
+            at = at.saturating_add(1);
+        }
+        at
+    }
+
+    /// The endpoint at the front of `bytes`, and what follows it.
+    fn decode(bytes: &[u8]) -> Result<(Endpoint, &[u8]), Corrupt> {
+        let (&family, rest) = bytes.split_first().ok_or(Corrupt::Record)?;
+        let endpoint = match family {
+            FAMILY_V4 => {
+                let (address, rest) = rest.split_first_chunk::<4>().ok_or(Corrupt::Record)?;
+                let (port, rest) = rest.split_first_chunk::<2>().ok_or(Corrupt::Record)?;
+                let endpoint = Endpoint::V4 {
+                    address: *address,
+                    port: u16::from_le_bytes(*port),
+                };
+                (endpoint, rest)
+            }
+            FAMILY_V6 => {
+                let (address, rest) = rest.split_first_chunk::<16>().ok_or(Corrupt::Record)?;
+                let (port, rest) = rest.split_first_chunk::<2>().ok_or(Corrupt::Record)?;
+                let endpoint = Endpoint::V6 {
+                    address: *address,
+                    port: u16::from_le_bytes(*port),
+                };
+                (endpoint, rest)
+            }
+            _ => return Err(Corrupt::Record),
+        };
+        if !endpoint.0.usable() {
+            return Err(Corrupt::Record);
+        }
+        Ok(endpoint)
+    }
+}
+
+/// A [`Kind::Datagram`] record's payload for `datagram` and its peer
+/// `endpoint`, into the front of `into`: its length.
+///
+/// # Errors
+///
+/// [`Corrupt::Record`] for an endpoint that cannot be a peer (port 0, the
+/// unspecified address) or a datagram longer than
+/// [`Endpoint::most_datagram`]: never cut.
+pub fn encode_datagram(
+    endpoint: &Endpoint,
+    datagram: &[u8],
+    into: &mut [u8; MOST_PAYLOAD],
+) -> Result<usize, Corrupt> {
+    if !endpoint.usable() || datagram.len() > endpoint.most_datagram() {
+        return Err(Corrupt::Record);
+    }
+    let mut head = [0; ENDPOINT_V6];
+    let at = endpoint.encode(&mut head);
+    let end = at.checked_add(datagram.len()).ok_or(Corrupt::Record)?;
+    into.get_mut(..at)
+        .ok_or(Corrupt::Record)?
+        .copy_from_slice(head.get(..at).ok_or(Corrupt::Record)?);
+    into.get_mut(at..end)
+        .ok_or(Corrupt::Record)?
+        .copy_from_slice(datagram);
+    Ok(end)
+}
+
+/// A [`Kind::Datagram`] record's payload read: the peer and the datagram.
+///
+/// # Errors
+///
+/// [`Corrupt::Record`] for an unknown family, an endpoint cut short, port 0
+/// or the unspecified address, or a payload over [`MOST_PAYLOAD`].
+pub fn decode_datagram(payload: &[u8]) -> Result<(Endpoint, &[u8]), Corrupt> {
+    if payload.len() > MOST_PAYLOAD {
+        return Err(Corrupt::Record);
+    }
+    Endpoint::decode(payload)
 }
 
 /// A little-endian `u64` of the memory at `at`.
@@ -357,8 +519,9 @@ impl Writer {
     /// # Errors
     ///
     /// [`Corrupt::Index`] when the reader's index is impossible;
-    /// [`Corrupt::Record`] for a payload over [`MOST_PAYLOAD`], or one on an
-    /// end or a reset.
+    /// [`Corrupt::Record`] for a payload over [`MOST_PAYLOAD`], one on an
+    /// end or a reset, or a datagram's that [`decode_datagram`] refuses
+    /// ([`Writer::send_datagram`] encodes one).
     pub fn send<M: Memory>(
         &mut self,
         memory: &mut M,
@@ -366,25 +529,76 @@ impl Writer {
         kind: Kind,
         payload: &[u8],
     ) -> Result<bool, Corrupt> {
-        if payload.len() > MOST_PAYLOAD || (kind != Kind::Data && !payload.is_empty()) {
+        let carries = matches!(kind, Kind::Data | Kind::Datagram);
+        if payload.len() > MOST_PAYLOAD || (!carries && !payload.is_empty()) {
             return Err(Corrupt::Record);
         }
-        let size = footprint(payload.len());
+        if kind == Kind::Datagram {
+            decode_datagram(payload)?;
+        }
+        self.put_record(memory, connection, kind, &[payload])
+    }
+
+    /// Write a record whose payload is `parts` joined, checked by the
+    /// caller, if it fits now.
+    fn put_record<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        connection: u32,
+        kind: Kind,
+        parts: &[&[u8]],
+    ) -> Result<bool, Corrupt> {
+        let total = parts
+            .iter()
+            .try_fold(0_usize, |total, part| total.checked_add(part.len()))
+            .filter(|&total| total <= MOST_PAYLOAD)
+            .ok_or(Corrupt::Record)?;
+        let size = footprint(total);
         if size > self.room(memory)? {
             return Ok(false);
         }
-        let length = u16::try_from(payload.len()).map_err(|_| Corrupt::Record)?;
+        let length = u16::try_from(total).map_err(|_| Corrupt::Record)?;
         let [c0, c1, c2, c3] = connection.to_le_bytes();
         let [l0, l1] = length.to_le_bytes();
         let header = [c0, c1, c2, c3, kind.code(), 0, l0, l1];
         put(memory, self.capacity, self.written, &header);
-        let body = self.written.saturating_add(8);
-        put(memory, self.capacity, body, payload);
+        let mut body = self.written.saturating_add(8);
+        for part in parts {
+            put(memory, self.capacity, body, part);
+            body = body.saturating_add(u64::try_from(part.len()).unwrap_or(u64::MAX));
+        }
         self.written = self
             .written
             .saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
         memory.store_index(WRITTEN, self.written);
         Ok(true)
+    }
+}
+
+impl Writer {
+    /// Write one UDP datagram for `connection` (the socket it goes out on)
+    /// to `endpoint`, as one [`Kind::Datagram`] record, if it fits now:
+    /// `Ok(false)` when it does not, and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`Corrupt::Index`] when the reader's index is impossible;
+    /// [`Corrupt::Record`] for an endpoint [`encode_datagram`] refuses or a
+    /// datagram longer than [`Endpoint::most_datagram`], which is never cut.
+    pub fn send_datagram<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        connection: u32,
+        endpoint: &Endpoint,
+        datagram: &[u8],
+    ) -> Result<bool, Corrupt> {
+        if !endpoint.usable() || datagram.len() > endpoint.most_datagram() {
+            return Err(Corrupt::Record);
+        }
+        let mut head = [0; ENDPOINT_V6];
+        let at = endpoint.encode(&mut head);
+        let head = head.get(..at).ok_or(Corrupt::Record)?;
+        self.put_record(memory, connection, Kind::Datagram, &[head, datagram])
     }
 }
 
@@ -471,11 +685,16 @@ impl Reader {
         let length = usize::from(u16::from_le_bytes([l0, l1]));
         let size = footprint(length);
         let fits = u64::try_from(size).is_ok_and(|size| size <= ready);
-        if padding != 0 || length > MOST_PAYLOAD || !fits || (kind != Kind::Data && length != 0) {
+        let carries = matches!(kind, Kind::Data | Kind::Datagram);
+        if padding != 0 || length > MOST_PAYLOAD || !fits || (!carries && length != 0) {
             return Err(Corrupt::Record);
         }
         let payload = buffer.get_mut(..length).ok_or(Corrupt::Record)?;
         get(memory, self.capacity, self.read.saturating_add(8), payload);
+        // Checked in the copy, never in the ring.
+        if kind == Kind::Datagram {
+            decode_datagram(payload)?;
+        }
         self.read = self
             .read
             .saturating_add(u64::try_from(size).unwrap_or(u64::MAX));

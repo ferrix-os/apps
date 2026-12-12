@@ -15,6 +15,10 @@
 //!   server refusing it; [`provider`] never lists it.
 //! * **Signatures verified**: ECDSA P-256 with SHA-256 alone (D-5).
 //! * **Randomness**: the [`Random`] passed in, the kernel's on Ferrix.
+//! * **QUIC**: each suite carries its QUIC packet and header protection
+//!   ([`quic`], RFC 9001 §5), so `Tls13CipherSuite::quic_suite` gives
+//!   `fg-quic` its Initial keys and rustls's QUIC handshake its others; and
+//!   [`quic::retry_integrity_tag`] signs a Retry.
 //! * **Private keys**: none. [`provider`]'s key loader refuses every key:
 //!   ferrgate's private keys stay in the key holder, which signs over a
 //!   channel (TLS.md §5).
@@ -50,6 +54,7 @@ use rustls::{
 use zeroize::Zeroize as _;
 
 pub mod kx;
+pub mod quic;
 
 /// The one signature scheme ferrgate's certificates sign handshakes with
 /// (D-5): ECDSA P-256 with SHA-256.
@@ -71,7 +76,11 @@ pub fn provider(crypto: &'static Provider, random: &'static dyn Random) -> Crypt
         Box::leak(Box::new(crypto::tls13::HkdfUsingHmac(hmac_sha256)));
     let chacha: &'static AeadGlue = Box::leak(Box::new(AeadGlue(crypto.chacha20_poly1305)));
     let aes128: &'static AeadGlue = Box::leak(Box::new(AeadGlue(crypto.aes128_gcm)));
-    let suite = |suite, aead_alg: &'static AeadGlue, limit| {
+    let quic_chacha: &'static quic::Algorithm =
+        Box::leak(Box::new(quic::Algorithm::chacha20_poly1305(crypto)));
+    let quic_aes128: &'static quic::Algorithm =
+        Box::leak(Box::new(quic::Algorithm::aes128_gcm(crypto)));
+    let suite = |suite, aead_alg: &'static AeadGlue, quic: &'static quic::Algorithm, limit| {
         let suite: &'static Tls13CipherSuite = Box::leak(Box::new(Tls13CipherSuite {
             common: CipherSuiteCommon {
                 suite,
@@ -80,7 +89,7 @@ pub fn provider(crypto: &'static Provider, random: &'static dyn Random) -> Crypt
             },
             hkdf_provider: hkdf_sha256,
             aead_alg,
-            quic: None,
+            quic: Some(quic),
         }));
         SupportedCipherSuite::Tls13(suite)
     };
@@ -101,9 +110,15 @@ pub fn provider(crypto: &'static Provider, random: &'static dyn Random) -> Crypt
             suite(
                 CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
                 chacha,
+                quic_chacha,
                 u64::MAX,
             ),
-            suite(CipherSuite::TLS13_AES_128_GCM_SHA256, aes128, 1 << 24),
+            suite(
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
+                aes128,
+                quic_aes128,
+                1 << 24,
+            ),
         ],
         kx_groups: vec![kx::hybrid_group(crypto, random)],
         signature_verification_algorithms: WebPkiSupportedAlgorithms { all, mapping },

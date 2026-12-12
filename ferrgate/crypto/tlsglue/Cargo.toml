@@ -10,3 +10,6 @@ publish.workspace = true
 rustls.workspace = true
 ferrgate-crypto.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+ferrgate-provider-a.workspace = true

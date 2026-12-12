@@ -10,6 +10,8 @@
 //! * AES-GCM: the GCM specification's test cases 2 and 14 (zero key, zero
 //!   nonce, one zero block).
 //! * X25519: RFC 7748 §6.1.
+//! * QUIC header protection: RFC 9001 Appendix A's samples and masks, A.2
+//!   and A.3 (AES-128) and A.5 (ChaCha20).
 //! * ML-KEM-768: OpenSSL 3.5.5's, not libcrux's, so that the answer is
 //!   independent of the code under test: the key pair from the seed
 //!   `00 01 .. 3f` (`openssl genpkey -algorithm ML-KEM-768 -pkeyopt hexseed:`),
@@ -71,6 +73,7 @@ fn expect(name: &'static str, got: &[u8], hex: &str) -> Result<(), SelfTestFaile
 pub fn self_test(provider: &Provider) -> Result<(), SelfTestFailed> {
     hashes(provider)?;
     aeads(provider)?;
+    header_protection(provider)?;
     x25519(provider)?;
     mlkem768(provider)?;
     p256(provider)
@@ -200,6 +203,57 @@ fn aeads(provider: &Provider) -> Result<(), SelfTestFailed> {
         &[0; 16],
         "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919",
     )
+}
+
+/// QUIC header protection: RFC 9001 Appendix A's masks, and a key of the
+/// wrong length refused.
+fn header_protection(provider: &Provider) -> Result<(), SelfTestFailed> {
+    let cases: [(
+        &'static str,
+        &dyn ferrgate_crypto::HeaderProtect,
+        &str,
+        &str,
+        &str,
+    ); 3] = [
+        (
+            "AES-128 header protection, RFC 9001 A.2",
+            provider.aes128_hp,
+            "9f50449e04a0e810283a1e9933adedd2",
+            "d1b1c98dd7689fb8ec11d242b123dc9b",
+            "437b9aec36",
+        ),
+        (
+            "AES-128 header protection, RFC 9001 A.3",
+            provider.aes128_hp,
+            "c206b8d9b9f0f37644430b490eeaa314",
+            "2cd0991cd25b0aac406a5816b6394100",
+            "2ec0d8356a",
+        ),
+        (
+            "ChaCha20 header protection, RFC 9001 A.5",
+            provider.chacha20_hp,
+            "25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4",
+            "5e5cd55c41f69080575d7999c25a5bfb",
+            "aefefe7d03",
+        ),
+    ];
+    for (name, hp, key, sample, mask) in cases {
+        let mut key_bytes = alloc::vec![0_u8; key.len() / 2];
+        unhex(key, &mut key_bytes)?;
+        let sample = array::<{ ferrgate_crypto::HP_SAMPLE_LEN }>(sample)?;
+        let got = hp
+            .mask(&key_bytes, &sample)
+            .map_err(|_| SelfTestFailed(name))?;
+        expect(name, &got, mask)?;
+        if hp.key_len() != key_bytes.len()
+            || hp
+                .mask(key_bytes.get(1..).unwrap_or_default(), &sample)
+                .is_ok()
+        {
+            return Err(SelfTestFailed(name));
+        }
+    }
+    Ok(())
 }
 
 /// X25519, RFC 7748 §6.1, and a low-order point refused.

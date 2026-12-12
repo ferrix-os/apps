@@ -153,3 +153,18 @@ ferrgate meets them:
 * **Registered**: `gen-soup.py` extended to list ferrgate's workspace in a section of its own (SOUP
   outside the item, with each crate's advisories evaluated), so the register stays generated from
   the graph.
+
+### 5.1 Local patches
+
+A vendored crate is the published one, file for file, except where a patch below says otherwise.
+Each patch is a unified diff in `tools/patches/<name>-<version>.patch`, which `tools/vendor.py`
+applies after `cargo vendor` and then records, rewriting the changed files' SHA-256 in the crate's
+`.cargo-checksum.json` (its `package` hash, the published `.crate`'s that `Cargo.lock` repeats,
+stays). So the checksum file always describes the patched source, cargo and xtask's vendoring
+check accept it, and a re-vendor reapplies the patch or fails if it no longer applies. A patch
+adds no file to the crate (xtask's check wants every file listed), stays as small as its reason,
+and is re-read, and dropped if upstream has made it unneeded, whenever the crate is updated.
+
+| Crate | Patch | Why |
+|---|---|---|
+| `libcrux-chacha20poly1305` 0.0.12 | adds `pub fn chacha20_block(key, nonce, counter) -> [u8; 64]` to `src/lib.rs`: one block of the crate's own HACL* ChaCha20, which it keeps `pub(crate)` inside a private `mod hacl` (11 lines, no change to existing code) | QUIC header protection with ChaCha20 (RFC 9001 §5.4.4) needs the bare cipher at a chosen counter and nonce, which the AEAD's API cannot give; the patch keeps the primitive provider A's verified one rather than adding a second ChaCha20 crate (d12h, 2026-12-12) |

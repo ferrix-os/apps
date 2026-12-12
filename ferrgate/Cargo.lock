@@ -420,6 +420,7 @@ name = "ferrgate-tlsglue"
 version = "0.1.0"
 dependencies = [
  "ferrgate-crypto",
+ "ferrgate-provider-a",
  "rustls",
  "zeroize",
 ]
