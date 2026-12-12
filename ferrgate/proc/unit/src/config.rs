@@ -18,6 +18,9 @@ use ferrgate_fgconf::toml::parse;
 
 /// The ports steered to ferrgate, until NS-6a's grant says them.
 pub const STEERED: [u16; 2] = [80, 443];
+/// The UDP ports steered to ferrgate: none until QUIC (PHASES.md A8) puts
+/// UDP 443 in the manifest.
+pub const STEERED_UDP: [u16; 0] = [];
 /// A unit's promise, bytes: its row's `limit_bytes`.
 pub const PROMISE: u64 = 33_554_432;
 /// The longest configuration read.
@@ -28,6 +31,7 @@ pub const MOST_BYTES: usize = 1_048_576;
 pub fn grants() -> Grants {
     Grants {
         steered: STEERED.to_vec(),
+        steered_udp: STEERED_UDP.to_vec(),
         promise: PROMISE,
     }
 }
@@ -109,6 +113,8 @@ mod tests {
     const SERVE: &str = include_str!("../../../tests/serve.fgconf.toml");
     const HTTPS: &str = include_str!("../../../tests/https.fgconf.toml");
     const PROXY: &str = include_str!("../../../tests/proxy.fgconf.toml");
+    const BROWSER: &str = include_str!("../../../tests/browser.fgconf.toml");
+    const DEPLOY: &str = include_str!("../../../deploy/ferrgate.fgconf.toml");
 
     fn padded(text: &str) -> Vec<u8> {
         let mut bytes = text.as_bytes().to_vec();
@@ -140,6 +146,46 @@ mod tests {
         assert_eq!(proxied_prefix(&proxy), Some("app"));
         assert_eq!(proxy.middlewares.len(), 2);
         assert_eq!(proxy.listeners[0].max_connections_per_ip, 16);
+    }
+
+    #[test]
+    fn every_shipped_configuration_is_a_plan_serving_http1_alone() {
+        for (name, text) in [
+            ("serve", SERVE),
+            ("https", HTTPS),
+            ("proxy", PROXY),
+            ("browser", BROWSER),
+            ("deploy", DEPLOY),
+        ] {
+            let plan =
+                read_plan(&padded(text)).unwrap_or_else(|problems| panic!("{name}: {problems:?}"));
+            for listener in &plan.listeners {
+                assert_eq!(
+                    listener.protocols,
+                    ferrgate_fgconf::plan::Protocols::HTTP1,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_image_steers_no_udp_port_yet() {
+        let quic = HTTPS.replacen("tls = true\n", "protocols = [\"h3\"]\n", 1);
+        let problems = read_plan(quic.as_bytes()).unwrap_err();
+        assert!(
+            problems.iter().any(|problem| problem
+                .contains("port 443 is not one the image steers to ferrgate (UDP)")),
+            "{problems:?}"
+        );
+        // And, until QUIC is served, the gate says so too.
+        assert_eq!(
+            problems
+                .iter()
+                .any(|problem| problem.contains("`h3` is not served by this build yet")),
+            !ferrgate_fgconf::plan::SERVED.h3,
+            "{problems:?}"
+        );
     }
 
     #[test]

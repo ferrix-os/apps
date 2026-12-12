@@ -17,6 +17,11 @@
 //!    error never repeats it.
 //! 7. **Budgets**: the listeners' connections at their worst fit the
 //!    service's promise ([`Grants::promise`]), the arithmetic shown.
+//! 8. **Protocols**: a listener's `protocols` are `http1`, `h2` and `h3`;
+//!    `h2` only over TLS (cleartext HTTP/2 is off, `docs/PHASES.md` D-19);
+//!    `h3` only on a listener of its own, QUIC over UDP; and only what this
+//!    build serves ([`SERVED`]): a plan naming a protocol no process serves
+//!    yet is refused, not silently answered with HTTP/1.1.
 //!
 //! Every problem found is reported, each with its line.
 
@@ -31,6 +36,8 @@ use crate::toml::{Item, Table, Value};
 pub struct Grants {
     /// The TCP ports steered to ferrgate.
     pub steered: Vec<u16>,
+    /// The UDP ports steered to ferrgate, for QUIC (`docs/PHASES.md` A8).
+    pub steered_udp: Vec<u16>,
     /// The service's promise, in bytes.
     pub promise: u64,
 }
@@ -44,15 +51,71 @@ pub struct Problem {
     pub what: String,
 }
 
+/// The HTTP versions a listener serves (`docs/CONFIG.md` §2, the names of
+/// `docs/ROUTING.md` §2.1's `protocol` matcher).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Protocols {
+    /// `http1`: HTTP/1.1 (and 1.0, D-19).
+    pub http1: bool,
+    /// `h2`: HTTP/2 over TLS, by ALPN.
+    pub h2: bool,
+    /// `h3`: HTTP/3 over QUIC, on UDP.
+    pub h3: bool,
+}
+
+impl Protocols {
+    /// `["http1"]`, a listener's default.
+    pub const HTTP1: Protocols = Protocols {
+        http1: true,
+        h2: false,
+        h3: false,
+    };
+}
+
+/// What this build serves: a plan naming anything else is refused, since no
+/// process would answer it (`docs/PHASES.md` A3 brings HTTP/2, A8 QUIC and
+/// HTTP/3). Each line is the switch for its protocol.
+pub const SERVED: Protocols = Protocols {
+    http1: true,
+    h2: false,
+    h3: false,
+};
+
+/// What this build serves, [`SERVED`].
+#[must_use]
+pub const fn served_protocols() -> Protocols {
+    SERVED
+}
+
+/// When a QUIC listener sends a Retry before it keeps any state
+/// (`docs/PROTOCOLS.md` §4.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// For every new connection: `quic.retry = "always"`, the default.
+    Always,
+}
+
+/// A QUIC listener's own settings (`quic.*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quic {
+    /// When it sends a Retry.
+    pub retry: Retry,
+}
+
 /// A listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listener {
     /// Its name.
     pub name: String,
-    /// Its port.
+    /// Its port: TCP, or UDP when it serves `h3`.
     pub port: u16,
-    /// Whether it is TLS.
+    /// Whether it is TLS over TCP (a QUIC listener's TLS is QUIC's own, and
+    /// this is false for it).
     pub tls: bool,
+    /// The HTTP versions it serves.
+    pub protocols: Protocols,
+    /// Its QUIC settings: `Some` exactly when it serves `h3`.
+    pub quic: Option<Quic>,
     /// Whether every request is redirected to `https` (an ACME path aside,
     /// later).
     pub redirect_to_https: bool,
@@ -63,6 +126,54 @@ pub struct Listener {
     /// Seconds a keep-alive connection may stay quiet, no request in
     /// flight, before it is closed (`idle_timeout`, 15 by default).
     pub idle_timeout: u32,
+}
+
+impl Listener {
+    /// Whether its port is UDP: a QUIC listener.
+    #[must_use]
+    pub const fn udp(&self) -> bool {
+        self.protocols.h3
+    }
+}
+
+/// `[limits]`: the defaults every listener takes (`docs/CONFIG.md` §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// `h2.concurrent_streams`: HTTP/2 streams open at once on a connection
+    /// (`SETTINGS_MAX_CONCURRENT_STREAMS`), 100 by default, at most 1,000.
+    pub h2_concurrent_streams: u32,
+    /// `h2.connection_window`: the HTTP/2 connection's receive window,
+    /// bytes, 1 MiB by default, at most 16 MiB.
+    pub h2_connection_window: u32,
+    /// `quic.streams`: QUIC bidirectional streams per connection
+    /// (`initial_max_streams_bidi`), 100 by default, at most 1,000.
+    pub quic_streams: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            h2_concurrent_streams: 100,
+            h2_connection_window: 1_048_576,
+            quic_streams: 100,
+        }
+    }
+}
+
+/// `[timeouts]`: the defaults every listener takes (`docs/PROTOCOLS.md` §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    /// `handshake`: a TLS or QUIC handshake's time from its first byte,
+    /// milliseconds, 10 s by default.
+    pub handshake_ms: u32,
+}
+
+impl Default for Timeouts {
+    fn default() -> Timeouts {
+        Timeouts {
+            handshake_ms: 10_000,
+        }
+    }
 }
 
 /// A certificate, supplied: its chain in the bundle, its key in `fg-keys`.
@@ -178,6 +289,10 @@ pub struct Plan {
     pub middlewares: Vec<Middleware>,
     /// The routers, in the order they are tried.
     pub routers: Vec<Router>,
+    /// `[limits]`.
+    pub limits: Limits,
+    /// `[timeouts]`.
+    pub timeouts: Timeouts,
 }
 
 /// The bytes a connection costs at its worst, across `fg-net` (129 KiB of
@@ -300,6 +415,126 @@ impl Reading {
             }
         }
     }
+
+    /// The table at `key`, if there is one.
+    fn table<'a>(&mut self, table: &'a Table, place: &str, key: &str) -> Option<&'a Table> {
+        match table.get(key) {
+            Some(Item {
+                value: Value::Table(inner),
+                ..
+            }) => Some(inner),
+            Some(item) => {
+                self.problem(item.line, format!("{place}: `{key}` is a table"));
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// A string with a unit at `key`, read by `unit` into a number within
+    /// `range`, which `say` writes as the sentence names it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is one part of the sentence"
+    )]
+    fn measure(
+        &mut self,
+        table: &Table,
+        place: &str,
+        key: &str,
+        unit: fn(&str) -> Option<u64>,
+        what: &str,
+        range: (u64, u64),
+        say: fn(u64) -> String,
+        default: u64,
+    ) -> u64 {
+        match table.get(key) {
+            None => default,
+            Some(Item {
+                value: Value::String(text),
+                line,
+            }) => match unit(text) {
+                Some(value) if value >= range.0 && value <= range.1 => value,
+                Some(_) => {
+                    self.problem(
+                        *line,
+                        format!(
+                            "{place}: `{key}` is between {} and {}",
+                            say(range.0),
+                            say(range.1)
+                        ),
+                    );
+                    default
+                }
+                None => {
+                    self.problem(*line, format!("{place}: `{key}` is {what}"));
+                    default
+                }
+            },
+            Some(item) => {
+                self.problem(item.line, format!("{place}: `{key}` is {what}"));
+                default
+            }
+        }
+    }
+}
+
+/// A size with its unit, `"64KiB"`, in bytes: `B`, `KiB`, `MiB` or `GiB`.
+#[must_use]
+pub fn size_of(text: &str) -> Option<u64> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, unit) = text.split_at(digits);
+    let scale: u64 = match unit {
+        "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    if number.is_empty() || number.len() > 12 {
+        return None;
+    }
+    number.parse::<u64>().ok()?.checked_mul(scale)
+}
+
+/// A duration with its unit, `"10s"`, in milliseconds: `ms`, `s`, `m`, `h`
+/// or `d`.
+#[must_use]
+pub fn duration_of(text: &str) -> Option<u64> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (number, unit) = text.split_at(digits);
+    let scale: u64 = match unit {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        "h" => 3_600_000,
+        "d" => 86_400_000,
+        _ => return None,
+    };
+    if number.is_empty() || number.len() > 12 {
+        return None;
+    }
+    number.parse::<u64>().ok()?.checked_mul(scale)
+}
+
+/// Bytes as the file writes them, in the largest unit that divides them.
+fn say_size(bytes: u64) -> String {
+    for (unit, scale) in [("GiB", 1_u64 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)] {
+        if bytes >= scale && bytes.is_multiple_of(scale) {
+            return format!("{}{unit}", bytes.checked_div(scale).unwrap_or(0));
+        }
+    }
+    format!("{bytes}B")
+}
+
+/// Milliseconds as the file writes them.
+fn say_duration(ms: u64) -> String {
+    for (unit, scale) in [("h", 3_600_000_u64), ("m", 60_000), ("s", 1_000)] {
+        if ms >= scale && ms.is_multiple_of(scale) {
+            return format!("{}{unit}", ms.checked_div(scale).unwrap_or(0));
+        }
+    }
+    format!("{ms}ms")
 }
 
 /// Whether `name` is a host name: lower-case letters, digits and hyphens in
@@ -422,6 +657,16 @@ fn find_secret(item: &Item, reading: &mut Reading) {
 ///
 /// Every problem found, in the order of the file.
 pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
+    read_serving(root, grants, SERVED)
+}
+
+/// [`read`], as if this build served `served`: the path tests open the gate
+/// by, so what a protocol's plan says is checked before a process serves it.
+pub(crate) fn read_serving(
+    root: &Table,
+    grants: &Grants,
+    served: Protocols,
+) -> Result<Plan, Vec<Problem>> {
     let mut reading = Reading {
         problems: Vec::new(),
     };
@@ -436,6 +681,8 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
             "service",
             "middleware",
             "router",
+            "limits",
+            "timeouts",
         ],
     );
     match root.get("ferrgate") {
@@ -448,7 +695,9 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
         }
         _ => reading.problem(1, "[ferrgate] with `version = 1` is missing".to_string()),
     }
-    let listeners = read_listeners(root, grants, &mut reading);
+    let listeners = read_listeners(root, grants, served, &mut reading);
+    let limits = read_limits(root, &mut reading);
+    let timeouts = read_timeouts(root, &mut reading);
     let certificates = read_certificates(root, &mut reading);
     let services = read_services(root, &mut reading);
     let middlewares = read_middlewares(root, &mut reading);
@@ -459,6 +708,8 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
         services,
         middlewares,
         routers,
+        limits,
+        timeouts,
     };
     check_coverage(&plan, root, &mut reading);
     check_ambiguity(&plan, root, &mut reading);
@@ -471,7 +722,105 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
     }
 }
 
-fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<Listener> {
+/// What each protocol waits for, for the sentence that refuses it.
+const PHASE_OF: [(&str, &str); 3] = [("http1", "MVP.4"), ("h2", "A3"), ("h3", "A8")];
+
+/// A listener's `protocols`, with every problem said on its line; `["http1"]`
+/// when there is none.
+fn read_protocols(
+    table: &Table,
+    place: &str,
+    served: Protocols,
+    reading: &mut Reading,
+) -> Protocols {
+    let line = table.get("protocols").map_or(table.line, |item| item.line);
+    if table.get("protocols").is_none() {
+        return Protocols::HTTP1;
+    }
+    let names = reading.strings(table, place, "protocols");
+    let mut protocols = Protocols {
+        http1: false,
+        h2: false,
+        h3: false,
+    };
+    for name in &names {
+        let slot = match name.as_str() {
+            "http1" => &mut protocols.http1,
+            "h2" => &mut protocols.h2,
+            "h3" => &mut protocols.h3,
+            other => {
+                reading.problem(
+                    line,
+                    format!("{place}: protocol `{other}` is not http1, h2 or h3"),
+                );
+                continue;
+            }
+        };
+        if *slot {
+            reading.problem(line, format!("{place}: protocol `{name}` is named twice"));
+        }
+        *slot = true;
+    }
+    if !(protocols.http1 || protocols.h2 || protocols.h3) {
+        if names.is_empty() {
+            reading.problem(line, format!("{place}: `protocols` names at least one"));
+        }
+        return Protocols::HTTP1;
+    }
+    let wanted = [protocols.http1, protocols.h2, protocols.h3];
+    let have = [served.http1, served.h2, served.h3];
+    for ((name, phase), (wanted, have)) in PHASE_OF.iter().zip(wanted.iter().zip(have)) {
+        if *wanted && !have {
+            reading.problem(
+                line,
+                format!("{place}: protocol `{name}` is not served by this build yet (docs/PHASES.md {phase})"),
+            );
+        }
+    }
+    if protocols.h3 && (protocols.http1 || protocols.h2) {
+        reading.problem(
+            line,
+            format!("{place}: `h3` is QUIC over UDP and is not mixed with `http1` or `h2`: it takes a listener of its own"),
+        );
+    }
+    protocols
+}
+
+/// An h3 listener's `quic`: `Some` for one, and refused on any other.
+fn read_quic(table: &Table, place: &str, h3: bool, reading: &mut Reading) -> Option<Quic> {
+    let quic = reading.table(table, place, "quic");
+    if !h3 {
+        if let Some(quic) = quic {
+            reading.problem(
+                quic.line,
+                format!("{place}: `quic` is for a listener whose protocols are [\"h3\"]"),
+            );
+        }
+        return None;
+    }
+    let mut retry = Retry::Always;
+    if let Some(quic) = quic {
+        reading.keys(quic, place, &["retry"]);
+        match quic.get("retry") {
+            None => {}
+            Some(Item {
+                value: Value::String(text),
+                ..
+            }) if text == "always" => retry = Retry::Always,
+            Some(item) => {
+                reading.problem(item.line, format!("{place}: `quic.retry` is \"always\""))
+            }
+        }
+    }
+    Some(Quic { retry })
+}
+
+fn read_listeners(
+    root: &Table,
+    grants: &Grants,
+    served: Protocols,
+    reading: &mut Reading,
+) -> Vec<Listener> {
     let mut listeners: Vec<Listener> = Vec::new();
     for table in tables(root, "listener", reading) {
         let place = "[[listener]]";
@@ -481,7 +830,9 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             &[
                 "name",
                 "address",
+                "protocols",
                 "tls",
+                "quic",
                 "redirect_to_https",
                 "max_connections",
                 "max_connections_per_ip",
@@ -489,6 +840,8 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             ],
         );
         let name = reading.string(table, place, "name");
+        let protocols = read_protocols(table, place, served, reading);
+        let udp = protocols.h3;
         let address = reading.string(table, place, "address");
         let port = address.as_deref().and_then(|address| {
             let port = port_of(address);
@@ -500,15 +853,33 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             }
             port
         });
+        let (steered, transport) = if udp {
+            (&grants.steered_udp, "UDP")
+        } else {
+            (&grants.steered, "TCP")
+        };
         if let Some(port) = port
-            && !grants.steered.contains(&port)
+            && !steered.contains(&port)
         {
             reading.problem(
                 table.line,
-                format!("{place}: port {port} is not one the image steers to ferrgate: nobody could reach it"),
+                format!("{place}: port {port} is not one the image steers to ferrgate ({transport}): nobody could reach it"),
             );
         }
-        let tls = reading.boolean(table, place, "tls", false);
+        if udp && let Some(item) = table.get("tls") {
+            reading.problem(
+                item.line,
+                format!("{place}: an h3 listener's TLS is QUIC's own: `tls` is for a TCP listener"),
+            );
+        }
+        let tls = !udp && reading.boolean(table, place, "tls", false);
+        if protocols.h2 && !tls && !udp {
+            reading.problem(
+                table.get("protocols").map_or(table.line, |item| item.line),
+                format!("{place}: `h2` is only on a TLS listener: cleartext HTTP/2 (h2c) is off (docs/PHASES.md D-19)"),
+            );
+        }
+        let quic = read_quic(table, place, udp, reading);
         let redirect_to_https = reading.boolean(table, place, "redirect_to_https", false);
         let max_connections =
             reading.integer(table, place, "max_connections", (1, 100_000), Some(2000));
@@ -525,9 +896,10 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
         else {
             continue;
         };
+        // One port each on TCP and UDP: QUIC's 443 sits beside TLS's 443.
         if listeners
             .iter()
-            .any(|other| other.name == name || other.port == port)
+            .any(|other| other.name == name || (other.port == port && other.udp() == udp))
         {
             reading.problem(
                 table.line,
@@ -539,6 +911,8 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
             name,
             port,
             tls,
+            protocols,
+            quic,
             redirect_to_https,
             max_connections: u32::try_from(max_connections).unwrap_or(u32::MAX),
             max_connections_per_ip: u32::try_from(per_ip).unwrap_or(u32::MAX),
@@ -546,6 +920,68 @@ fn read_listeners(root: &Table, grants: &Grants, reading: &mut Reading) -> Vec<L
         });
     }
     listeners
+}
+
+/// `[limits]`: the HTTP/2 and QUIC limits of `docs/CONFIG.md` §4, each under
+/// its ceiling.
+fn read_limits(root: &Table, reading: &mut Reading) -> Limits {
+    let mut limits = Limits::default();
+    let Some(table) = reading.table(root, "the file", "limits") else {
+        return limits;
+    };
+    reading.keys(table, "[limits]", &["h2", "quic"]);
+    if let Some(h2) = reading.table(table, "[limits]", "h2") {
+        let place = "[limits.h2]";
+        reading.keys(h2, place, &["concurrent_streams", "connection_window"]);
+        let streams = reading.integer(h2, place, "concurrent_streams", (1, 1_000), Some(100));
+        limits.h2_concurrent_streams = streams
+            .and_then(|streams| u32::try_from(streams).ok())
+            .unwrap_or(limits.h2_concurrent_streams);
+        // At least RFC 9113's initial window, which it can only be raised
+        // from; at most CONFIG.md's ceiling.
+        let window = reading.measure(
+            h2,
+            place,
+            "connection_window",
+            size_of,
+            "a size with its unit, like \"1MiB\"",
+            (65_535, 16 << 20),
+            say_size,
+            u64::from(limits.h2_connection_window),
+        );
+        limits.h2_connection_window = u32::try_from(window).unwrap_or(limits.h2_connection_window);
+    }
+    if let Some(quic) = reading.table(table, "[limits]", "quic") {
+        let place = "[limits.quic]";
+        reading.keys(quic, place, &["streams"]);
+        let streams = reading.integer(quic, place, "streams", (1, 1_000), Some(100));
+        limits.quic_streams = streams
+            .and_then(|streams| u32::try_from(streams).ok())
+            .unwrap_or(limits.quic_streams);
+    }
+    limits
+}
+
+/// `[timeouts]`: the handshake's, between 100 ms and 24 h.
+fn read_timeouts(root: &Table, reading: &mut Reading) -> Timeouts {
+    let mut timeouts = Timeouts::default();
+    let Some(table) = reading.table(root, "the file", "timeouts") else {
+        return timeouts;
+    };
+    let place = "[timeouts]";
+    reading.keys(table, place, &["handshake"]);
+    let handshake = reading.measure(
+        table,
+        place,
+        "handshake",
+        duration_of,
+        "a duration with its unit, like \"10s\"",
+        (100, 86_400_000),
+        say_duration,
+        u64::from(timeouts.handshake_ms),
+    );
+    timeouts.handshake_ms = u32::try_from(handshake).unwrap_or(timeouts.handshake_ms);
+    timeouts
 }
 
 fn read_certificates(root: &Table, reading: &mut Reading) -> Vec<Certificate> {
@@ -894,7 +1330,11 @@ fn line_of(root: &Table, key: &str, name: &str) -> u32 {
 }
 
 fn check_coverage(plan: &Plan, root: &Table, reading: &mut Reading) {
-    if !plan.listeners.iter().any(|listener| listener.tls) {
+    if !plan
+        .listeners
+        .iter()
+        .any(|listener| listener.tls || listener.udp())
+    {
         return;
     }
     if plan.certificates.is_empty() {

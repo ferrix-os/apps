@@ -1,4 +1,7 @@
-use crate::plan::{Grants, ServiceKind, covers, is_host, read};
+use crate::plan::{
+    Grants, Limits, Protocols, Quic, Retry, SERVED, ServiceKind, Timeouts, covers, duration_of,
+    is_host, read, read_serving, size_of,
+};
 use crate::toml::{Error, Value, parse};
 
 fn error(text: &str) -> Error {
@@ -136,6 +139,7 @@ const DIGEST: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbcc
 fn grants() -> Grants {
     Grants {
         steered: vec![80, 443],
+        steered_udp: vec![443],
         promise: 1_536 * 1_048_576,
     }
 }
@@ -304,4 +308,334 @@ fn hosts_and_wildcards() {
     assert!(!covers("*.example.org", "example.org"));
     assert!(!covers("*.example.org", "a.b.example.org"));
     assert!(covers("example.org", "example.org"));
+}
+
+/// Every protocol served: the gate opened, as the phases that serve them
+/// will open it.
+const ALL: Protocols = Protocols {
+    http1: true,
+    h2: true,
+    h3: true,
+};
+
+/// The good configuration with `from` replaced by `to`, read as a build
+/// serving `served`.
+fn read_changed(from: &str, to: &str, served: Protocols) -> Result<crate::plan::Plan, Vec<String>> {
+    let text = good();
+    assert!(text.contains(from), "{from}");
+    let changed = text.replacen(from, to, 1);
+    read_serving(&parse(&changed).unwrap(), &grants(), served)
+        .map_err(|problems| problems.into_iter().map(|problem| problem.what).collect())
+}
+
+const HTTPS: &str = "tls = true\nmax_connections = 2000\n";
+const QUIC: &str = "[[listener]]\nname = \"quic\"\naddress = \"0.0.0.0:443\"\nprotocols = [\"h3\"]\nquic.retry = \"always\"\nmax_connections = 500\n\n";
+
+#[test]
+fn a_listener_serves_http1_alone_by_default_and_the_defaults_are_config_mds() {
+    let plan = read(&parse(&good()).unwrap(), &grants()).unwrap();
+    for listener in &plan.listeners {
+        assert_eq!(listener.protocols, Protocols::HTTP1);
+        assert_eq!(listener.quic, None);
+        assert!(!listener.udp());
+    }
+    assert_eq!(
+        plan.limits,
+        Limits {
+            h2_concurrent_streams: 100,
+            h2_connection_window: 1 << 20,
+            quic_streams: 100,
+        }
+    );
+    assert_eq!(
+        plan.timeouts,
+        Timeouts {
+            handshake_ms: 10_000
+        }
+    );
+    let plan = read_changed(
+        HTTPS,
+        "tls = true\nprotocols = [\"http1\"]\nmax_connections = 2000\n",
+        SERVED,
+    )
+    .unwrap();
+    assert_eq!(plan.listeners[1].protocols, Protocols::HTTP1);
+}
+
+#[test]
+fn a_protocol_the_build_does_not_serve_is_refused_by_name() {
+    let h2 = |served| {
+        read_changed(
+            HTTPS,
+            "tls = true\nprotocols = [\"h2\", \"http1\"]\nmax_connections = 2000\n",
+            served,
+        )
+    };
+    let h3 = |served| read_changed("[[certificate]]", &format!("{QUIC}[[certificate]]"), served);
+    assert_eq!(
+        h2(Protocols::HTTP1).unwrap_err(),
+        ["[[listener]]: protocol `h2` is not served by this build yet (docs/PHASES.md A3)"]
+    );
+    assert_eq!(
+        h3(Protocols::HTTP1).unwrap_err(),
+        ["[[listener]]: protocol `h3` is not served by this build yet (docs/PHASES.md A8)"]
+    );
+    // `read` is the build's gate, `SERVED`: each protocol passes exactly
+    // when its line says it is served.
+    assert_eq!(crate::plan::served_protocols(), SERVED);
+    for (name, served, text) in [
+        ("h2", SERVED.h2, h2(ALL).map(|_| ()).err()),
+        ("h3", SERVED.h3, h3(ALL).map(|_| ()).err()),
+    ] {
+        assert_eq!(text, None, "{name}");
+        let changed = if name == "h2" {
+            good().replacen(
+                HTTPS,
+                "tls = true\nprotocols = [\"h2\", \"http1\"]\nmax_connections = 2000\n",
+                1,
+            )
+        } else {
+            good().replacen("[[certificate]]", &format!("{QUIC}[[certificate]]"), 1)
+        };
+        assert_eq!(
+            read(&parse(&changed).unwrap(), &grants()).is_ok(),
+            served,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn with_the_gate_open_h2_and_h3_listeners_become_a_plan() {
+    let text = format!(
+        "{}\n[limits]\nh2.concurrent_streams = 250\nh2.connection_window = \"16MiB\"\n\n[limits.quic]\nstreams = 1000\n\n[timeouts]\nhandshake = \"500ms\"\n",
+        good()
+            .replacen(
+                HTTPS,
+                "tls = true\nprotocols = [\"http1\", \"h2\"]\nmax_connections = 2000\n",
+                1
+            )
+            .replacen("[[certificate]]", &format!("{QUIC}[[certificate]]"), 1)
+    );
+    let plan = read_serving(&parse(&text).unwrap(), &grants(), ALL).unwrap();
+    let https = &plan.listeners[1];
+    assert!(https.tls && https.protocols.h2 && https.protocols.http1 && !https.udp());
+    // UDP 443 beside TCP 443.
+    let quic = &plan.listeners[2];
+    assert_eq!((quic.name.as_str(), quic.port), ("quic", 443));
+    assert!(quic.udp() && !quic.tls);
+    assert_eq!(
+        quic.protocols,
+        Protocols {
+            http1: false,
+            h2: false,
+            h3: true
+        }
+    );
+    assert_eq!(
+        quic.quic,
+        Some(Quic {
+            retry: Retry::Always
+        })
+    );
+    assert_eq!(
+        plan.limits,
+        Limits {
+            h2_concurrent_streams: 250,
+            h2_connection_window: 16 << 20,
+            quic_streams: 1000,
+        }
+    );
+    assert_eq!(plan.timeouts.handshake_ms, 500);
+    // `quic.retry` defaults to always.
+    let plan = read_changed(
+        "[[certificate]]",
+        &format!(
+            "{}[[certificate]]",
+            QUIC.replacen("quic.retry = \"always\"\n", "", 1)
+        ),
+        ALL,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.listeners[2].quic,
+        Some(Quic {
+            retry: Retry::Always
+        })
+    );
+}
+
+#[test]
+fn every_protocol_rule_refuses_with_a_sentence() {
+    let quic = |to: &str| {
+        format!(
+            "{}[[certificate]]",
+            QUIC.replacen("protocols = [\"h3\"]\n", to, 1)
+        )
+    };
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "redirect_to_https = true\n",
+            "protocols = [\"h2\"]\n".into(),
+            "`h2` is only on a TLS listener: cleartext HTTP/2 (h2c) is off",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"h3\", \"h2\"]\n"),
+            "`h3` is QUIC over UDP and is not mixed with `http1` or `h2`",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"http1\", \"h3\"]\n"),
+            "`h3` is QUIC over UDP and is not mixed",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"h3\"]\ntls = true\n"),
+            "an h3 listener's TLS is QUIC's own",
+        ),
+        (
+            HTTPS,
+            "tls = true\nquic.retry = \"always\"\nmax_connections = 2000\n".into(),
+            "`quic` is for a listener whose protocols are [\"h3\"]",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"h3\"]\n").replacen("\"always\"", "\"never\"", 1),
+            "`quic.retry` is \"always\"",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"h3\"]\n").replacen("quic.retry", "quic.migration", 1),
+            "`migration` is not a key it has",
+        ),
+        (
+            HTTPS,
+            "tls = true\nprotocols = [\"http2\"]\nmax_connections = 2000\n".into(),
+            "protocol `http2` is not http1, h2 or h3",
+        ),
+        (
+            HTTPS,
+            "tls = true\nprotocols = [\"h2\", \"h2\"]\nmax_connections = 2000\n".into(),
+            "protocol `h2` is named twice",
+        ),
+        (
+            HTTPS,
+            "tls = true\nprotocols = []\nmax_connections = 2000\n".into(),
+            "`protocols` names at least one",
+        ),
+        (
+            "[[certificate]]",
+            quic("protocols = [\"h3\"]\n").replacen("0.0.0.0:443", "0.0.0.0:80", 1),
+            "port 80 is not one the image steers to ferrgate (UDP)",
+        ),
+        (
+            "[[certificate]]",
+            format!(
+                "{}{}",
+                quic("protocols = [\"h3\"]\n").replacen("[[certificate]]", "", 1),
+                quic("protocols = [\"h3\"]\n").replacen("\"quic\"", "\"quic2\"", 1)
+            ),
+            "`quic2`: its name or port is another listener's",
+        ),
+        (
+            "[[certificate]]",
+            "[limits]\nh2.concurrent_streams = 1001\n\n[[certificate]]".into(),
+            "[limits.h2]: `concurrent_streams` is between 1 and 1000",
+        ),
+        (
+            "[[certificate]]",
+            "[limits]\nh2.connection_window = \"32MiB\"\n\n[[certificate]]".into(),
+            "[limits.h2]: `connection_window` is between 65535B and 16MiB",
+        ),
+        (
+            "[[certificate]]",
+            "[limits]\nh2.connection_window = 1048576\n\n[[certificate]]".into(),
+            "`connection_window` is a size with its unit, like \"1MiB\"",
+        ),
+        (
+            "[[certificate]]",
+            "[limits.quic]\nstreams = 0\n\n[[certificate]]".into(),
+            "[limits.quic]: `streams` is between 1 and 1000",
+        ),
+        (
+            "[[certificate]]",
+            "[limits]\nheader_count = 100\n\n[[certificate]]".into(),
+            "[limits]: `header_count` is not a key it has",
+        ),
+        (
+            "[[certificate]]",
+            "[timeouts]\nhandshake = \"25h\"\n\n[[certificate]]".into(),
+            "[timeouts]: `handshake` is between 100ms and 24h",
+        ),
+        (
+            "[[certificate]]",
+            "[timeouts]\nhandshake = \"10 s\"\n\n[[certificate]]".into(),
+            "`handshake` is a duration with its unit, like \"10s\"",
+        ),
+        (
+            "[[certificate]]",
+            "limits = 1\n\n[[certificate]]".into(),
+            "`limits` is",
+        ),
+    ];
+    for (from, to, expected) in &cases {
+        let found = read_changed(from, to, ALL).err().unwrap_or_default();
+        assert!(
+            found.iter().any(|problem| problem.contains(expected)),
+            "{from} -> {to}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_protocol_problem_is_reported_on_its_line() {
+    let text = good().replacen(
+        "redirect_to_https = true\n",
+        "redirect_to_https = true\nprotocols = [\"h2\"]\n",
+        1,
+    );
+    let at = text
+        .lines()
+        .position(|line| line.starts_with("protocols"))
+        .unwrap();
+    let problems = read_serving(&parse(&text).unwrap(), &grants(), ALL).unwrap_err();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, u32::try_from(at + 1).unwrap());
+    // Gate closed, the same line says both.
+    let problems = read_serving(&parse(&text).unwrap(), &grants(), Protocols::HTTP1).unwrap_err();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem.line == u32::try_from(at + 1).unwrap())
+    );
+}
+
+#[test]
+fn sizes_and_durations_read_with_their_units() {
+    assert_eq!(size_of("64KiB"), Some(65_536));
+    assert_eq!(size_of("1MiB"), Some(1 << 20));
+    assert_eq!(size_of("1GiB"), Some(1 << 30));
+    assert_eq!(size_of("65535B"), Some(65_535));
+    for bad in [
+        "",
+        "MiB",
+        "1",
+        "1mib",
+        "1 MiB",
+        "-1MiB",
+        "1.5MiB",
+        "9999999999999GiB",
+    ] {
+        assert_eq!(size_of(bad), None, "{bad}");
+    }
+    assert_eq!(duration_of("500ms"), Some(500));
+    assert_eq!(duration_of("10s"), Some(10_000));
+    assert_eq!(duration_of("5m"), Some(300_000));
+    assert_eq!(duration_of("24h"), Some(86_400_000));
+    assert_eq!(duration_of("365d"), Some(31_536_000_000));
+    for bad in ["", "s", "10", "10S", "1h30m"] {
+        assert_eq!(duration_of(bad), None, "{bad}");
+    }
 }
