@@ -153,7 +153,7 @@ struct Job {
 /// has opened it.
 #[derive(Clone, Copy)]
 struct Upstreamed {
-    job: Option<u32>,
+    job: Option<u64>,
     open: bool,
 }
 
@@ -168,9 +168,9 @@ struct State {
     route: Upstream,
     record: Box<[u8; MOST_PAYLOAD]>,
     /// The requests, by fg-http's id.
-    jobs: BTreeMap<u32, Job>,
+    jobs: BTreeMap<u64, Job>,
     /// Jobs waiting for a connection, in order.
-    waiting: VecDeque<u32>,
+    waiting: VecDeque<u64>,
     /// The upstream connections, by the pool's id.
     connections: BTreeMap<u32, Upstreamed>,
     served: u64,
@@ -235,7 +235,7 @@ impl State {
     }
 
     /// Answer job `id` 502 at once.
-    fn fail(&mut self, id: u32, exchange: &mut Exchange, date: &HttpDate) {
+    fn fail(&mut self, id: u64, exchange: &mut Exchange, date: &HttpDate) {
         let mut out = Vec::new();
         let outcome = exchange.connect_failed(date, &mut out);
         reply(&self.proxy, id, &out, close_of(outcome));
@@ -293,7 +293,7 @@ impl State {
     }
 
     /// Job `id`'s connection is open: its request goes up.
-    fn send(&mut self, id: u32) {
+    fn send(&mut self, id: u64) {
         let Some(job) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -443,7 +443,7 @@ impl State {
     /// Job `id` settled: its answer to fg-http, its connection back to the
     /// pool when the upstream left it reusable, else ended (`live`: the
     /// connection is still there to end).
-    fn finish(&mut self, id: u32, outcome: Outcome, live: bool) {
+    fn finish(&mut self, id: u64, outcome: Outcome, live: bool) {
         let Some(job) = self.jobs.remove(&id) else {
             return;
         };
@@ -488,7 +488,7 @@ const fn close_of(outcome: Outcome) -> bool {
 }
 
 /// The answer to request `id`: its head, then its chunks, together.
-fn reply(proxy: &Channel<Kernel>, id: u32, response: &[u8], close_client: bool) {
+fn reply(proxy: &Channel<Kernel>, id: u64, response: &[u8], close_client: bool) {
     let length = u32::try_from(response.len()).unwrap_or(u32::MAX);
     let _ = proxy.write(&answer(id, close_client, length));
     for piece in response.chunks(CHUNK) {

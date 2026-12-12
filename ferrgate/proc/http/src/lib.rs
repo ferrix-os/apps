@@ -1,8 +1,15 @@
 //! `fg-http`'s turn on one connection (`docs/PROCESSES.md` §4.1,
 //! `docs/PROTOCOLS.md` §2): bytes from the client in, responses out.
 //!
-//! Requests are read by `ferrgate-http1`'s parser one at a time and answered
-//! in order. The MVP's static route answers `GET` and `HEAD` from the sealed
+//! A request is answered in two halves. [`exchange`] routes the canonical
+//! request and answers it as a value, whatever protocol carried it;
+//! [`Connection`], HTTP/1.1's codec, reads requests with `ferrgate-http1`'s
+//! parser one at a time, writes [`exchange`]'s answers in order, and keeps
+//! what is HTTP/1.1's own: pipelining, keep-alive and `Connection: close`.
+//! HTTP/2's and HTTP/3's codecs take [`exchange`]'s answers the same way,
+//! many requests at once, each under its own [`StreamId`].
+//!
+//! The MVP's static route answers `GET` and `HEAD` from the sealed
 //! files `fg-files` answers ([`ferrgate_files::Files`]), with the
 //! secure headers of `docs/SECURITY.md` §2; any other method is 405 with
 //! `Allow`. A request with a body the route will not take is refused with
@@ -17,15 +24,17 @@
 extern crate alloc;
 
 pub mod endpoint;
+pub mod exchange;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use ferrgate_files::{Fetch, Fetched, Files};
-use ferrgate_http1::response::{self, Body, Context, Origin, Persist, Policy, Response};
-use ferrgate_http1::{
-    Event, Framing, HttpDate, Method, Options, Refusal, RequestHead, RequestParser, Version,
-};
+use ferrgate_files::Files;
+use ferrgate_http1::response::{Body, Persist, Policy};
+use ferrgate_http1::{Event, HttpDate, Options, RequestHead, RequestParser, Version};
+pub use ferrgate_proto::StreamId;
+
+use exchange::{Answer, Payload, Ready};
 
 /// The most requests one connection is answered (`limits.keepalive_requests`).
 pub const KEEPALIVE_REQUESTS: u32 = 1000;
@@ -34,11 +43,11 @@ pub const KEEPALIVE_REQUESTS: u32 = 1000;
 /// channel.
 pub trait Proxy {
     /// Send `head` and its `body` (empty for none) from the client at `peer`
-    /// as request `id`, without waiting: its answer comes later, to
-    /// [`Connection::proxy_answer`]. Whether it went.
+    /// as request `id`, without waiting: its answer comes later, under `id`,
+    /// to [`Connection::proxy_answer`]. Whether it went.
     fn send(
         &self,
-        id: u32,
+        id: StreamId,
         head: &RequestHead,
         body: &[u8],
         peer: &ferrgate_proto::Endpoint,
@@ -110,8 +119,8 @@ pub struct Site<'a> {
     pub sni: Option<ferrgate_proto::Name>,
     /// Whether the connection's listener redirects every request to https.
     pub redirect: bool,
-    /// The connection's id: a proxied request's, whose answer comes back
-    /// under it.
+    /// The connection's id: with a request's stream, the [`StreamId`] a
+    /// proxied answer comes back under.
     pub connection: u32,
 }
 
@@ -125,10 +134,12 @@ pub enum After {
     Close,
 }
 
-/// One connection's requests.
+/// One HTTP/1.1 connection's requests: HTTP/1.1's codec over [`exchange`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Connection {
     parser: RequestParser,
+    /// Requests read so far; the latest one's stream number on this
+    /// connection, so its [`StreamId`] is `(connection, answered)`.
     answered: u32,
     closed: bool,
     /// A proxied request waiting for the rest of its body.
@@ -142,6 +153,9 @@ pub struct Connection {
 /// A proxied request whose answer is awaited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Awaiting {
+    /// Its stream number on this connection: an answer under another is
+    /// not its own.
+    stream: u32,
     /// Its router, by its place in the site's routes.
     route: usize,
     persist: Persist,
@@ -206,7 +220,10 @@ impl Connection {
                 // route takes none, and one that is not refused is empty.
                 Event::Data(data) => self.body(data, site, date, out),
                 Event::End => self.ended(site, date, out),
-                Event::Refused(refusal) => self.refused(refusal, site, date, out),
+                Event::Refused(refusal) => {
+                    let answer = exchange::refusal(refusal.status(), site, false);
+                    self.write(answer, Persist::Close, date, out);
+                }
             }
         }
         After::Close
@@ -222,215 +239,66 @@ impl Connection {
         } else {
             Persist::KeepAlive
         };
-        let start = out.len();
-        let route = self.routed(head, site, date, persist, out);
-        if let Some((at, route)) = route {
-            match route.target {
-                Target::Files => self.files(head, route, site, date, persist, out),
-                // Its body, if any, first: sent at the request's end.
-                Target::Proxy(_) => return self.gather(head, at, site, date, persist, out),
-                Target::Redirect { to, permanent } => {
-                    let path = head
-                        .path
-                        .as_ref()
-                        .map(|path| path.encode())
-                        .unwrap_or_default();
-                    let location = alloc::format!("{to}{path}");
-                    let status = if permanent { 308 } else { 307 };
-                    self.finish(
-                        redirect(status, &location, site, date, persist, out),
-                        persist,
-                    );
-                }
+        match exchange::begin(head, site) {
+            Answer::Gather { route } => {
+                self.pending = Some(Pending {
+                    head: head.clone(),
+                    route,
+                    body: Vec::new(),
+                    persist,
+                });
             }
-            set_fields(out, start, route.headers);
+            answer => self.write(answer, persist, date, out),
         }
     }
 
-    /// The router for `head`, or the answer when there is none: 421 when
-    /// the Host is not the name the TLS handshake asked for, 404 when no
-    /// router matches, 308 to https on a redirecting listener. A site with
-    /// no routers sends every request to its files.
-    fn routed<'s>(
-        &mut self,
-        head: &RequestHead,
-        site: &Site<'s>,
-        date: &HttpDate,
-        persist: Persist,
-        out: &mut Vec<u8>,
-    ) -> Option<(usize, Route<'s>)> {
-        let head_only = head.method == Method::Head;
-        let host = head.authority.host.as_str();
-        if site.tls
-            && let Some(sni) = site.sni
-            && !sni.as_bytes().is_empty()
-            && !sni.as_bytes().eq_ignore_ascii_case(host.as_bytes())
-        {
-            self.finish(error(421, site, date, persist, head_only, out), persist);
-            return None;
-        }
-        let segments = head.path.as_ref().map_or(&[][..], |path| path.segments());
-        let route = if site.routes.is_empty() {
-            Some((
-                usize::MAX,
-                Route {
-                    hosts: &[],
-                    prefix: &[],
-                    strip: &[],
-                    headers: &[],
-                    target: Target::Files,
-                },
-            ))
-        } else {
-            site.routes
-                .iter()
-                .position(|route| route.matches(host, segments))
-                .and_then(|at| Some((at, *site.routes.get(at)?)))
-        };
-        let Some((at, route)) = route else {
-            self.finish(error(404, site, date, persist, head_only, out), persist);
-            return None;
-        };
-        if site.redirect && !site.tls {
-            // To the router's own host, checked above: never a URL from an
-            // unchecked header.
-            let path = head
-                .path
-                .as_ref()
-                .map(|path| path.encode())
-                .unwrap_or_default();
-            let query = head
-                .query
-                .as_ref()
-                .map(|query| alloc::format!("?{query}"))
-                .unwrap_or_default();
-            let location = alloc::format!("https://{host}{path}{query}");
-            self.finish(redirect(308, &location, site, date, persist, out), persist);
-            return None;
-        }
-        Some((at, route))
-    }
-
-    /// The static target: the file `fg-files` answers.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one request's whole context, as the other targets take it"
-    )]
-    fn files(
-        &mut self,
-        head: &RequestHead,
-        route: Route<'_>,
-        site: &Site<'_>,
-        date: &HttpDate,
-        persist: Persist,
-        out: &mut Vec<u8>,
-    ) {
-        let head_only = head.method == Method::Head;
-        if !matches!(head.method, Method::Get | Method::Head) {
-            return self.finish(method_not_allowed(site, date, persist, out), persist);
-        }
-        if !matches!(head.framing, Framing::None | Framing::Length(0)) {
-            return self.refused_status(413, site, date, head_only, out);
-        }
-        let Some(path) = head
-            .path
-            .as_ref()
-            .and_then(|path| path.strip_prefix(route.strip))
-        else {
-            return self.finish(error(404, site, date, persist, head_only, out), persist);
-        };
-        let fetch = Fetch {
-            segments: path.segments(),
-            directory: path.ends_with_slash(),
-            hidden: site.hidden,
-            if_none_match: head.field("if-none-match"),
-        };
-        let written = match site.files.fetch(&fetch) {
-            Fetched::Found {
-                content_type,
-                etag,
-                contents,
-            } => found(
-                &Served {
-                    content_type: &content_type,
-                    contents: &contents,
-                    etag: &etag,
-                },
-                site,
-                date,
-                persist,
-                head_only,
-                out,
-            ),
-            Fetched::NotModified { etag } => not_modified(&etag, site, date, persist, out),
-            Fetched::NotFound => error(404, site, date, persist, head_only, out),
-            Fetched::Unavailable => error(503, site, date, persist, head_only, out),
-        };
-        self.finish(written, persist);
-    }
-
-    /// The proxied target: the request and its `body` sent to `fg-proxy`,
-    /// its answer awaited; 502 when it could not be sent.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one request's whole context, as the other targets take it"
-    )]
-    fn proxied(
-        &mut self,
-        head: &RequestHead,
-        at: usize,
-        route: Route<'_>,
-        proxy: &dyn Proxy,
-        body: &[u8],
-        site: &Site<'_>,
-        date: &HttpDate,
-        persist: Persist,
-        out: &mut Vec<u8>,
-    ) {
-        let head_only = head.method == Method::Head;
-        let mut going = head.clone();
-        going.path = head
-            .path
-            .as_ref()
-            .and_then(|path| path.strip_prefix(route.strip));
-        if going.path.is_none() {
-            return self.finish(error(404, site, date, persist, head_only, out), persist);
-        }
-        let sent = site.peer.is_some_and(|peer| {
-            proxy.send(site.connection, &going, body, &peer, site.tls, persist)
-        });
-        if sent {
-            self.awaiting = Some(Awaiting { route: at, persist });
-        } else {
-            self.finish(error(502, site, date, persist, head_only, out), persist);
+    /// Write `answer` to the request read last, its connection going on as
+    /// `persist` says unless the answer ends it.
+    fn write(&mut self, answer: Answer, persist: Persist, date: &HttpDate, out: &mut Vec<u8>) {
+        match answer {
+            Answer::Ready(ready) => {
+                let persist = if ready.refused {
+                    Persist::Close
+                } else {
+                    persist
+                };
+                let written = write_ready(&ready, date, persist, out);
+                self.finish(written.is_ok(), persist);
+            }
+            // The router's place is the pending request's, which sent it.
+            Answer::Proxied | Answer::Gather { .. } => {}
+            Answer::Failed => self.closed = true,
         }
     }
 
-    /// The answer to the proxied request this connection awaits: written,
-    /// the route's fields set on it, and the bytes held since read. Whether
-    /// the connection goes on.
+    /// The answer to proxied request `stream` of this connection: written,
+    /// the route's fields set on it, and the bytes held since read. An
+    /// answer to a request this connection does not await is dropped.
+    /// Whether the connection goes on.
     pub fn proxy_answer(
         &mut self,
+        stream: u32,
         bytes: &[u8],
         close: bool,
         site: &Site<'_>,
         date: &HttpDate,
         out: &mut Vec<u8>,
     ) -> After {
-        let Some(awaiting) = self.awaiting.take() else {
+        let Some(awaiting) = self.awaiting.filter(|awaiting| awaiting.stream == stream) else {
             return if self.closed {
                 After::Close
             } else {
                 After::Open
             };
         };
+        self.awaiting = None;
         let start = out.len();
         out.extend_from_slice(bytes);
         if let Some(route) = site.routes.get(awaiting.route) {
             set_fields(out, start, route.headers);
         }
         self.finish(
-            Ok(()),
+            true,
             if close {
                 Persist::Close
             } else {
@@ -441,30 +309,6 @@ impl Connection {
         self.receive(&held, site, date, out)
     }
 
-    /// A proxied request with a body: kept until its end, 413 when it says
-    /// it is longer than [`MOST_BODY`].
-    fn gather(
-        &mut self,
-        head: &RequestHead,
-        route: usize,
-        site: &Site<'_>,
-        date: &HttpDate,
-        persist: Persist,
-        out: &mut Vec<u8>,
-    ) {
-        if let Framing::Length(length) = head.framing
-            && !usize::try_from(length).is_ok_and(|length| length <= MOST_BODY)
-        {
-            return self.refused_status(413, site, date, false, out);
-        }
-        self.pending = Some(Pending {
-            head: head.clone(),
-            route,
-            body: Vec::new(),
-            persist,
-        });
-    }
-
     /// A piece of a proxied request's body; 413 once past [`MOST_BODY`].
     fn body(&mut self, data: &[u8], site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
         let Some(pending) = self.pending.as_mut() else {
@@ -472,7 +316,8 @@ impl Connection {
         };
         if pending.body.len().saturating_add(data.len()) > MOST_BODY {
             self.pending = None;
-            return self.refused_status(413, site, date, false, out);
+            let answer = exchange::refusal(413, site, false);
+            return self.write(answer, Persist::Close, date, out);
         }
         pending.body.extend_from_slice(data);
     }
@@ -482,167 +327,62 @@ impl Connection {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        let Some(route) = site.routes.get(pending.route).copied() else {
-            return self.finish(
-                error(502, site, date, pending.persist, false, out),
-                pending.persist,
-            );
+        let id = StreamId {
+            connection: site.connection,
+            stream: self.answered,
         };
-        let Target::Proxy(proxy) = route.target else {
-            return;
-        };
-        self.proxied(
+        let answer = exchange::proxy(
             &pending.head,
             pending.route,
-            route,
-            proxy,
             &pending.body,
             site,
-            date,
+            id,
             pending.persist,
-            out,
         );
-    }
-
-    /// After a response: close if it said so or could not be written.
-    fn finish(&mut self, written: Result<(), Refusal>, persist: Persist) {
-        if written.is_err() || persist == Persist::Close {
-            self.closed = true;
+        if answer == Answer::Proxied {
+            self.awaiting = Some(Awaiting {
+                stream: self.answered,
+                route: pending.route,
+                persist: pending.persist,
+            });
+        } else {
+            self.write(answer, pending.persist, date, out);
         }
     }
 
-    /// Answer a refusal, and close.
-    fn refused(&mut self, refusal: Refusal, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
-        self.refused_status(refusal.status(), site, date, false, out);
-    }
-
-    /// Answer `status` with ferrgate's page, and close.
-    fn refused_status(
-        &mut self,
-        status: u16,
-        site: &Site<'_>,
-        date: &HttpDate,
-        head_only: bool,
-        out: &mut Vec<u8>,
-    ) {
-        let _ = error(status, site, date, Persist::Close, head_only, out);
-        self.closed = true;
+    /// After a response: close if it said so or could not be written.
+    fn finish(&mut self, written: bool, persist: Persist) {
+        if !written || persist == Persist::Close {
+            self.closed = true;
+        }
     }
 }
 
-/// A file, 200.
-/// A file being answered.
-struct Served<'b> {
-    content_type: &'b str,
-    contents: &'b [u8],
-    etag: &'b [u8; 34],
-}
-
-fn found(
-    file: &Served<'_>,
-    site: &Site<'_>,
+/// A [`Ready`] answer as HTTP/1.1: its head framed by its body's length (no
+/// framing field for none), then the body unless the request was `HEAD`.
+fn write_ready(
+    ready: &Ready,
     date: &HttpDate,
     persist: Persist,
-    head_only: bool,
     out: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    let mut response = Response::new(200);
-    response.add("content-type", file.content_type.as_bytes())?;
-    response.add("etag", file.etag)?;
-    let html = file.content_type.starts_with("text/html");
-    response.secure(
-        &site.policy,
-        Context {
-            tls: site.tls,
-            origin: Origin::Static,
-            html,
-        },
-    )?;
-    let length = u64::try_from(file.contents.len()).unwrap_or(u64::MAX);
-    response.write(date, Body::Length(length), persist, out)?;
-    if head_only {
+) -> Result<(), ferrgate_http1::Refusal> {
+    let framing = ready.body.length().map_or(Body::None, Body::Length);
+    ready.response.write(date, framing, persist, out)?;
+    if ready.head_only {
         return Ok(());
     }
-    out.try_reserve(file.contents.len())
-        .map_err(|_| Refusal::Exhausted)?;
-    out.extend_from_slice(file.contents);
+    if let Payload::Bytes(bytes) = &ready.body {
+        out.try_reserve(bytes.len())
+            .map_err(|_| ferrgate_http1::Refusal::Exhausted)?;
+        out.extend_from_slice(bytes);
+    }
     Ok(())
 }
 
-/// 304, with the etag and no body.
-fn not_modified(
-    etag: &[u8; 34],
-    site: &Site<'_>,
-    date: &HttpDate,
-    persist: Persist,
-    out: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    let mut response = Response::new(304);
-    response.add("etag", etag)?;
-    response.secure(
-        &site.policy,
-        Context {
-            tls: site.tls,
-            origin: Origin::Static,
-            html: false,
-        },
-    )?;
-    response.write(date, Body::None, persist, out)
-}
-
-/// 405, with `Allow`.
-fn method_not_allowed(
-    site: &Site<'_>,
-    date: &HttpDate,
-    persist: Persist,
-    out: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    let mut page = Vec::new();
-    response::error_page(405, &mut page)?;
-    let mut response = Response::new(405);
-    response.add("allow", b"GET, HEAD")?;
-    response.add("content-type", b"text/html; charset=utf-8")?;
-    response.secure(
-        &site.policy,
-        Context {
-            tls: site.tls,
-            origin: Origin::Own,
-            html: true,
-        },
-    )?;
-    let length = u64::try_from(page.len()).unwrap_or(u64::MAX);
-    response.write(date, Body::Length(length), persist, out)?;
-    out.try_reserve(page.len())
-        .map_err(|_| Refusal::Exhausted)?;
-    out.extend_from_slice(&page);
-    Ok(())
-}
-
-/// A redirect to `location`, with no body.
-fn redirect(
-    status: u16,
-    location: &str,
-    site: &Site<'_>,
-    date: &HttpDate,
-    persist: Persist,
-    out: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    let mut response = Response::new(status);
-    response.add("location", location.as_bytes())?;
-    response.secure(
-        &site.policy,
-        Context {
-            tls: site.tls,
-            origin: Origin::Own,
-            html: false,
-        },
-    )?;
-    response.write(date, Body::Length(0), persist, out)
-}
-
-/// A `headers` middleware's fields, set on the response written from
-/// `start`: each after its status line. Names and values were checked by
-/// `fgconf` (tokens, field bytes).
+/// A `headers` middleware's fields, set on a proxied answer written from
+/// `start`: each after its status line. `fg-proxy` answers with the whole
+/// HTTP/1.1 response, so its fields are set in its text. Names and values
+/// were checked by `fgconf` (tokens, field bytes).
 fn set_fields(out: &mut Vec<u8>, start: usize, fields: &[(String, String)]) {
     let Some(line) = out
         .get(start..)
@@ -656,26 +396,6 @@ fn set_fields(out: &mut Vec<u8>, start: usize, fields: &[(String, String)]) {
         let _ = out.splice(at..at, field.bytes());
         at = at.saturating_add(field.len());
     }
-}
-
-/// ferrgate's page for `status`.
-fn error(
-    status: u16,
-    site: &Site<'_>,
-    date: &HttpDate,
-    persist: Persist,
-    head_only: bool,
-    out: &mut Vec<u8>,
-) -> Result<(), Refusal> {
-    response::error_response(
-        status,
-        site.tls,
-        &site.policy,
-        date,
-        persist,
-        head_only,
-        out,
-    )
 }
 
 #[cfg(test)]

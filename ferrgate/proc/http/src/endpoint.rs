@@ -9,7 +9,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use ferrgate_http1::{HttpDate, Options};
-use ferrgate_proto::Message;
+use ferrgate_proto::{Message, StreamId};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 
 use crate::{After, Connection, Site};
@@ -169,23 +169,27 @@ impl Endpoint {
         answer
     }
 
-    /// `fg-proxy`'s answer to `connection`'s proxied request: written, and
-    /// the connection's held bytes read after it.
+    /// `fg-proxy`'s answer to request `id`: written on its connection, and
+    /// the connection's held bytes read after it. An answer to a request the
+    /// connection no longer awaits is dropped.
     pub fn answered(
         &mut self,
-        connection: u32,
+        id: StreamId,
         bytes: &[u8],
         close: bool,
         site: &Site<'_>,
         date: &HttpDate,
     ) -> Answer {
         let mut answer = Answer::default();
+        let connection = id.connection;
         let Some(open) = self.connections.get_mut(&connection) else {
             return answer;
         };
         let mut out = Vec::new();
         let here = here(open, connection, site);
-        let after = open.http.proxy_answer(bytes, close, &here, date, &mut out);
+        let after = open
+            .http
+            .proxy_answer(id.stream, bytes, close, &here, date, &mut out);
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records

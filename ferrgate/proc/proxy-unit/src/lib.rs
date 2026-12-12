@@ -8,7 +8,8 @@
 //! The channel's wire, each side reading the other's bytes as hostile:
 //!
 //! ```text
-//! request  0x50, its id (u32, fg-http's connection), flags (1 TLS, 2 HEAD,
+//! request  0x50, its id (u64, fg-http's `StreamId`: connection and stream),
+//!          flags (1 TLS, 2 HEAD,
 //!          4 HTTP/1.0), persist (0 keep-alive,
 //!          1 HTTP/1.0 keep-alive, 2 close), the peer's address (16) and
 //!          whether it is IPv6 (1), the listener's port (u16), the host's
@@ -16,9 +17,9 @@
 //!          again by ferrgate from fg-http's canonical reading, never the
 //!          client's bytes, then its body, gathered whole by fg-http and
 //!          framed by its length
-//! answer   0x51, the request's id (u32), flags (1 close the client), the
+//! answer   0x51, the request's id (u64), flags (1 close the client), the
 //!          response's length (u32)
-//! chunk    0x52, the request's id (u32), then up to CHUNK bytes of the
+//! chunk    0x52, the request's id (u64), then up to CHUNK bytes of the
 //!          response
 //! ```
 //!
@@ -67,7 +68,7 @@ pub struct Refused;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// Its id, which its answer carries.
-    pub id: u32,
+    pub id: u64,
     /// Who the client is.
     pub client: Client,
     /// How the client's connection is answered.
@@ -83,7 +84,7 @@ pub struct Request {
 ///
 /// [`Refused`] for a request that cannot be written.
 pub fn request(
-    id: u32,
+    id: u64,
     head: &RequestHead,
     body: &[u8],
     peer: &ferrgate_proto::Endpoint,
@@ -154,7 +155,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Request, Refused> {
     if input.byte()? != REQUEST {
         return Err(Refused);
     }
-    let id: [u8; 4] = input.take(4)?.try_into().map_err(|_| Refused)?;
+    let id: [u8; 8] = input.take(8)?.try_into().map_err(|_| Refused)?;
     let flags = input.byte()?;
     if flags > 7 {
         return Err(Refused);
@@ -182,7 +183,7 @@ pub fn read_request(bytes: &[u8]) -> Result<Request, Refused> {
     let host = core::str::from_utf8(input.take(length)?).map_err(|_| Refused)?;
     let tls = flags & 1 != 0;
     Ok(Request {
-        id: u32::from_le_bytes(id),
+        id: u64::from_le_bytes(id),
         client: Client {
             address,
             tls,
@@ -250,17 +251,32 @@ fn read_again(bytes: &[u8]) -> Result<(RequestHead, Vec<u8>), Status> {
 /// The answer's first message: the request's id, whether to close the
 /// client, the response's length.
 #[must_use]
-pub fn answer(id: u32, close_client: bool, length: u32) -> [u8; 10] {
-    let [a, b, c, d] = id.to_le_bytes();
-    let [e, f, g, h] = length.to_le_bytes();
-    [ANSWER, a, b, c, d, u8::from(close_client), e, f, g, h]
+pub fn answer(id: u64, close_client: bool, length: u32) -> [u8; 14] {
+    let [a, b, c, d, e, f, g, h] = id.to_le_bytes();
+    let [i, j, k, l] = length.to_le_bytes();
+    [
+        ANSWER,
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        g,
+        h,
+        u8::from(close_client),
+        i,
+        j,
+        k,
+        l,
+    ]
 }
 
 /// A chunk message of the answer to `id`: `bytes`, at most [`CHUNK`] of
 /// them.
 #[must_use]
-pub fn chunk(id: u32, bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len().saturating_add(5));
+pub fn chunk(id: u64, bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len().saturating_add(9));
     out.push(BODY);
     out.extend_from_slice(&id.to_le_bytes());
     out.extend_from_slice(bytes.get(..CHUNK.min(bytes.len())).unwrap_or(bytes));
@@ -269,9 +285,11 @@ pub fn chunk(id: u32, bytes: &[u8]) -> Vec<u8> {
 
 /// The id an answer's message is for: its head's or a chunk's.
 #[must_use]
-pub fn answer_id(message: &[u8]) -> Option<u32> {
+pub fn answer_id(message: &[u8]) -> Option<u64> {
     match message {
-        [ANSWER | BODY, a, b, c, d, ..] => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+        [ANSWER | BODY, a, b, c, d, e, f, g, h, ..] => {
+            Some(u64::from_le_bytes([*a, *b, *c, *d, *e, *f, *g, *h]))
+        }
         _ => None,
     }
 }
@@ -293,7 +311,7 @@ impl Reading {
     ///
     /// [`Refused`] for anything else, or a length past the bound.
     pub fn head(message: &[u8]) -> Result<Reading, Refused> {
-        let [ANSWER, _, _, _, _, flags, a, b, c, d] = message else {
+        let [ANSWER, _, _, _, _, _, _, _, _, flags, a, b, c, d] = message else {
             return Err(Refused);
         };
         let length = u32::from_le_bytes([*a, *b, *c, *d]);
@@ -319,7 +337,7 @@ impl Reading {
     ///
     /// [`Refused`] for anything else, or more bytes than were said.
     pub fn chunk(&mut self, message: &[u8]) -> Result<(), Refused> {
-        let [BODY, _, _, _, _, bytes @ ..] = message else {
+        let [BODY, _, _, _, _, _, _, _, _, bytes @ ..] = message else {
             return Err(Refused);
         };
         if bytes.len() > CHUNK || self.bytes.len().saturating_add(bytes.len()) > self.length {

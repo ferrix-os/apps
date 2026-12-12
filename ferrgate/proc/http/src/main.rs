@@ -24,7 +24,7 @@ use ferrgate_http::endpoint::Endpoint;
 use ferrgate_http::{Proxy, Route, Site, Target};
 use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
-use ferrgate_proto::{MOST, Message, decode, encode};
+use ferrgate_proto::{MOST, Message, StreamId, decode, encode};
 use ferrgate_proxy_unit::{Reading, answer_id};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
@@ -107,14 +107,14 @@ struct RemoteProxy {
 impl Proxy for RemoteProxy {
     fn send(
         &self,
-        id: u32,
+        id: StreamId,
         head: &RequestHead,
         body: &[u8],
         peer: &ferrgate_proto::Endpoint,
         tls: bool,
         persist: Persist,
     ) -> bool {
-        ferrgate_proxy_unit::request(id, head, body, peer, tls, persist)
+        ferrgate_proxy_unit::request(id.to_wire(), head, body, peer, tls, persist)
             .is_ok_and(|request| self.link.write(&request).is_ok())
     }
 }
@@ -303,7 +303,7 @@ struct State {
     owners: BTreeMap<u32, usize>,
     buffer: Box<[u8; MOST_PAYLOAD]>,
     /// fg-proxy's answers being read, by request id.
-    readings: BTreeMap<u32, Reading>,
+    readings: BTreeMap<u64, Reading>,
     message: Vec<u8>,
 }
 
@@ -342,7 +342,7 @@ impl State {
     }
 
     /// One answer message read: its answer, once whole.
-    fn take(&mut self, message: &[u8]) -> Option<(u32, Reading)> {
+    fn take(&mut self, message: &[u8]) -> Option<(u64, Reading)> {
         let id = answer_id(message)?;
         let whole = match self.readings.get_mut(&id) {
             Some(reading) => reading.chunk(message).is_ok().then(|| reading.whole()),
@@ -362,14 +362,16 @@ impl State {
         }
     }
 
-    /// A whole answer to connection `id`, written to its peer's ring.
-    fn deliver(&mut self, id: u32, reading: &Reading, site: &Site<'_>) {
+    /// A whole answer to request `id`, written to its connection's peer's
+    /// ring.
+    fn deliver(&mut self, id: u64, reading: &Reading, site: &Site<'_>) {
+        let id = StreamId::from_wire(id);
         let answer =
             self.endpoint
                 .answered(id, &reading.bytes, reading.close_client, site, &date_now());
         if let Some(peer) = self
             .owners
-            .get(&id)
+            .get(&id.connection)
             .copied()
             .and_then(|at| self.peers.get_mut(at))
         {

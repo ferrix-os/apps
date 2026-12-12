@@ -391,12 +391,12 @@ mod pipeline {
 
 /// A proxy that keeps what it was sent, for the test to answer later
 /// with the path and the body's length.
-struct Echo(std::sync::Mutex<Vec<(u32, String)>>);
+struct Echo(std::sync::Mutex<Vec<(StreamId, String)>>);
 
 impl Proxy for Echo {
     fn send(
         &self,
-        id: u32,
+        id: StreamId,
         head: &RequestHead,
         body: &[u8],
         _peer: &ferrgate_proto::Endpoint,
@@ -461,17 +461,18 @@ fn routed(input: &str, sni: Option<&str>, redirect: bool) -> String {
     let _ = connection.receive(input.as_bytes(), &here, &HttpDate::NO_CLOCK, &mut out);
     // fg-proxy's answers, as they come back, each letting held bytes on.
     loop {
-        let sent: Vec<(u32, String)> = echo.0.lock().unwrap().drain(..).collect();
+        let sent: Vec<(StreamId, String)> = echo.0.lock().unwrap().drain(..).collect();
         if sent.is_empty() {
             break;
         }
         for (id, body) in sent {
-            assert_eq!(id, 5);
+            assert_eq!(id.connection, 5);
             let answer = format!(
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}",
                 body.len()
             );
             let _ = connection.proxy_answer(
+                id.stream,
                 answer.as_bytes(),
                 false,
                 &here,
@@ -613,4 +614,79 @@ fn a_pipelined_request_waits_for_the_proxied_answer_before_it() {
         proxied < page,
         "the answers in their requests' order: {out}"
     );
+}
+
+/// A site whose `/app/` router is `echo`'s, on connection 5.
+fn proxy_site(bytes: &[u8], echo: &'static Echo) -> Site<'static> {
+    let bytes: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
+    let mut here = site(bytes, false);
+    let hosts: &'static [String] = Box::leak(Box::new(vec![String::from("ferrgate.test")]));
+    let app: &'static [String] = Box::leak(Box::new(vec![String::from("app")]));
+    let routes: &'static [Route<'static>] = Box::leak(Box::new([Route {
+        hosts,
+        prefix: app,
+        strip: app,
+        headers: &[],
+        target: Target::Proxy(echo),
+    }]));
+    here.routes = routes;
+    here.peer = Some(ferrgate_proto::Endpoint {
+        address: [10, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        v6: false,
+        port: 40_000,
+    });
+    here.connection = 5;
+    here
+}
+
+#[test]
+fn pipelined_proxied_requests_go_up_under_rising_streams() {
+    let echo: &'static Echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
+    let here = proxy_site(&bundle_bytes(), echo);
+    let mut connection = Connection::new(Options::default());
+    let mut out = Vec::new();
+    let two = "GET /app/a HTTP/1.1\r\nHost: ferrgate.test\r\n\r\nGET /app/b HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n";
+    let _ = connection.receive(two.as_bytes(), &here, &HttpDate::NO_CLOCK, &mut out);
+    // The second waits, held, until the first's answer is written.
+    let first: Vec<_> = echo.0.lock().unwrap().drain(..).collect();
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].0,
+        StreamId {
+            connection: 5,
+            stream: 1
+        }
+    );
+    let answer = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let _ = connection.proxy_answer(1, answer, false, &here, &HttpDate::NO_CLOCK, &mut out);
+    let second: Vec<_> = echo.0.lock().unwrap().drain(..).collect();
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        second[0].0,
+        StreamId {
+            connection: 5,
+            stream: 2
+        }
+    );
+    assert_eq!(second[0].1, "up /b 0 bytes");
+}
+
+#[test]
+fn an_answer_to_a_request_not_awaited_is_dropped() {
+    let echo: &'static Echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
+    let here = proxy_site(&bundle_bytes(), echo);
+    let mut connection = Connection::new(Options::default());
+    let mut out = Vec::new();
+    let one = "GET /app/a HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n";
+    let _ = connection.receive(one.as_bytes(), &here, &HttpDate::NO_CLOCK, &mut out);
+    assert!(out.is_empty());
+    // An answer under another stream (a request gone, a confused fg-proxy)
+    // is not this request's: nothing is written and it still waits.
+    let stale = b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n";
+    let after = connection.proxy_answer(9, stale, false, &here, &HttpDate::NO_CLOCK, &mut out);
+    assert_eq!(after, After::Open);
+    assert!(out.is_empty());
+    let answer = b"HTTP/1.1 204 No Content\r\n\r\n";
+    let _ = connection.proxy_answer(1, answer, false, &here, &HttpDate::NO_CLOCK, &mut out);
+    assert_eq!(out, answer);
 }

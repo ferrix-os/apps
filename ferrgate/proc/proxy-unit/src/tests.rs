@@ -74,21 +74,21 @@ fn a_hostile_request_message_is_refused() {
         Persist::Close,
     )
     .unwrap();
-    // The fixed part and the host (`ferrgate.test`): 40 bytes.
-    for cut in 0..40 {
+    // The fixed part and the host (`ferrgate.test`): 44 bytes.
+    for cut in 0..44 {
         assert_eq!(read_request(&good[..cut]), Err(Refused), "cut at {cut}");
     }
     let mut tag = good.clone();
     tag[0] = 0x40;
     assert_eq!(read_request(&tag), Err(Refused));
     let mut flags = good.clone();
-    flags[5] = 8;
+    flags[9] = 8;
     assert_eq!(read_request(&flags), Err(Refused));
     let mut persist = good.clone();
-    persist[6] = 3;
+    persist[10] = 3;
     assert_eq!(read_request(&persist), Err(Refused));
     let mut v4 = good.clone();
-    v4[7 + 15] = 1;
+    v4[11 + 15] = 1;
     assert_eq!(
         read_request(&v4),
         Err(Refused),

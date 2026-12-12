@@ -27,6 +27,43 @@ pub const MOST: usize = 320;
 /// The longest server name, in bytes.
 pub const NAME_MAX: usize = 253;
 
+/// One request's place: its connection (`fg-net`'s id) and its stream on it.
+///
+/// HTTP/1.1 has one request at a time on a connection, numbered in order
+/// from 1; HTTP/2 and HTTP/3 have many at once, each under its own stream id
+/// (RFC 9113 §5.1.1, RFC 9000 §2.1). An answer coming back from `fg-proxy`
+/// names the request it answers by this, so a connection's requests can be
+/// in flight together and an answer to a request that is gone (a reset
+/// stream, a closed connection) is known as stale and dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StreamId {
+    /// The connection.
+    pub connection: u32,
+    /// The request's stream on it.
+    pub stream: u32,
+}
+
+impl StreamId {
+    /// As one number on a wire: the connection in the high half.
+    #[must_use]
+    pub const fn to_wire(self) -> u64 {
+        ((self.connection as u64) << 32) | self.stream as u64
+    }
+
+    /// From [`StreamId::to_wire`]'s number. Every number is one.
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "each half is taken whole: the shift leaves 32 bits, the mask keeps 32"
+    )]
+    pub const fn from_wire(wire: u64) -> StreamId {
+        StreamId {
+            connection: (wire >> 32) as u32,
+            stream: (wire & 0xffff_ffff) as u32,
+        }
+    }
+}
+
 /// An address and a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Endpoint {

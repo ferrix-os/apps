@@ -395,6 +395,35 @@ pub fn error_page(status: u16, out: &mut Vec<u8>) -> Result<(), Refusal> {
     writer.put(b"</h1></body></html>\n")
 }
 
+/// An error response as a value, for any protocol to write: its head
+/// (`content-type`, `cache-control: no-store`, the secure headers for `tls`)
+/// and ferrgate's page for `status` as its body. [`error_response`] writes
+/// it as HTTP/1.1; HTTP/2 and HTTP/3 write the same value as their frames.
+///
+/// # Errors
+///
+/// [`Refusal::Exhausted`] when memory is short.
+pub fn error_value(
+    status: u16,
+    tls: bool,
+    policy: &Policy,
+) -> Result<(Response, Vec<u8>), Refusal> {
+    let mut page = Vec::new();
+    error_page(status, &mut page)?;
+    let mut response = Response::new(status);
+    response.add("content-type", b"text/html; charset=utf-8")?;
+    response.add("cache-control", b"no-store")?;
+    response.secure(
+        policy,
+        Context {
+            tls,
+            origin: Origin::Own,
+            html: true,
+        },
+    )?;
+    Ok((response, page))
+}
+
 /// A whole error response: ferrgate's page for `status`, the secure headers
 /// for its `tls`, and `Connection: close` when `close` (a refused request
 /// always closes).
@@ -411,19 +440,7 @@ pub fn error_response(
     head_only: bool,
     out: &mut Vec<u8>,
 ) -> Result<(), Refusal> {
-    let mut page = Vec::new();
-    error_page(status, &mut page)?;
-    let mut response = Response::new(status);
-    response.add("content-type", b"text/html; charset=utf-8")?;
-    response.add("cache-control", b"no-store")?;
-    response.secure(
-        policy,
-        Context {
-            tls,
-            origin: Origin::Own,
-            html: true,
-        },
-    )?;
+    let (response, page) = error_value(status, tls, policy)?;
     let length = u64::try_from(page.len()).unwrap_or(u64::MAX);
     response.write(date, Body::Length(length), connection, out)?;
     if head_only {

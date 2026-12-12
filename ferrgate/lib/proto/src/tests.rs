@@ -161,3 +161,35 @@ fn encoding_needs_room() {
     );
     assert_eq!(encode(&Message::Ready, &mut small), Ok(1));
 }
+
+#[test]
+fn a_stream_id_survives_its_wire_number() {
+    for id in [
+        StreamId {
+            connection: 0,
+            stream: 0,
+        },
+        StreamId {
+            connection: 7,
+            stream: 1,
+        },
+        StreamId {
+            connection: u32::MAX,
+            stream: 3,
+        },
+        StreamId {
+            connection: 1,
+            stream: u32::MAX,
+        },
+    ] {
+        assert_eq!(StreamId::from_wire(id.to_wire()), id);
+    }
+    assert_eq!(
+        StreamId {
+            connection: 1,
+            stream: 2
+        }
+        .to_wire(),
+        0x1_0000_0002
+    );
+}
