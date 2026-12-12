@@ -1,0 +1,10 @@
+[package]
+name = "ferrgate-http2"
+description = "ferrgate's HTTP/2 frame layer: a strict, sans-IO frame reader with the header-block guard, the flood budgets, and a frame writer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
