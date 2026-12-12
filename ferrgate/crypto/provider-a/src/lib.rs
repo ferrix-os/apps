@@ -3,6 +3,12 @@
 //! ML-KEM-768, with AES-GCM from RustCrypto, since libcrux's AES-GCM is not
 //! verified. The customer's decision D-2 of 2026-12-11.
 //!
+//! QUIC header protection (RFC 9001 §5.4) comes from the same two: AES-128
+//! as one block of RustCrypto's `aes` (the cipher under its AES-GCM, with the
+//! same software backend on the native targets), and libcrux's HACL*
+//! ChaCha20, which the published crate keeps private: ferrgate's local patch
+//! (DEPENDENCIES.md §5.1) exposes one key stream block of it.
+//!
 //! ML-KEM runs libcrux's **portable** code on every architecture: the
 //! workspace's `.cargo/config.toml` turns libcrux's SIMD build switches off,
 //! so the unverified AArch64 Neon path is never built and nothing here needs
@@ -21,9 +27,11 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use aes_gcm::KeyInit as _;
+use aes_gcm::aes::cipher::BlockCipherEncrypt as _;
 use ferrgate_crypto::{
-    Aead, AeadError, BadSignature, Hash, HashState, Hmac, KeyExchangeError, MLKEM768_CT_LEN,
-    MLKEM768_DK_LEN, MLKEM768_EK_LEN, MlKem768, NONCE_LEN, Provider, TAG_LEN, VerifyP256, X25519,
+    Aead, AeadError, BadSignature, HP_MASK_LEN, HP_SAMPLE_LEN, Hash, HashState, HeaderProtect,
+    HeaderProtectError, Hmac, KeyExchangeError, MLKEM768_CT_LEN, MLKEM768_DK_LEN, MLKEM768_EK_LEN,
+    MlKem768, NONCE_LEN, Provider, TAG_LEN, VerifyP256, X25519,
 };
 use libcrux_ml_kem::mlkem768;
 use libcrux_sha2::Digest as _;
@@ -43,6 +51,8 @@ pub static PROVIDER: Provider = Provider {
     chacha20_poly1305: &ChaCha20Poly1305,
     aes128_gcm: &Aes128Gcm,
     aes256_gcm: &Aes256Gcm,
+    aes128_hp: &Aes128HeaderProtect,
+    chacha20_hp: &ChaCha20HeaderProtect,
     x25519: &LibcruxX25519,
     mlkem768: &LibcruxMlKem768,
     p256_sha256: &LibcruxP256,
@@ -333,6 +343,57 @@ impl Aead for Aes256Gcm {
     ) -> Result<usize, AeadError> {
         let cipher = aes_gcm::Aes256Gcm::new_from_slice(key).map_err(|_| AeadError)?;
         open_with(&cipher, nonce, aad, in_out)
+    }
+}
+
+/// QUIC header protection with AES-128 (RFC 9001 §5.4.3): one block of
+/// RustCrypto's AES, whose backend is chosen as for AES-GCM.
+#[derive(Debug)]
+struct Aes128HeaderProtect;
+
+impl HeaderProtect for Aes128HeaderProtect {
+    fn key_len(&self) -> usize {
+        16
+    }
+
+    fn mask(
+        &self,
+        key: &[u8],
+        sample: &[u8; HP_SAMPLE_LEN],
+    ) -> Result<[u8; HP_MASK_LEN], HeaderProtectError> {
+        let cipher = aes_gcm::aes::Aes128::new_from_slice(key).map_err(|_| HeaderProtectError)?;
+        let mut block = aes_gcm::aes::Block::from(*sample);
+        cipher.encrypt_block(&mut block);
+        let mut mask = [0_u8; HP_MASK_LEN];
+        put(&mut mask, &block);
+        Ok(mask)
+    }
+}
+
+/// QUIC header protection with ChaCha20 (RFC 9001 §5.4.4): libcrux's HACL*
+/// ChaCha20, through ferrgate's local patch.
+#[derive(Debug)]
+struct ChaCha20HeaderProtect;
+
+impl HeaderProtect for ChaCha20HeaderProtect {
+    fn key_len(&self) -> usize {
+        libcrux_chacha20poly1305::KEY_LEN
+    }
+
+    fn mask(
+        &self,
+        key: &[u8],
+        sample: &[u8; HP_SAMPLE_LEN],
+    ) -> Result<[u8; HP_MASK_LEN], HeaderProtectError> {
+        let key: &[u8; 32] = key.try_into().map_err(|_| HeaderProtectError)?;
+        let (counter, nonce) = sample.split_first_chunk::<4>().ok_or(HeaderProtectError)?;
+        let nonce: &[u8; NONCE_LEN] = nonce.try_into().map_err(|_| HeaderProtectError)?;
+        let mut block =
+            libcrux_chacha20poly1305::chacha20_block(key, nonce, u32::from_le_bytes(*counter));
+        let mut mask = [0_u8; HP_MASK_LEN];
+        put(&mut mask, &block);
+        block.zeroize();
+        Ok(mask)
     }
 }
 

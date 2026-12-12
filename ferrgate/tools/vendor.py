@@ -25,7 +25,12 @@ puts the file back.
 3. Cargo.lock is resolved again against third_party/ as it now is, offline:
    the stubs name no dependencies, so what only they reached drops out of
    the lock, and its directory out of third_party/.
-4. Prints the used set, name and version, which the commit message lists.
+4. Applies ferrgate's local patches, tools/patches/<name>-<version>.patch
+   (`patch -p1` in that crate's directory), and records each changed file's
+   SHA-256 in the crate's .cargo-checksum.json, so cargo takes the patched
+   source; a patch that no longer applies fails the run. The list of patches
+   and why each exists is DEPENDENCIES.md §5.1.
+5. Prints the used set, name and version, which the commit message lists.
 
 The build itself never fetches: .cargo/config.toml replaces crates.io by
 third_party/ and sets net.offline.
@@ -52,6 +57,7 @@ TARGETS = ("x86_64-unknown-linux-gnu",) if FUZZ else (
     "aarch64-unknown-none-softfloat",
 )
 STUB_MARK = "ferrgate vendoring stub"
+PATCHES = APP / "tools" / "patches"
 
 
 def run(*args: str) -> str:
@@ -122,6 +128,21 @@ def stub(directory: pathlib.Path) -> None:
     )
 
 
+def patch(directory: pathlib.Path, patch_file: pathlib.Path) -> None:
+    """Apply one local patch to a vendored crate and re-checksum its files."""
+    subprocess.run(
+        ["patch", "-p1", "--forward", "--batch", "-d", str(directory), "-i", str(patch_file)],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    checksum_file = directory / ".cargo-checksum.json"
+    checksum = json.loads(checksum_file.read_text())
+    for name in checksum["files"]:
+        checksum["files"][name] = sha256(directory / name)
+    # As cargo vendor writes it: compact, no newline; "package" (the .crate's
+    # hash, which Cargo.lock repeats) stays the published one.
+    checksum_file.write_text(json.dumps(checksum, separators=(",", ":")))
+
+
 # Every .cargo/config.toml cargo reads here: the workspace's own and, for
 # the fuzz workspace, the app's above it, whose source replacement and
 # offline switch would apply to it too.
@@ -182,6 +203,10 @@ def vendor() -> int:
         if directory.is_dir() and directory.name not in locked:
             shutil.rmtree(directory)
     stubbed = [name for name in stubbed if name in locked]
+    if PATCHES.exists() and not FUZZ:
+        for patch_file in sorted(PATCHES.glob("*.patch")):
+            patch(THIRD / patch_file.stem, patch_file)
+            print(f"patched: {patch_file.stem}")
     print("vendored, used by a build:")
     for name, version in sorted(keep):
         print(f"  {name} {version}")
