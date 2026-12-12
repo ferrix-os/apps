@@ -19,8 +19,8 @@ use rustls::{SignatureAlgorithm, SignatureScheme};
 
 use crate::SetupError;
 
-/// The scheme: ECDSA P-256 with SHA-256 (D-5).
-const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+/// The scheme: ECDSA P-384 with SHA-384 (D-5).
+const SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP384_SHA384;
 
 /// A key held by `fg-keys`.
 pub struct RemoteKey {
@@ -46,7 +46,7 @@ impl RemoteKey {
     ///
     /// [`SetupError::Holder`] when the holder refuses (no such key, not
     /// granted), [`SetupError::Channel`] when the channel fails or the
-    /// answer is not a P-256 key.
+    /// answer is not a P-384 key.
     pub fn connect(channel: Arc<dyn KeyChannel>, key: KeyId) -> Result<Self, SetupError> {
         let request = ferrgate_keyproto::encode_request(&Request::Public { key })
             .map_err(SetupError::Holder)?;
@@ -54,7 +54,7 @@ impl RemoteKey {
         let spki = ferrgate_keyproto::parse_response(&response)
             .map_err(|_| SetupError::Channel)?
             .map_err(SetupError::Holder)?;
-        if ferrgate_keyproto::p256_point_of_spki(spki).is_none() {
+        if ferrgate_keyproto::p384_point_of_spki(spki).is_none() {
             return Err(SetupError::Channel);
         }
         Ok(Self {

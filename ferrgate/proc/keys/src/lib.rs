@@ -8,7 +8,7 @@
 //!
 //! * [`backend`]: what signs, the narrow [`backend::KeyBackend`]
 //!   capability (sign a message, name the public key; never key bytes out):
-//!   [`backend::SoftwareP256`] for a key in the holder's memory, and on
+//!   [`backend::SoftwareP384`] for a key in the holder's memory, and on
 //!   Ferrix, once the platform's sealed-key design is settled (the customer
 //!   moved ND-10 to TPM sealing, 2026-12-11), a TPM backend if the key stays
 //!   in the TPM.
@@ -16,7 +16,7 @@
 //!   [`source::KeySource`] interface: on Ferrix, the TPM's unsealing at
 //!   start (or a store, as the platform decides); in host tests,
 //!   [`source::MemorySource`].
-//! * [`pkcs8`]: the one key format the MVP takes, an ECDSA P-256 key in
+//! * [`pkcs8`]: the one key format the MVP takes, an ECDSA P-384 key in
 //!   PKCS#8 DER, read by our own small parser. Anything else is refused at
 //!   load, an RSA key by name (the customer's decision D-5).
 //! * [`Holder`]: the keys, the clients' grants and rate limits, and
@@ -47,7 +47,7 @@ pub mod provision;
 mod rng;
 pub mod source;
 
-use backend::{KeyBackend, SoftwareP256};
+use backend::{KeyBackend, SoftwareP384};
 use source::KeySource;
 
 /// What a key may be used for, fixed when it is loaded (TLS.md §5.2).
@@ -175,14 +175,14 @@ impl<'r> Holder<'r> {
     /// # Errors
     ///
     /// [`LoadError::DuplicateId`] for two keys of one id, or
-    /// [`LoadError::Key`] for a backend whose public key is not a P-256
+    /// [`LoadError::Key`] for a backend whose public key is not a P-384
     /// key's.
     pub fn new(keys: Vec<HeldKey>, random: &'r dyn Random) -> Result<Self, LoadError> {
         for (index, key) in keys.iter().enumerate() {
             if keys.iter().take(index).any(|earlier| earlier.id == key.id) {
                 return Err(LoadError::DuplicateId(key.id));
             }
-            if ferrgate_keyproto::p256_point_of_spki(key.backend.spki()).is_none() {
+            if ferrgate_keyproto::p384_point_of_spki(key.backend.spki()).is_none() {
                 return Err(LoadError::Key(pkcs8::KeyError::OtherAlgorithm));
             }
         }
@@ -221,7 +221,7 @@ impl<'r> Holder<'r> {
         let mut keys = Vec::with_capacity(specs.len());
         for spec in specs {
             let bytes: Zeroizing<Vec<u8>> = source.read(spec.file).map_err(LoadError::Source)?;
-            let backend = SoftwareP256::from_pkcs8(&bytes).map_err(LoadError::Key)?;
+            let backend = SoftwareP384::from_pkcs8(&bytes).map_err(LoadError::Key)?;
             keys.push(HeldKey {
                 id: spec.id,
                 purpose: spec.purpose,

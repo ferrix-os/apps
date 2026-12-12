@@ -121,7 +121,7 @@ WAF: no signature sets ship, and nothing claims to stop injection attacks in app
 ## 5. TLS and keys
 
 Listed in full in `TLS.md`: TLS 1.3 only; two suites; X25519MLKEM768 required by default; strict
-SNI; no tickets, no 0-RTT, no certificate compression; ECDSA P-256 server keys, no RSA private
+SNI; no tickets, no 0-RTT, no certificate compression; ECDSA P-384 server keys, no RSA private
 keys; keys in `fg-keys`, one purpose each, signing content built by the key holder; upstream TLS
 always verified; ACME in its own process with signatures by `fg-keys`.
 
@@ -207,7 +207,7 @@ always verified; ACME in its own process with signatures by `fg-keys`.
 | Conflicting TLS options fall back to defaults (Traefik, unless `strictTLSOptions`) | never | P1 | a conflict is a validation error |
 | Unreadable CA file ignored (Traefik before v3.8.1) | never | P1 | a missing file is a validation error |
 | Passing the client certificate upstream (nginx variables; Traefik `PassTLSClientCert`) | yes, sanitized | P6 | incoming headers of those names always removed; Traefik's documentation does not say whether it strips them |
-| ACME HTTP-01, TLS-ALPN-01 (Traefik), DNS-01 (Traefik) | HTTP-01, TLS-ALPN-01 | P5 | DNS-01 needs a DNS provider's API secret: D-30. Traefik defaults to RSA-4096 keys; ferrgate to P-256 |
+| ACME HTTP-01, TLS-ALPN-01 (Traefik), DNS-01 (Traefik) | HTTP-01, TLS-ALPN-01 | P5 | DNS-01 needs a DNS provider's API secret: D-30. Traefik defaults to RSA-4096 keys; ferrgate to P-384 |
 
 ### 7.4 Request filtering and normalisation
 

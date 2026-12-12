@@ -18,12 +18,12 @@ offline = true
 LIBCRUX_DISABLE_SIMD128 = "1"
 LIBCRUX_DISABLE_SIMD256 = "1"
 
-# RustCrypto's AES and GHASH pick AES-NI and CLMUL by processor features,
+# RustCrypto's AES, GHASH and SHA-384 can select vector instructions,
 # which the native targets (soft float, no vector registers) cannot compile:
-# their constant-time software backends there (bitsliced AES, soft POLYVAL).
+# their constant-time software backends there (bitsliced AES, soft POLYVAL and SHA-2).
 # Joined to the Ferrix tree's own flags for these targets.
 [target.x86_64-unknown-none]
-rustflags = ["--cfg", 'aes_backend="soft"', "--cfg", 'polyval_backend="soft"']
+rustflags = ["--cfg", 'aes_backend="soft"', "--cfg", 'polyval_backend="soft"', "--cfg", 'sha2_backend="soft"']
 
 [target.aarch64-unknown-none-softfloat]
-rustflags = ["--cfg", 'aes_backend="soft"', "--cfg", 'polyval_backend="soft"']
+rustflags = ["--cfg", 'aes_backend="soft"', "--cfg", 'polyval_backend="soft"', "--cfg", 'sha2_backend="soft"']

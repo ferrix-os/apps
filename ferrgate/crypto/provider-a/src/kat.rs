@@ -17,10 +17,10 @@
 //!   `00 01 .. 3f` (`openssl genpkey -algorithm ML-KEM-768 -pkeyopt hexseed:`),
 //!   the SHA-256 of its encapsulation key, and a ciphertext OpenSSL
 //!   encapsulated to it with the shared secret OpenSSL derived.
-//! * ECDSA P-256: a signature Python's `cryptography` 46.0.5 (OpenSSL) made
-//!   with a fixed key; and the same signature refused on another message.
+//! * ECDSA P-384: a signature Python's `cryptography` 46.0.5 (OpenSSL) made
+//!   with scalar 42 and deterministic SHA-384 on 2026-12-13; and the same signature refused on another message.
 //!
-//! These answers were computed on 2026-12-11 by d11t with those tools and
+//! The other answers were computed on 2026-12-11 by d11t with those tools and
 //! agree with the RFCs' printed values where an RFC prints one.
 
 use ferrgate_crypto::{Aead, Provider};
@@ -76,7 +76,7 @@ pub fn self_test(provider: &Provider) -> Result<(), SelfTestFailed> {
     header_protection(provider)?;
     x25519(provider)?;
     mlkem768(provider)?;
-    p256(provider)
+    p384(provider)
 }
 
 /// SHA-2 and HMAC.
@@ -333,27 +333,30 @@ fn mlkem768(provider: &Provider) -> Result<(), SelfTestFailed> {
     Ok(())
 }
 
-/// ECDSA P-256 verification.
-fn p256(provider: &Provider) -> Result<(), SelfTestFailed> {
-    let public: [u8; 65] = array(
-        "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29f\
-         b67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+/// ECDSA P-384 verification.
+fn p384(provider: &Provider) -> Result<(), SelfTestFailed> {
+    let public: [u8; 97] = array(
+        "04e035e8b33efae0987f6b994529285be4a9d55093d2b9c155c086e2b3c025a8\
+         c1c860097bb529b268b7ff95719518ac0a97ec427650d600ee6cb34cd52ca093\
+         9b67b1549fa42eb2b56bc12979167a090075510dffbc395a4b6e04bec3a3ec4a\
+         e9",
     )?;
-    let signature: [u8; 70] = array(
-        "3044022079b6f215969cc5abf43e124660e6ec2cc6339036314e38e1607a3f12\
-         9689110e022057ef0d5e014246d69fdd202ba51f026485eef10bac5a4abcef16\
-         50480b405b02",
+    let signature: [u8; 104] = array(
+        "3066023100e580723ec29e573c57fed722aa1a23592c091ab774a692448f8c57\
+         dc008aed9984f02d11aa66a8926215288c9d52879a023100d8c67c83789273cb\
+         70501fd89c8a84ddb9e559e41a939f419bba21a0b98e60366ea9e241e64533ad\
+         f17c3bf98fe644e1",
     )?;
     provider
-        .p256_sha256
+        .p384_sha384
         .verify(&public, b"ferrgate provider A", &signature)
-        .map_err(|_| SelfTestFailed("ECDSA P-256 verification"))?;
+        .map_err(|_| SelfTestFailed("ECDSA P-384 verification"))?;
     if provider
-        .p256_sha256
+        .p384_sha384
         .verify(&public, b"ferrgate provider B", &signature)
         .is_ok()
     {
-        return Err(SelfTestFailed("ECDSA P-256 forgery accepted"));
+        return Err(SelfTestFailed("ECDSA P-384 forgery accepted"));
     }
     Ok(())
 }

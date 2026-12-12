@@ -1,0 +1,18 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -47,3 +46,0 @@
+-[build-dependencies.autocfg]
+-version = "1"
+-
+--- a/build.rs
++++ b/build.rs
+@@ -2,5 +2,4 @@
+-    let ac = autocfg::new();
+-
+-    ac.emit_expression_cfg("1f64.total_cmp(&2f64)", "has_total_cmp"); // 1.62
+-
+-    autocfg::rerun_path("build.rs");
++    // All supported Ferrix targets have f64::total_cmp (stable since Rust 1.62).
++    println!("cargo:rustc-check-cfg=cfg(has_total_cmp)");
++    println!("cargo:rustc-cfg=has_total_cmp");
++    println!("cargo:rerun-if-changed=build.rs");

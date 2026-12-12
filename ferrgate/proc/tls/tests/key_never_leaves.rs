@@ -32,7 +32,7 @@ mod tests {
             assert_eq!(outcome.server.phase(), &Phase::Open);
         }
         let pkcs8 = der(LEAF_KEY);
-        let key = ferrgate_keys::pkcs8::parse_p256(&pkcs8).unwrap();
+        let key = ferrgate_keys::pkcs8::parse_p384(&pkcs8).unwrap();
         let scalar: &[u8] = key.scalar.as_slice();
         let tap = channel.tap.lock().unwrap();
         // One PUBLIC and its answer at setup, then a SIGN and its answer
@@ -66,7 +66,7 @@ mod tests {
         let (_, channel) = server(LEAF, LEAF_KEY);
         let key = RemoteKey::connect(channel.clone(), KEY).unwrap();
         let signer = key
-            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP384_SHA384])
             .unwrap();
         let before = channel.tap.lock().unwrap().len();
         assert!(
@@ -79,12 +79,12 @@ mod tests {
         assert!(signer.sign(&long).is_err());
         // Neither reached the holder.
         assert_eq!(channel.tap.lock().unwrap().len(), before);
-        // Schemes other than ECDSA P-256 with SHA-256 get no signer (D-5).
+        // Schemes other than ECDSA P-384 with SHA-384 get no signer (D-5).
         assert!(
             key.choose_scheme(&[
                 SignatureScheme::RSA_PSS_SHA256,
                 SignatureScheme::ED25519,
-                SignatureScheme::ECDSA_NISTP384_SHA384,
+                SignatureScheme::ECDSA_NISTP256_SHA256,
             ])
             .is_none()
         );
@@ -113,8 +113,8 @@ mod tests {
             .unwrap()
             .unwrap()
             .to_vec();
-        let point = ferrgate_keyproto::p256_point_of_spki(&spki).unwrap();
-        let verify = ferrgate_provider_a::PROVIDER.p256_sha256;
+        let point = ferrgate_keyproto::p384_point_of_spki(&spki).unwrap();
+        let verify = ferrgate_provider_a::PROVIDER.p384_sha384;
         let content = ferrgate_keyproto::server_verify_content(&chosen);
         assert_eq!(verify.verify(point, &content, &signature), Ok(()));
         assert!(verify.verify(point, &chosen, &signature).is_err());

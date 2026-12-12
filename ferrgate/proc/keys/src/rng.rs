@@ -1,5 +1,4 @@
-//! The platform's generator as the `rand_core` generator libcrux's ECDSA
-//! takes its nonces from.
+//! The platform's generator supplies extra entropy to randomized ECDSA.
 
 use core::fmt;
 
@@ -18,25 +17,31 @@ impl fmt::Display for Failed {
 impl core::error::Error for Failed {}
 
 /// `Random` as `rand_core::TryCryptoRng`.
-pub(crate) struct Adapter<'r>(pub(crate) &'r dyn Random);
+pub(crate) struct Adapter<'r> {
+    pub(crate) source: &'r dyn Random,
+    pub(crate) failed: bool,
+}
 
 impl rand_core::TryRng for Adapter<'_> {
     type Error = Failed;
 
     fn try_next_u32(&mut self) -> Result<u32, Failed> {
         let mut bytes = [0_u8; 4];
-        self.0.fill(&mut bytes).map_err(|_| Failed)?;
+        self.try_fill_bytes(&mut bytes)?;
         Ok(u32::from_le_bytes(bytes))
     }
 
     fn try_next_u64(&mut self) -> Result<u64, Failed> {
         let mut bytes = [0_u8; 8];
-        self.0.fill(&mut bytes).map_err(|_| Failed)?;
+        self.try_fill_bytes(&mut bytes)?;
         Ok(u64::from_le_bytes(bytes))
     }
 
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Failed> {
-        self.0.fill(dst).map_err(|_| Failed)
+        self.source.fill(dst).map_err(|_| {
+            self.failed = true;
+            Failed
+        })
     }
 }
 

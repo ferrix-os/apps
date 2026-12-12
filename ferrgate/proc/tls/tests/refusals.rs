@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_without_ecdsa_p256_signatures_is_refused() {
+    fn a_client_without_ecdsa_p384_signatures_is_refused() {
         // OpenSSL offering the hybrid but only RSA-PSS signatures. Its key
         // share is the hybrid's, so the refusal is the signature's.
         let (phase, alert) = answer(include_str!("data/hello-rsasig.hex"));
@@ -102,6 +102,14 @@ mod tests {
             &Phase::Failed(Failure::Hello("first record is not a handshake record"))
         );
         assert!(connection.take_outgoing().is_empty());
+    }
+
+    #[test]
+    fn a_legacy_leaf_is_refused_at_setup() {
+        assert_eq!(
+            server(include_str!("data/p256.pem"), LEAF_KEY).0.err(),
+            Some(SetupError::NotP384Certificate)
+        );
     }
 
     #[test]

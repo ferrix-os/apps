@@ -13,7 +13,7 @@
 //!   no classical fallback. A classical X25519 group exists
 //!   ([`x25519_group`]) only so that tests and a future client can show a
 //!   server refusing it; [`provider`] never lists it.
-//! * **Signatures verified**: ECDSA P-256 with SHA-256 alone (D-5).
+//! * **Signatures verified**: ECDSA P-384 with SHA-384 alone (D-5).
 //! * **Randomness**: the [`Random`] passed in, the kernel's on Ferrix.
 //! * **QUIC**: each suite carries its QUIC packet and header protection
 //!   ([`quic`], RFC 9001 §5), so `Tls13CipherSuite::quic_suite` gives
@@ -57,8 +57,8 @@ pub mod kx;
 pub mod quic;
 
 /// The one signature scheme ferrgate's certificates sign handshakes with
-/// (D-5): ECDSA P-256 with SHA-256.
-pub const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP256_SHA256;
+/// (D-5): ECDSA P-384 with SHA-384.
+pub const SIGNATURE_SCHEME: SignatureScheme = SignatureScheme::ECDSA_NISTP384_SHA384;
 
 /// rustls's provider over `crypto`, with `random` for every random byte: the
 /// profile of TLS.md §2.
@@ -93,7 +93,7 @@ pub fn provider(crypto: &'static Provider, random: &'static dyn Random) -> Crypt
         }));
         SupportedCipherSuite::Tls13(suite)
     };
-    let verify: &'static P256Verify = Box::leak(Box::new(P256Verify(crypto)));
+    let verify: &'static P384Verify = Box::leak(Box::new(P384Verify(crypto)));
     let all: &'static [&'static dyn SignatureVerificationAlgorithm] = Box::leak(Box::new([
         verify as &'static dyn SignatureVerificationAlgorithm
     ]));
@@ -366,11 +366,11 @@ impl MessageDecrypter for RecordCipher {
     }
 }
 
-/// ECDSA P-256 with SHA-256, for certificates and CertificateVerify.
+/// ECDSA P-384 with SHA-384, for certificates and CertificateVerify.
 #[derive(Debug)]
-struct P256Verify(&'static Provider);
+struct P384Verify(&'static Provider);
 
-impl SignatureVerificationAlgorithm for P256Verify {
+impl SignatureVerificationAlgorithm for P384Verify {
     fn verify_signature(
         &self,
         public_key: &[u8],
@@ -378,17 +378,17 @@ impl SignatureVerificationAlgorithm for P256Verify {
         signature: &[u8],
     ) -> Result<(), InvalidSignature> {
         self.0
-            .p256_sha256
+            .p384_sha384
             .verify(public_key, message, signature)
             .map_err(|_| InvalidSignature)
     }
 
     fn public_key_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ECDSA_P256
+        alg_id::ECDSA_P384
     }
 
     fn signature_alg_id(&self) -> AlgorithmIdentifier {
-        alg_id::ECDSA_SHA256
+        alg_id::ECDSA_SHA384
     }
 }
 

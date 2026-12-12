@@ -13,7 +13,7 @@
 //!     <the key's SubjectPublicKeyInfo>,
 //!     [0] { SEQUENCE { OID extensionRequest, SET { SEQUENCE {
 //!           SEQUENCE { OID subjectAltName, OCTET STRING { SEQUENCE { [2] <name> ... } } } } } } } },
-//!   SEQUENCE { OID ecdsa-with-SHA256 },
+//!   SEQUENCE { OID ecdsa-with-SHA384 },
 //!   BIT STRING { 0, <ECDSA-Sig-Value> } }
 //! ```
 //!
@@ -36,8 +36,8 @@ const EXTENSION_REQUEST: &[u8] = &[
 ];
 /// `subjectAltName` (2.5.29.17).
 const SUBJECT_ALT_NAME: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x11];
-/// `ecdsa-with-SHA256` (1.2.840.10045.4.3.2).
-const ECDSA_WITH_SHA256: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+/// `ecdsa-with-SHA384` (1.2.840.10045.4.3.3).
+const ECDSA_WITH_SHA384: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 
 /// Why no request was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,7 @@ pub fn request(
     bits.extend_from_slice(&signature);
     Ok(tlv(
         0x30,
-        &join(&[&info, &tlv(0x30, ECDSA_WITH_SHA256), &tlv(0x03, &bits)]),
+        &join(&[&info, &tlv(0x30, ECDSA_WITH_SHA384), &tlv(0x03, &bits)]),
     ))
 }
 

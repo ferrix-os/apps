@@ -4,7 +4,7 @@
 //! The customer moved ND-10 to TPM sealing for the MVP (2026-12-11; Ferrix's
 //! `docs/microkernel/TPM-SEALED-KEYS.md`, being designed). If the platform
 //! unseals the key into the holder's memory at start, its unsealing is a
-//! `KeySource` and [`crate::backend::SoftwareP256`] signs; if the key stays
+//! `KeySource` and [`crate::backend::SoftwareP384`] signs; if the key stays
 //! in the TPM, no `KeySource` is used at all and a TPM
 //! [`crate::backend::KeyBackend`] signs. Until the platform's shape is
 //! settled, and in every host test, [`MemorySource`] stands in, behind the
@@ -26,7 +26,7 @@ pub enum SourceError {
     Unavailable,
 }
 
-/// The longest key file the holder reads: a PKCS#8 P-256 key is about 140
+/// The longest key file the holder reads: a PKCS#8 P-384 key is about 185
 /// bytes; anything near this is not one.
 pub const MAX_KEY_FILE: usize = 4096;
 

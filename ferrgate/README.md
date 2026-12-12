@@ -5,6 +5,10 @@ rule-based routing and TLS termination, over HTTP/1.1, HTTP/2, HTTP/3, WebSocket
 WebTransport, as a native Ferrix program in isolated processes. Start with
 [docs/DESIGN.md](docs/DESIGN.md); the MVP being built is [docs/PHASES.md](docs/PHASES.md) §2.1.
 
+**TLS key migration.** This version requires a P-384 certificate and a matching
+P-384 key. Follow the [staged migration](docs/TLS.md#23-signatures) before
+upgrading a VM with a sealed P-256 key.
+
 **Being built: the MVP's first code.** What is here:
 
 | Path | What |

@@ -40,8 +40,8 @@ pub const OP_PUBLIC: u8 = 2;
 /// The longest request: a SIGN with a SHA-384 transcript hash.
 pub const MAX_REQUEST: usize = 5 + 48;
 
-/// The longest response body: a P-256 key's `SubjectPublicKeyInfo` (91
-/// bytes) or a DER signature (at most 72), with room to spare.
+/// The longest response body: a P-384 key's `SubjectPublicKeyInfo` (120
+/// bytes) or a DER signature (at most 104), with room to spare.
 pub const MAX_BODY: usize = 128;
 
 /// The longest response.
@@ -291,28 +291,27 @@ pub trait KeyChannel: Send + Sync + fmt::Debug {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelError;
 
-/// The DER of a P-256 `SubjectPublicKeyInfo` up to the point's bytes:
-/// `SEQUENCE { SEQUENCE { ecPublicKey, prime256v1 }, BIT STRING (66) { 0, ` .
-const SPKI_PREFIX: [u8; 26] = [
-    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a,
-    0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+/// The DER of a P-384 `SubjectPublicKeyInfo` up to the point's bytes:
+/// `SEQUENCE { SEQUENCE { ecPublicKey, secp384r1 }, BIT STRING (98) { 0, ` .
+const SPKI_PREFIX: [u8; 23] = [
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00,
 ];
 
-/// The `SubjectPublicKeyInfo` DER of the P-256 point `x || y`.
+const _: () = assert!(SPKI_PREFIX.len() + 97 <= MAX_BODY);
+
+/// Encode the uncompressed SEC1 point in a P-384 SubjectPublicKeyInfo.
 #[must_use]
-pub fn p256_spki(xy: &[u8; 64]) -> Vec<u8> {
-    let mut spki = Vec::with_capacity(SPKI_PREFIX.len() + 65);
+pub fn p384_spki(point: &[u8; 97]) -> Vec<u8> {
+    let mut spki = Vec::with_capacity(SPKI_PREFIX.len() + point.len());
     spki.extend_from_slice(&SPKI_PREFIX);
-    spki.push(4);
-    spki.extend_from_slice(xy);
+    spki.extend_from_slice(point);
     spki
 }
 
-/// The uncompressed point (65 bytes) inside a P-256 `SubjectPublicKeyInfo`,
-/// or `None` if `spki` is not exactly one: the TLS side's check that a
-/// certificate's key is a P-256 key and no other (D-5).
+/// Extract a P-384 uncompressed point. The verifier checks curve membership.
 #[must_use]
-pub fn p256_point_of_spki(spki: &[u8]) -> Option<&[u8]> {
+pub fn p384_point_of_spki(spki: &[u8]) -> Option<&[u8]> {
     let point = spki.strip_prefix(SPKI_PREFIX.as_slice())?;
-    (point.len() == 65 && point.first() == Some(&4)).then_some(point)
+    (point.len() == 97 && point.first() == Some(&4)).then_some(point)
 }

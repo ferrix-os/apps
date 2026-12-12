@@ -3,9 +3,9 @@
 //! under review): the holder's start.
 //!
 //! 1. Ask the slot's state. **Empty**: generate the key, its scalar the
-//!    SHA-256 of the TPM's random bytes and the kernel's (`RANDOM_FILL`),
-//!    so neither source alone decides it, and seal the 32-byte scalar.
-//!    **Sealed**: unseal it (a raw 32-byte scalar, or a PKCS#8 key without
+//!    SHA-384 of the TPM's random bytes and the kernel's (`RANDOM_FILL`),
+//!    so neither source alone decides it, and seal the 48-byte scalar.
+//!    **Sealed**: unseal it (a raw 48-byte scalar, or a PKCS#8 key without
 //!    its optional public key). **Sealed, not released** (the measurements
 //!    the seal names differ): refuse to start.
 //! 2. Make a PKCS#10 request for the configured names, signed by the key
@@ -25,9 +25,9 @@ use alloc::vec::Vec;
 use ferrgate_crypto::Random;
 use zeroize::Zeroizing;
 
-use crate::backend::{KeyBackend, SoftwareP256};
+use crate::backend::{KeyBackend, SoftwareP384};
 use crate::csr::{self, CsrError};
-use crate::pkcs8::{self, KeyError};
+use crate::pkcs8::KeyError;
 
 /// A sealed slot's state, as the platform's client reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub enum ProvisionError {
     /// The slot is sealed but not released: the platform's measurements
     /// changed. The key is not replaced: the operator decides.
     NotReleased,
-    /// The unsealed payload is not a P-256 key.
+    /// The unsealed payload is not a P-384 key.
     Key(KeyError),
     /// The kernel's generator failed.
     Random,
@@ -102,7 +102,7 @@ pub enum ProvisionError {
 /// The holder's key at start, and what it knows of its certificate.
 pub struct Provisioned {
     /// The key, in software.
-    pub backend: SoftwareP256,
+    pub backend: SoftwareP384,
     /// Whether it was generated (and sealed) at this start.
     pub generated: bool,
     /// The certificate request for the configured names, PEM.
@@ -146,7 +146,7 @@ pub fn provision(
         }
         SlotState::Empty => {
             let scalar = generate(tpm, random)?;
-            let backend = SoftwareP256::from_scalar(&scalar).map_err(ProvisionError::Key)?;
+            let backend = SoftwareP384::from_scalar(&scalar).map_err(ProvisionError::Key)?;
             tpm.seal(slot, scalar.as_slice())
                 .map_err(ProvisionError::Tpm)?;
             (backend, true)
@@ -174,29 +174,32 @@ pub fn provision(
 }
 
 /// A key from a sealed payload: a raw scalar, or PKCS#8.
-fn from_payload(payload: &[u8]) -> Result<SoftwareP256, ProvisionError> {
-    if let Ok(scalar) = <&[u8; 32]>::try_from(payload) {
-        return SoftwareP256::from_scalar(scalar).map_err(ProvisionError::Key);
+fn from_payload(payload: &[u8]) -> Result<SoftwareP384, ProvisionError> {
+    if let Ok(scalar) = <&[u8; 48]>::try_from(payload) {
+        return SoftwareP384::from_scalar(scalar).map_err(ProvisionError::Key);
     }
     if payload.len() > MAX_SEALED {
         return Err(ProvisionError::Key(KeyError::Malformed));
     }
-    let parsed = pkcs8::parse_p256(payload).map_err(ProvisionError::Key)?;
-    SoftwareP256::from_scalar(&parsed.scalar).map_err(ProvisionError::Key)
+    // A legacy slot must remain intact for rollback. Never pad or reseal it.
+    if payload.len() == 32 {
+        return Err(ProvisionError::Key(KeyError::OtherCurve));
+    }
+    SoftwareP384::from_pkcs8(payload).map_err(ProvisionError::Key)
 }
 
-/// A scalar from both generators, hashed: SHA-256 of 32 bytes of the TPM's
-/// and 32 of the kernel's, again while out of the group's range.
-fn generate(tpm: &mut dyn Tpm, random: &dyn Random) -> Result<Zeroizing<[u8; 32]>, ProvisionError> {
+/// A scalar from both generators, hashed: SHA-384 of 48 bytes of the TPM's
+/// and 48 of the kernel's, again while out of the group's range.
+fn generate(tpm: &mut dyn Tpm, random: &dyn Random) -> Result<Zeroizing<[u8; 48]>, ProvisionError> {
     for _ in 0..10 {
-        let mut input = Zeroizing::new([0_u8; 64]);
-        let (from_tpm, from_kernel) = input.split_at_mut(32);
+        let mut input = Zeroizing::new([0_u8; 96]);
+        let (from_tpm, from_kernel) = input.split_at_mut(48);
         tpm.random(from_tpm).map_err(ProvisionError::Tpm)?;
         random
             .fill(from_kernel)
             .map_err(|_| ProvisionError::Random)?;
-        let scalar = Zeroizing::new(libcrux_sha2::sha256(input.as_slice()));
-        if SoftwareP256::from_scalar(&scalar).is_ok() {
+        let scalar = Zeroizing::new(libcrux_sha2::sha384(input.as_slice()));
+        if SoftwareP384::from_scalar(&scalar).is_ok() {
             return Ok(scalar);
         }
     }

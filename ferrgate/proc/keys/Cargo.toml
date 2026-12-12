@@ -15,7 +15,7 @@ test-source = []
 [dependencies]
 ferrgate-crypto.workspace = true
 ferrgate-keyproto.workspace = true
-libcrux-ecdsa.workspace = true
+p384.workspace = true
 libcrux-sha2.workspace = true
 rand_core.workspace = true
 zeroize.workspace = true

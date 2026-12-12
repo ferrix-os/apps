@@ -22,14 +22,14 @@ puts the file back.
    compiling code nobody read. Its checksum file lists the stub's two files.
    "Used" is what `cargo tree` reaches, normal, build and dev edges, for the
    host and for each native target in TARGETS.
-3. Cargo.lock is resolved again against third_party/ as it now is, offline:
-   the stubs name no dependencies, so what only they reached drops out of
-   the lock, and its directory out of third_party/.
-4. Applies ferrgate's local patches, tools/patches/<name>-<version>.patch
+3. Applies ferrgate's local patches, tools/patches/<name>-<version>.patch
    (`patch -p1` in that crate's directory), and records each changed file's
    SHA-256 in the crate's .cargo-checksum.json, so cargo takes the patched
    source; a patch that no longer applies fails the run. The list of patches
    and why each exists is DEPENDENCIES.md §5.1.
+4. Cargo.lock is resolved again against third_party/ as it now is, offline:
+   dependencies removed by patches or stubs drop out of
+   the lock, and its directory out of third_party/.
 5. Prints the used set, name and version, which the commit message lists.
 
 The build itself never fetches: .cargo/config.toml replaces crates.io by
@@ -187,6 +187,11 @@ def vendor() -> int:
         if directory.is_dir() and directory.name not in names:
             stub(directory)
             stubbed.append(directory.name)
+    # Apply manifest changes before computing the final set of dependencies.
+    if PATCHES.exists() and not FUZZ:
+        for patch_file in sorted(PATCHES.glob("*.patch")):
+            patch(THIRD / patch_file.stem, patch_file)
+            print(f"patched: {patch_file.stem}")
     # Resolve again against third_party/ with its stubs, offline, and drop
     # what the lock no longer names.
     restore()
@@ -203,12 +208,10 @@ def vendor() -> int:
         if directory.is_dir() and directory.name not in locked:
             shutil.rmtree(directory)
     stubbed = [name for name in stubbed if name in locked]
-    if PATCHES.exists() and not FUZZ:
-        for patch_file in sorted(PATCHES.glob("*.patch")):
-            patch(THIRD / patch_file.stem, patch_file)
-            print(f"patched: {patch_file.stem}")
     print("vendored, used by a build:")
     for name, version in sorted(keep):
+        if f"{name}-{version}" not in locked:
+            continue
         print(f"  {name} {version}")
     print(f"stubbed (in Cargo.lock, compiled by no build): {len(stubbed)}")
     for name in stubbed:

@@ -119,7 +119,7 @@ pub fn holder(
     ));
 
     let key = pem(LEAF_KEY);
-    let scalar = ferrgate_keys::pkcs8::parse_p256(&key)
+    let scalar = ferrgate_keys::pkcs8::parse_p384(&key)
         .map_err(|error| format!("test key: {error:?}"))?
         .scalar;
     let mut tpm = TestTpm::sealed(SLOT, scalar.as_slice());
@@ -398,7 +398,7 @@ fn encode_into(
 }
 
 /// The client's verifier: the test leaf, pinned, and the CertificateVerify
-/// checked with provider A's ECDSA P-256.
+/// checked with provider A's ECDSA P-384.
 #[derive(Debug)]
 struct Pinned {
     /// The leaf's DER.

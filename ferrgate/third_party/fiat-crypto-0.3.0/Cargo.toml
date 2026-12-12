@@ -1,0 +1,15 @@
+# ferrgate vendoring stub: no ferrgate build compiles fiat-crypto (tools/vendor.py)
+[package]
+name = "fiat-crypto"
+version = "0.3.0"
+edition = "2021"
+build = false
+license = "MIT OR Apache-2.0 OR BSD-1-Clause"
+
+[lib]
+path = "src/lib.rs"
+name = "fiat_crypto"
+
+[features]
+"default" = ["std"]
+"std" = []

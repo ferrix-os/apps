@@ -58,7 +58,7 @@ mod tests {
     }
 
     /// A CSR's signed part, its signature, and the key it names, checked
-    /// against provider A's ECDSA P-256.
+    /// against provider A's ECDSA P-384.
     fn csr_verifies(csr_pem: &str, spki: &[u8]) -> bool {
         let der = ferrgate_keys::csr::pem_blocks(csr_pem, "CERTIFICATE REQUEST").remove(0);
         let (_, body, _, _) = element(&der);
@@ -67,20 +67,26 @@ mod tests {
             info.windows(spki.len()).any(|window| window == spki),
             "the request names the key"
         );
-        let (_, _, _, rest) = element(rest);
+        let (_, _, algorithm, rest) = element(rest);
+        assert_eq!(
+            algorithm,
+            &[
+                0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03
+            ]
+        );
         let (tag, bits, _, _) = element(rest);
         assert_eq!((tag, bits[0]), (0x03, 0));
-        let point = ferrgate_keyproto::p256_point_of_spki(spki).unwrap();
+        let point = ferrgate_keyproto::p384_point_of_spki(spki).unwrap();
         ferrgate_provider_a::PROVIDER
-            .p256_sha256
+            .p384_sha384
             .verify(point, info_whole, &bits[1..])
             .is_ok()
     }
 
     /// The scalar of the test leaf's key.
-    fn leaf_scalar() -> [u8; 32] {
+    fn leaf_scalar() -> [u8; 48] {
         let der = ferrgate_keys::csr::pem_blocks(LEAF_KEY, "PRIVATE KEY").remove(0);
-        *ferrgate_keys::pkcs8::parse_p256(&der).unwrap().scalar
+        *ferrgate_keys::pkcs8::parse_p384(&der).unwrap().scalar
     }
 
     #[test]
@@ -105,6 +111,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_sealed_keys_are_never_reinterpreted_or_replaced() {
+        use ferrgate_keys::pkcs8::KeyError;
+        use ferrgate_keys::provision::Tpm as _;
+        let old = [0x55; 32];
+        let mut tpm = TestTpm::sealed(SLOT, &old);
+        assert_eq!(
+            provision(&mut tpm, SLOT, &random(), &NAMES, None).err(),
+            Some(ProvisionError::Key(KeyError::OtherCurve))
+        );
+        assert_eq!(tpm.calls.seal, 0);
+        assert_eq!(tpm.unseal(SLOT).unwrap().as_slice(), old);
+    }
+
+    #[test]
     fn the_chain_must_carry_the_holders_key() {
         let random = random();
         let mut tpm = TestTpm::sealed(SLOT, &leaf_scalar());
@@ -118,15 +138,15 @@ mod tests {
 
     #[test]
     fn a_sealed_pkcs8_key_without_its_public_key_is_taken() {
-        // PKCS#8 { 0, { ecPublicKey, prime256v1 }, OCTET STRING { ECPrivateKey
-        // { 1, OCTET STRING scalar } } }: 67 bytes, under the TPM's 128.
+        // PKCS#8 { 0, { ecPublicKey, secp384r1 }, OCTET STRING { ECPrivateKey
+        // { 1, OCTET STRING scalar } } }: 80 bytes, under the TPM's 128.
         let mut der = vec![
-            0x30, 0x41, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
-            0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x27,
-            0x30, 0x25, 0x02, 0x01, 0x01, 0x04, 0x20,
+            0x30, 0x4e, 0x02, 0x01, 0x00, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+            0x02, 0x01, 0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22, 0x04, 0x37, 0x30, 0x35, 0x02,
+            0x01, 0x01, 0x04, 0x30,
         ];
         der.extend_from_slice(&leaf_scalar());
-        assert_eq!(der.len(), 67);
+        assert_eq!(der.len(), 80);
         let mut tpm = TestTpm::sealed(SLOT, &der);
         let started = provision(&mut tpm, SLOT, &random(), &NAMES, Some(LEAF)).unwrap();
         assert!(started.ready);
@@ -141,7 +161,7 @@ mod tests {
             Some(ProvisionError::NotReleased)
         );
         assert_eq!(tpm.calls.seal, 0, "a withheld key is never replaced");
-        let mut zero = TestTpm::sealed(SLOT, &[0; 32]);
+        let mut zero = TestTpm::sealed(SLOT, &[0; 48]);
         assert!(matches!(
             provision(&mut zero, SLOT, &random(), &NAMES, None),
             Err(ProvisionError::Key(_))

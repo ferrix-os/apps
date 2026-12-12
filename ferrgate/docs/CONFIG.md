@@ -152,7 +152,7 @@ shards = { http = 1 }
 name = "example"
 hosts = ["example.org", "www.example.org", "app.example.org", "api.example.org"]
 source = "acme"
-key = { algorithm = "p256" }          # generated in fg-keys at the first order
+key = { algorithm = "p384" }          # generated in fg-keys at the first order
 
 [[certificate]]
 name = "admin"

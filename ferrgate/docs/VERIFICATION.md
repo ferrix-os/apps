@@ -160,7 +160,7 @@ Run on the gate host against a ferrgate guest through xtask's gateway (as `test-
 On an idle gate host (the performance watch's rule: measure only on an idle host, record the load)
 and later on the N150, `--kernel-profile max`, release images:
 
-* handshakes per second (full handshakes, X25519MLKEM768, P-256), by provider;
+* handshakes per second (full handshakes, X25519MLKEM768, P-384), by provider;
 * requests per second and latency percentiles for a small static file over HTTP/1.1, HTTP/2,
   HTTP/3 (`h2load`, `oha` or similar);
 * proxied requests per second to a host upstream;

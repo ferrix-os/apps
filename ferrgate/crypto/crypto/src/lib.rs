@@ -214,10 +214,10 @@ pub const MLKEM768_CT_LEN: usize = 1088;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyExchangeError;
 
-/// Verification of ECDSA P-256 with SHA-256 signatures.
-pub trait VerifyP256: Send + Sync + fmt::Debug {
+/// Verification of ECDSA P-384 with SHA-384 signatures.
+pub trait VerifyP384: Send + Sync + fmt::Debug {
     /// Whether `signature`, a DER `ECDSA-Sig-Value`, is `public`'s on
-    /// `message`. `public` is the uncompressed point (65 bytes, `0x04 || X ||
+    /// `message`. `public` is the uncompressed point (97 bytes, `0x04 || X ||
     /// Y`) as a certificate's `subjectPublicKey` holds it.
     ///
     /// # Errors
@@ -261,6 +261,6 @@ pub struct Provider {
     pub x25519: &'static dyn X25519,
     /// ML-KEM-768.
     pub mlkem768: &'static dyn MlKem768,
-    /// ECDSA P-256 with SHA-256, verification only.
-    pub p256_sha256: &'static dyn VerifyP256,
+    /// ECDSA P-384 with SHA-384, verification only.
+    pub p384_sha384: &'static dyn VerifyP384,
 }

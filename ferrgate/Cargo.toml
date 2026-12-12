@@ -91,7 +91,7 @@ ferrgate-test-keys = { path = "tests/keys-unit" }
 # default features: no tls12, no ring or aws-lc, no std in the libraries.
 rustls = { version = "=0.23.48", default-features = false }
 # Provider A's primitives (TLS.md §3.2, decision D-2): libcrux's verified
-# X25519, ML-KEM-768, ChaCha20-Poly1305, SHA-2, HMAC and P-256 ECDSA. HKDF is
+# X25519, ML-KEM-768, ChaCha20-Poly1305, SHA-2 and HMAC. HKDF is
 # rustls's own over libcrux's HMAC.
 libcrux-curve25519 = { version = "=0.0.11", default-features = false }
 # ML-KEM-768 alone, its portable (verified) code (.cargo/config.toml).
@@ -99,9 +99,9 @@ libcrux-ml-kem = { version = "=0.0.13", default-features = false, features = ["m
 libcrux-chacha20poly1305 = { version = "=0.0.12", default-features = false }
 libcrux-sha2 = { version = "=0.0.11", default-features = false }
 libcrux-hmac = { version = "=0.0.11", default-features = false }
-# ECDSA P-256; `rand` is the only way it takes a nonce, from our generator.
-libcrux-ecdsa = { version = "=0.0.11", default-features = false, features = ["rand"] }
-# The generator trait libcrux-ecdsa takes, implemented over ours.
+# RustCrypto ECDSA P-384 with SHA-384, no platform entropy or std.
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
+# The key holder adapts the platform generator for randomized signatures.
 rand_core = { version = "=0.10.1", default-features = false }
 # AES-GCM, which libcrux has only unverified: RustCrypto's (TLS.md §3.2).
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes"] }

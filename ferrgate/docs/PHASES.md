@@ -37,7 +37,7 @@ limits from the start (security is not a later phase), and secure headers by def
 | **Eight processes**: `fg-super`; `fg-keys` (its own unit); `fg-config` (runs once at start, then exits); `fg-net`; one `fg-tls`; one `fg-http`; `fg-files`; `fg-proxy` | `fg-quic`, `fg-cache`, `fg-auth`, `fg-acme`, `fg-metrics`; shards and isolation groups (one group, one shard of each) |
 | HTTP/1.1 with every rule of PROTOCOLS.md §1, §2 and §7 (smuggling refusals, path rules, limits, phase timeouts, re-serialised upstream requests) | HTTP/2, HTTP/3, WebSockets, WebTransport |
 | TLS 1.3 by rustls, the profile of TLS.md §2: ChaCha20-Poly1305 and AES-128-GCM, **X25519MLKEM768 required**, strict SNI, no tickets, no 0-RTT; **one provider** (A, libcrux, with RustCrypto's AES-GCM, TLS.md §3.2) behind the interface | provider B and the cross mode; mTLS; ECH |
-| `fg-keys`: one imported ECDSA P-256 key, purpose `tls13-server` only, CertificateVerify built by `fg-keys`, rate-limited; the key read from its store (Ferrix's NS-13, a `btrfsd` read-write grant) | key generation, ACME, CSR, JWS purposes |
+| `fg-keys`: one ECDSA P-384 key, purpose `tls13-server` only, CertificateVerify built by `fg-keys`, rate-limited; generated and sealed via the TPM, with a CSR for issuance | ACME and JWS purposes |
 | Routing by host, path prefix and method; the `headers` (secure headers by default, SECURITY.md §2), `redirect` and `strip_prefix` middlewares; ferrgate's own error pages | every other middleware: auth, rate limits beyond the connection limits, filter, CORS, compression, cache |
 | Static files from a **sealed content bundle** (ROUTING.md §3.6), a handed data image whose digest the row carries (Ferrix's ledger 11576 M2): read-only by construction | `btrfsd` content mounts |
 | A proxy to **one** cleartext HTTP/1.1 backend on a trusted internal network, with a keep-alive pool, timeouts, forwarded headers stripped and set (ROUTING.md §5.1-§5.2, §5.5-§5.6), outbound from a **declared fixed port range** | balancing, health checks, retries, circuit breaking, upstream TLS, PROXY protocol |
@@ -184,6 +184,13 @@ MVP, the key unencrypted at rest; (e), sealing by firmware or a TPM, a later des
 NS-14). Everything else waits for the step that needs it. One MVP choice is not put to the customer: provider A first, B in A1, since A's
 ML-KEM, X25519, ChaCha20-Poly1305, SHA-2 and P-256 are the verified ones and the MVP needs one.
 
+### D-5 revision, 2026-12-13
+
+The operator requested a native P-384 implementation for the demo. This
+supersedes the original server-key choice above. Use ECDSA P-384 with SHA-384
+for the server certificate and the CSR. Keep D-4 and the existing process
+boundary. [Migration and tests](TLS.md#23-signatures).
+
 ### 3.1 All decisions
 
 | # | Question | Options | Proposed |
@@ -193,7 +200,7 @@ ML-KEM, X25519, ChaCha20-Poly1305, SHA-2 and P-256 are the verified ones and the
 | D-2 | The TLS 1.3 state machine | **decided 2026-12-11: rustls on provider A (libcrux)**; our own later as a second implementation only if wanted | — |
 | D-3 | QUIC | our own sans-IO `no_std` transport; port `quinn-proto` to a `std` shim | **our own** |
 | D-4 | Post-quantum key exchange | **decided 2026-12-11: X25519MLKEM768 required** | — |
-| D-5 | Server keys | **decided 2026-12-11: ECDSA P-256 only, no RSA** | — |
+| D-5 | Server keys | **revised 2026-12-13 to ECDSA P-384 only** | — |
 | D-6 | Session resumption | none; stateful (no ticket key) later | **none** until measured |
 | D-7 | Static content on `max` | `btrfsd` read-only mounts; sealed bundles; both | **both**, bundles recommended for `max` |
 | D-8 | Keys at rest | unencrypted on `fg-keys`'s own volume, isolated; wait for a TPM or secure element in the native ABI | **isolated now**, encrypted when a platform key exists |

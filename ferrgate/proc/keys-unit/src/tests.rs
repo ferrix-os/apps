@@ -143,9 +143,9 @@ impl Link for Wire<'_> {
 }
 
 /// The test leaf's key's scalar.
-fn leaf_scalar() -> [u8; 32] {
+fn leaf_scalar() -> [u8; 48] {
     let der = ferrgate_keys::csr::pem_blocks(LEAF_KEY, "PRIVATE KEY").remove(0);
-    *ferrgate_keys::pkcs8::parse_p256(&der).unwrap().scalar
+    *ferrgate_keys::pkcs8::parse_p384(&der).unwrap().scalar
 }
 
 /// A request for `fg-tls`'s public key, which a serving holder answers.
@@ -174,7 +174,7 @@ fn the_first_start_generates_and_seals_and_the_next_unseals_the_same_key() {
             .starts_with("-----BEGIN CERTIFICATE REQUEST-----\n")
     );
     let sealed = service.slots[0].clone().unwrap();
-    assert_eq!(sealed.len(), 32, "the scalar alone is sealed");
+    assert_eq!(sealed.len(), 48, "the scalar alone is sealed");
     assert!(service.slots[1..].iter().all(Option::is_none));
     // State, random, seal: in that order, and the seal never replaces.
     let ops: Vec<u8> = service.asked.iter().map(|request| request[0]).collect();

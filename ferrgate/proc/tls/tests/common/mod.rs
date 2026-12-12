@@ -162,20 +162,25 @@ impl KeyChannel for ThreadChannel {
 pub fn holder(key_pem: &str, grant: Grant) -> Arc<ThreadChannel> {
     let random = TestRandom::leaked();
     let key = der(key_pem);
+    let mut source = MemorySource::new(&[("tls/server.p8", &key)]);
+    let holder = Holder::load(
+        &mut source,
+        &[KeySpec {
+            id: KEY,
+            file: "tls/server.p8",
+            purpose: Purpose::Tls13Server,
+        }],
+        random,
+    )
+    .unwrap();
+    channel_for(holder, grant)
+}
+
+/// Use the same byte channel for an imported key and a TPM-provisioned key.
+pub fn channel_for(mut holder: Holder<'static>, grant: Grant) -> Arc<ThreadChannel> {
     let (request_tx, request_rx) = mpsc::channel::<Vec<u8>>();
     let (response_tx, response_rx) = mpsc::channel::<Vec<u8>>();
     thread::spawn(move || {
-        let mut source = MemorySource::new(&[("tls/server.p8", &key)]);
-        let mut holder = Holder::load(
-            &mut source,
-            &[KeySpec {
-                id: KEY,
-                file: "tls/server.p8",
-                purpose: Purpose::Tls13Server,
-            }],
-            random,
-        )
-        .unwrap();
         let client = holder.open(grant, 0);
         let start = std::time::Instant::now();
         while let Ok(request) = request_rx.recv() {

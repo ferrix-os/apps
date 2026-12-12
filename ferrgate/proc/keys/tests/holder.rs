@@ -14,7 +14,7 @@ mod tests {
 
     const LEAF_KEY: &str = include_str!("../../tls/tests/data/leaf.key.pem");
     const RSA_KEY: &str = include_str!("../../tls/tests/data/rsa.key.pem");
-    const P384_KEY: &str = include_str!("../../tls/tests/data/p384.key.pem");
+    const P256_KEY: &str = include_str!("../../tls/tests/data/p256.key.pem");
     const ED25519_KEY: &str = include_str!("../../tls/tests/data/ed25519.key.pem");
 
     /// A PEM block's DER.
@@ -107,7 +107,7 @@ mod tests {
             Some(LoadError::Key(KeyError::Rsa))
         );
         assert_eq!(
-            load(P384_KEY, &random).err(),
+            load(P256_KEY, &random).err(),
             Some(LoadError::Key(KeyError::OtherCurve))
         );
         assert_eq!(
@@ -133,6 +133,23 @@ mod tests {
     }
 
     #[test]
+    fn rejects_inconsistent_public_points_and_invalid_p384_scalars() {
+        use ferrgate_keys::backend::SoftwareP384;
+        let mut key = der(LEAF_KEY);
+        *key.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            SoftwareP384::from_pkcs8(&key).unwrap_err(),
+            KeyError::PublicKeyMismatch
+        );
+        for bad in [[0u8; 48], [0xff; 48]] {
+            assert_eq!(
+                SoftwareP384::from_scalar(&bad).unwrap_err(),
+                KeyError::BadScalar
+            );
+        }
+    }
+
+    #[test]
     fn signs_only_certificate_verify_content_for_a_granted_key() {
         let random = Counter(Mutex::new(0));
         let mut holder = load(LEAF_KEY, &random).unwrap();
@@ -155,9 +172,9 @@ mod tests {
             .unwrap()
             .unwrap()
             .to_vec();
-        let point = ferrgate_keyproto::p256_point_of_spki(&spki).unwrap();
+        let point = ferrgate_keyproto::p384_point_of_spki(&spki).unwrap();
         let content = ferrgate_keyproto::server_verify_content(&hash);
-        let verify = ferrgate_provider_a::PROVIDER.p256_sha256;
+        let verify = ferrgate_provider_a::PROVIDER.p384_sha384;
         assert_eq!(verify.verify(point, &content, &signature), Ok(()));
         assert!(verify.verify(point, &hash, &signature).is_err());
         // A SHA-384 transcript hash is taken too.
@@ -295,7 +312,7 @@ mod tests {
     fn debug_output_never_shows_a_key() {
         let random = Counter(Mutex::new(0));
         let key = der(LEAF_KEY);
-        let parsed = ferrgate_keys::pkcs8::parse_p256(&key).unwrap();
+        let parsed = ferrgate_keys::pkcs8::parse_p384(&key).unwrap();
         let holder = load(LEAF_KEY, &random).unwrap();
         let shown = format!("{holder:?} {parsed:?}");
         let hex: String = parsed

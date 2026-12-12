@@ -164,7 +164,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let how = match started.origin {
         Origin::Generated => {
             ferrix_rt::notice!(
-                "fg-keys start {generation}: slot {slot} was empty: a P-256 key generated from the TPM's and the kernel's random bytes and sealed in it, key sha256:{fingerprint}"
+                "fg-keys start {generation}: slot {slot} was empty: a P-384 key generated from the TPM's and the kernel's random bytes and sealed in it, key sha256:{fingerprint}"
             );
             "generated and sealed at this start"
         }

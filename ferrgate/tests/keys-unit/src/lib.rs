@@ -45,7 +45,7 @@ pub fn start(random: &'static dyn Random) -> Result<(Holder<'static>, ClientId),
         .into_iter()
         .next()
         .ok_or_else(|| String::from("test key: no PRIVATE KEY block"))?;
-    let scalar = ferrgate_keys::pkcs8::parse_p256(&der)
+    let scalar = ferrgate_keys::pkcs8::parse_p384(&der)
         .map_err(|error| format!("test key: {error:?}"))?
         .scalar;
     let mut tpm = TestTpm::sealed(SLOT, scalar.as_slice());

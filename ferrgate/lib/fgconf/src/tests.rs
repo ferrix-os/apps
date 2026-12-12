@@ -149,7 +149,7 @@ fn good() -> String {
         "[ferrgate]\nversion = 1\n\n\
          [[listener]]\nname = \"http\"\naddress = \"0.0.0.0:80\"\nredirect_to_https = true\nmax_connections = 1000\n\n\
          [[listener]]\nname = \"https\"\naddress = \"0.0.0.0:443\"\ntls = true\nmax_connections = 2000\n\n\
-         [[certificate]]\nname = \"site\"\nhosts = [\"example.org\", \"*.example.org\"]\nchain = \"tls/chain.pem\"\nkey = \"site-p256\"\n\n\
+         [[certificate]]\nname = \"site\"\nhosts = [\"example.org\", \"*.example.org\"]\nchain = \"tls/chain.pem\"\nkey = \"site-p384\"\n\n\
          [[service]]\nname = \"files\"\nkind = \"static\"\ndigest = \"{DIGEST}\"\n\n\
          [[service]]\nname = \"app\"\nkind = \"proxy\"\nupstream = \"10.0.0.11:8080\"\n\n\
          [[middleware]]\nname = \"api\"\nkind = \"strip_prefix\"\nprefix = \"/api/\"\n\n\
@@ -260,7 +260,7 @@ fn every_rule_refuses_with_a_sentence() {
             "past the promise",
         ),
         (
-            "key = \"site-p256\"",
+            "key = \"site-p384\"",
             "key = \"-----BEGIN PRIVATE KEY-----\"",
             "a private key written in the configuration",
         ),
@@ -279,7 +279,7 @@ fn every_rule_refuses_with_a_sentence() {
     }
     // The secret's value is never repeated.
     let found = problems(
-        "key = \"site-p256\"",
+        "key = \"site-p384\"",
         "key = \"-----BEGIN PRIVATE KEY----- MC4CAQ\"",
     );
     assert!(found.iter().all(|problem| !problem.contains("MC4CAQ")));

@@ -1,7 +1,6 @@
 //! Provider A (docs/TLS.md §3.2): libcrux's HACL*-derived X25519,
-//! ChaCha20-Poly1305, SHA-2, HMAC and P-256 ECDSA and its hax/F*-verified
-//! ML-KEM-768, with AES-GCM from RustCrypto, since libcrux's AES-GCM is not
-//! verified. The customer's decision D-2 of 2026-12-11.
+//! ChaCha20-Poly1305, SHA-2 and HMAC, its hax/F*-verified ML-KEM-768,
+//! and RustCrypto P-384 and AES-GCM.
 //!
 //! QUIC header protection (RFC 9001 §5.4) comes from the same two: AES-128
 //! as one block of RustCrypto's `aes` (the cipher under its AES-GCM, with the
@@ -31,7 +30,7 @@ use aes_gcm::aes::cipher::BlockCipherEncrypt as _;
 use ferrgate_crypto::{
     Aead, AeadError, BadSignature, HP_MASK_LEN, HP_SAMPLE_LEN, Hash, HashState, HeaderProtect,
     HeaderProtectError, Hmac, KeyExchangeError, MLKEM768_CT_LEN, MLKEM768_DK_LEN, MLKEM768_EK_LEN,
-    MlKem768, NONCE_LEN, Provider, TAG_LEN, VerifyP256, X25519,
+    MlKem768, NONCE_LEN, Provider, TAG_LEN, VerifyP384, X25519,
 };
 use libcrux_ml_kem::mlkem768;
 use libcrux_sha2::Digest as _;
@@ -55,7 +54,7 @@ pub static PROVIDER: Provider = Provider {
     chacha20_hp: &ChaCha20HeaderProtect,
     x25519: &LibcruxX25519,
     mlkem768: &LibcruxMlKem768,
-    p256_sha256: &LibcruxP256,
+    p384_sha384: &RustCryptoP384,
 };
 
 /// SHA-256, libcrux's.
@@ -454,25 +453,18 @@ impl MlKem768 for LibcruxMlKem768 {
     }
 }
 
-/// ECDSA P-256 verification, libcrux's.
+/// RustCrypto ECDSA P-384 verification over SHA-384.
 #[derive(Debug)]
-struct LibcruxP256;
+struct RustCryptoP384;
 
-impl VerifyP256 for LibcruxP256 {
+impl VerifyP384 for RustCryptoP384 {
     fn verify(&self, public: &[u8], message: &[u8], signature: &[u8]) -> Result<(), BadSignature> {
-        // Only the uncompressed form a certificate carries.
-        if public.len() != 65 {
+        use p384::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
+        if public.len() != 97 || public.first() != Some(&4) {
             return Err(BadSignature);
         }
-        let public = libcrux_ecdsa::p256::PublicKey::try_from(public).map_err(|_| BadSignature)?;
-        let signature =
-            libcrux_ecdsa::p256::Signature::from_der(signature).map_err(|_| BadSignature)?;
-        libcrux_ecdsa::p256::verify(
-            libcrux_sha2::Algorithm::Sha256,
-            message,
-            &signature,
-            &public,
-        )
-        .map_err(|_| BadSignature)
+        let key = VerifyingKey::from_sec1_bytes(public).map_err(|_| BadSignature)?;
+        let signature = Signature::from_der(signature).map_err(|_| BadSignature)?;
+        key.verify(message, &signature).map_err(|_| BadSignature)
     }
 }

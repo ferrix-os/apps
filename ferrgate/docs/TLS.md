@@ -8,11 +8,11 @@ READMEs and the papers named; claims marked *(from memory)* were not re-read for
 
 | Layer | Met by |
 |---|---|
-| (1) Formally verified primitives where they exist | provider A (§3.2): libcrux's HACL*-derived X25519, Ed25519, ChaCha20-Poly1305, SHA-2, HMAC/HKDF, P-256 ECDSA, and its hax/F*-verified ML-KEM; provider B (§3.3): graviola's HOL Light-proven s2n-bignum arithmetic and curve25519's fiat-crypto field arithmetic |
-| (2) Minimal TLS surface | §2: TLS 1.3 only, two suites (three optional), three groups, no resumption, no 0-RTT, no renegotiation (absent from 1.3), no compression (absent from 1.3), no certificate compression |
+| (1) Formally verified primitives where they exist | provider A (§3.2): libcrux's HACL*-derived X25519, Ed25519, ChaCha20-Poly1305, SHA-2, HMAC/HKDF, and its hax/F*-verified ML-KEM; provider B (§3.3): graviola's HOL Light-proven s2n-bignum arithmetic and curve25519's fiat-crypto field arithmetic |
+| (2) Minimal TLS surface | §2: TLS 1.3 only, two suites, one group, no resumption, no 0-RTT, no renegotiation (absent from 1.3), no compression (absent from 1.3), no certificate compression |
 | (3) Isolation so a break yields nothing | private keys in `fg-keys`, which signs one purpose per key (§5); TLS in `fg-tls`/`fg-quic`, which hold traffic keys only (`PROCESSES.md`, THREAT-MODEL §6) |
 | (4) Crypto agility | §3.1: one small interface, two providers compiled in, chosen by configuration, each held to the same known-answer and cross tests |
-| (5) Hybrid post-quantum key exchange | §2.2: X25519MLKEM768 first, required by default |
+| (5) Hybrid post-quantum key exchange | §2.2: X25519MLKEM768 required |
 | (6) Pinned, vendored, built from source | `DEPENDENCIES.md` §5 |
 
 ## 2. The TLS profile
@@ -22,40 +22,48 @@ READMEs and the papers named; claims marked *(from memory)* were not re-read for
 * **TLS 1.3 only** (RFC 8446). rustls is built without its `tls12` feature, and the build checks
   the feature is off in the resolved graph, since Cargo's feature unification can turn it back on
   from another crate (rustls's documentation warns of this).
-* **Cipher suites**: `TLS_AES_128_GCM_SHA256` and `TLS_CHACHA20_POLY1305_SHA256`, server
-  preference choosing ChaCha20-Poly1305 on processors without AES instructions.
-  `TLS_AES_256_GCM_SHA384` is available by configuration for a policy that names it. That is the
-  "two or three suites".
+* **Cipher suites**. The server offers `TLS_CHACHA20_POLY1305_SHA256` first,
+  followed by `TLS_AES_128_GCM_SHA256`. Both use SHA-256 for the transcript.
 * **Record padding** (RFC 8446 §5.4): off by default, configurable per route (`tls.pad_records`),
   as a length-hiding aid with the limits of `ROUTING.md` §9.
 
 ### 2.2 Key exchange
 
-| Group | Codepoint (from memory) | Default |
-|---|---|---|
-| `X25519MLKEM768` (the hybrid of `draft-ietf-tls-ecdhe-mlkem`) | 0x11EC | **first** |
-| `X25519` | 0x001D | only when `tls.post_quantum = "preferred"` |
-| `secp256r1` | 0x0017 | only for a listener that names it, for old clients |
-
-`tls.post_quantum = "required"` (the default) refuses a client that offers no hybrid group with
-`handshake_failure`; current browsers offer X25519MLKEM768 *(from memory: Chrome since 131,
-Firefox since 132)*, and rustls's own default list starts with it. `"preferred"` accepts X25519
-alone for older clients and counts them in a metric. Which default ships is the customer's
-decision D-4: "required" is the stronger claim against harvest-now-decrypt-later (T4) and refuses
-some clients. The hybrid's shared secret is the concatenation the draft defines (ML-KEM's first,
-then X25519's, for this group, *from memory*: the provider's tests pin it to the draft's vectors).
+Ferrgate requires TLS 1.3 and `X25519MLKEM768` (D-4). The hybrid combines
+ML-KEM-768 and X25519 as specified by [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html).
+The key exchange and the record ciphers do not depend on the certificate curve.
 
 ### 2.3 Signatures
 
-* **Server certificates**: ECDSA P-256 with SHA-256 (`ecdsa_secp256r1_sha256`) by default:
-  what public CAs issue and browsers accept for ECDSA; Ed25519 for private PKIs (browsers do
-  not accept Ed25519 server certificates, *from memory*). **No RSA private keys**: an imported RSA
-  certificate is refused by the validator (D-5), which keeps RSA signing, and its padding and
-  timing history (RUSTSEC-2023-0071 in RustCrypto's `rsa`), out of ferrgate.
-* **Verification** (client certificates, upstream certificates, the ACME CA): ECDSA P-256 and
-  P-384, Ed25519, and RSA-PSS and RSA PKCS#1 v1.5 signatures with keys of 2,048 to 4,096 bits,
-  since much of the world's PKI is RSA. Verification handles no secret, so RSA's timing problem
-  does not arise there.
+The server accepts only ECDSA P-384 with SHA-384
+(`ecdsa_secp384r1_sha384`, D-5 revised 2026-12-13). The key holder uses
+RustCrypto for randomized ECDSA. The holder builds the CSR and the TLS
+CertificateVerify message itself. The TLS channel still carries a transcript
+hash of the negotiated cipher suite, which can be 32 bytes even with P-384.
+The 120-byte uncompressed SubjectPublicKeyInfo and the DER signature of at
+most 104 bytes fit the existing 128-byte response body.
+
+#### Migration from P-256
+
+1. Preserve the running image and its TPM state as a pair. Stage a separate
+   VM with fresh TPM state. An existing 32-byte slot or P-256 PKCS#8 key
+   fails closed. The new holder never overwrites a populated slot.
+2. Configure the production host names before the sealing boot. An empty
+   slot gets a fresh 48-byte scalar derived from both entropy sources.
+   Retrieve the public CSR from the guest log. Verify the CSR signature,
+   names and SHA-256 digest of the DER public key against the boot log.
+3. Issue a new certificate from that CSR, verify its chain and compare its
+   public key with the CSR. Install the public chain leaf first, approve
+   the updated image for that TPM and reboot with the staged TPM state.
+   The checked-in test chain cannot authenticate a newly generated key.
+4. Test hostname verification with OpenSSL using `-groups X25519MLKEM768`
+   and `-sigalgs ecdsa_secp384r1_sha384`. Confirm that a P-256-only offer
+   fails. Switch the relay only after the staged guest serves HTTPS.
+   Restore the previous VM and TPM pair together if rollback is needed.
+
+Run `cargo test --locked --offline -p ferrgate-tls --test openssl -- --nocapture`
+with OpenSSL 3.5 or later for the CSR, issuance, restart and handshake test.
+It uses an in-memory TPM and a disposable test issuer.
 
 ### 2.4 Extensions and features
 
@@ -95,8 +103,8 @@ primitive:
 | `Aead` | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305: seal, open in place |
 | `Hash`, `Hmac`, `Hkdf` | SHA-256, SHA-384; HMAC; HKDF extract and expand |
 | `Kem` | X25519; ML-KEM-768; the X25519MLKEM768 hybrid built from the two in our code, to the draft |
-| `Verify` | ECDSA P-256 and P-384, Ed25519, RSA-PSS and PKCS#1 v1.5 |
-| `Sign` | ECDSA P-256, Ed25519: **only `fg-keys` links it** |
+| `Verify` | ECDSA P-384 with SHA-384 |
+| `Sign` | ECDSA P-384 with SHA-384 in `fg-keys` |
 | `HeaderProtect` | QUIC header protection: AES-ECB-128 block and ChaCha20 (RFC 9001 §5.4) |
 | `Random` | `RANDOM_FILL`, the kernel's generator alone: no user-space seeding, no fallback, a failed read fails the operation (`lode-net`'s rule, LOGGING.md, "TLS and lode-receive") |
 
@@ -122,7 +130,7 @@ crates.io say on 2026-12-10:
 | Ed25519 | `libcrux-ed25519` 0.0.12 | the same |
 | ChaCha20-Poly1305 | `libcrux-chacha20poly1305` 0.0.12 | the same |
 | SHA-2, HMAC, HKDF | `libcrux-sha2`, `-hmac`, `-hkdf` 0.0.11 | the same (zeroisation added by hand is outside the proofs) |
-| P-256 ECDSA | `libcrux-ecdsa` 0.0.11 | the same |
+| P-384 ECDSA | RustCrypto `p384` 0.14.0 | Tested with an independent known answer and OpenSSL interoperability. No formal verification claimed. |
 | ML-KEM-768 | `libcrux-ml-kem` 0.0.13 | hax → F*: the portable and AVX2 arithmetic, NTT and serialisation; **the AArch64 Neon path is unverified**, and parts of the generic code are not proved panic-free (its `verification_status.md`) |
 | AES-GCM | `libcrux-aes` | **not verified** ("pre-verification") |
 
@@ -243,7 +251,7 @@ proof yet.
 
 If the customer wants a TLS 1.3 implementation under Ferrix's own review, the right shape is a
 second implementation behind the same `fg-tls` interface, written from RFC 8446 alone for the
-narrow profile of §2 (server side, no resumption, three groups, two suites), fuzzed differentially
+narrow profile of §2 (server side, no resumption, one group, two suites), fuzzed differentially
 against rustls on every input, and selectable per isolation group. That is N-version
 programming: a bug in one is caught by the other's disagreement in testing, and a deployment can
 run the two on different groups. It is about 60 points (`PHASES.md`), and it is a decision (D-2),
@@ -324,7 +332,7 @@ signatures only through `fg-keys`.
 
 ### 7.2 Flow
 
-1. **Account**: `GENERATE(acme-account, P-256)` in `fg-keys`; `newAccount` with
+1. **Account**: `GENERATE(acme-account, P-384)` in `fg-keys`; `newAccount` with
    `termsOfServiceAgreed` only if the configuration says the operator agreed; External Account
    Binding (RFC 8555 §7.3.4) when the CA needs it, its MAC key a file in `fg-keys`'s import
    directory (a MAC is a signing purpose of its own, `acme-eab`).
@@ -338,7 +346,7 @@ signatures only through `fg-keys`.
    the `acmeIdentifier` extension; `fg-acme` pushes `{name → chain, key id}` to the group's
    `fg-tls` shards, which answer a ClientHello offering exactly `acme-tls/1` for that name with it,
    complete the handshake, and close.
-5. **Finalise**: `GENERATE(tls13-server, P-256)` (or reuse by policy), CSR built by `fg-keys`,
+5. **Finalise**: `GENERATE(tls13-server, P-384)` (or reuse by policy), CSR built by `fg-keys`,
    finalise, download the chain, check it as §6 does, store it in `acme/`, hand it to `fg-super`
    for a new plan generation.
 6. **Renewal**: at the time the CA's renewal information says (ACME Renewal Information,

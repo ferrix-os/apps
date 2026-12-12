@@ -5,6 +5,11 @@ licences and advisories were read on 2026-12-10 from the crates.io API, the Rust
 database (its repository's head that day), OSV, and the projects' READMEs; entries marked
 *(not checked)* were not, and P0.6 checks them before anything depends on them.
 
+The 2026-12-13 D-5 revision uses RustCrypto `p384` 0.14.0 with default
+features disabled and `ecdsa` enabled. The lockfile and vendored sources
+pin its transitive dependencies. This replaces libcrux ECDSA for both the
+holder and verifier. See [the TLS profile](TLS.md#23-signatures).
+
 ## 1. The policy it starts from
 
 `deny.toml` keeps the tree's dependency budget "deliberately near zero" ("code that runs in ring 0
@@ -35,7 +40,7 @@ None of it is in the certified item, and none of the outside crates may enter th
 | `rustls` | 0.23.48 (2026-12-03) | Apache-2.0 OR ISC OR MIT | `fg-tls`, `fg-quic`, `fg-proxy`, `fg-acme` | TLS 1.3 state machine and record layer, `tls12` off | Cure53 2020 (with webpki and ring); OSS-Fuzz; `forbid(unsafe_code)`; no formal verification | RUSTSEC-2024-0336, -2024-0399, -2026-0285, -0346, -0347, -0348, -0349 (`TLS.md` §4.2) | yes, with `alloc`; unbuffered API |
 | `rustls-pki-types` | 1.16.0 | MIT OR Apache-2.0 | with rustls | key and certificate types | — | none found | yes |
 | `rustls-webpki` | 0.103.17 (2026-11-12) | ISC | `fg-tls`, `fg-proxy`, `fg-acme`, `fg-config` | X.509 path validation, CRLs | Cure53 2020 (as webpki); fuzzed | RUSTSEC-2023-0053, -2026-0049, -0098, -0099, -0104, -0382 (accepted distrusted intermediates) | yes, `alloc` optional |
-| `libcrux-curve25519`, `-ed25519`, `-chacha20poly1305`, `-sha2`, `-hmac`, `-hkdf`, `-ecdsa` | 0.0.11-0.0.12 (2026-12-09) | Apache-2.0 | provider A | primitives | HACL* (F*) via C to safe Rust; "top-level Rust APIs ... may not be verified"; no independent audit found; ePrint 2026/192's findings in the family | the family's: RUSTSEC-2025-0133 and others (`TLS.md` §3.2) | yes (`hkdf`, `ecdsa` need an allocator) |
+| `libcrux-curve25519`, `-ed25519`, `-chacha20poly1305`, `-sha2`, `-hmac`, `-hkdf` | 0.0.11-0.0.12 (2026-12-09) | Apache-2.0 | provider A | primitives | HACL* (F*) via C to safe Rust; "top-level Rust APIs ... may not be verified"; no independent audit found; ePrint 2026/192's findings in the family | the family's: RUSTSEC-2025-0133 and others (`TLS.md` §3.2) | yes (`hkdf` needs an allocator) |
 | `libcrux-ml-kem` | 0.0.13 (2026-12-09) | Apache-2.0 | provider A | ML-KEM-768 | hax → F*: portable and AVX2 verified, Neon not | as above | yes |
 | `graviola` | 0.4.6 (2026-12-04) | *(not checked)* | provider B | P-256, P-384, ML-KEM-768, AES-GCM | s2n-bignum assembly proven in HOL Light, full assurance on x86-64 with AVX2/ADX/BMI2 and on AArch64 | none found | *(not checked)* |
 | `curve25519-dalek` (fiat backend), `x25519-dalek`, `ed25519-dalek` | 5.1.0 (2026-11-29); 3.0.0 (2026-07-06) | BSD-3-Clause | provider B | X25519, Ed25519 | field arithmetic from fiat-crypto (Coq); partial Verus and Lean efforts exist (not relied on) | RUSTSEC-2024-0344, -2026-0620 (AVX-512 backend, not used), -2022-0093 (ed25519) | yes |
@@ -177,4 +182,5 @@ a patched crate so its package id changes, is open.
 
 | Crate | Patch | Why |
 |---|---|---|
+| `num-traits` 0.2.19 | Declare `has_total_cmp` directly and drop the `autocfg` build dependency. | All supported Rust toolchains provide `f64::total_cmp`. Vendored build scripts may not launch compiler probes. |
 | `libcrux-chacha20poly1305` 0.0.12 | adds `pub fn chacha20_block(key, nonce, counter) -> [u8; 64]` to `src/lib.rs`: one block of the crate's own HACL* ChaCha20, which it keeps `pub(crate)` inside a private `mod hacl` (11 lines, no change to existing code) | QUIC header protection with ChaCha20 (RFC 9001 §5.4.4) needs the bare cipher at a chosen counter and nonce, which the AEAD's API cannot give; the patch keeps the primitive provider A's verified one rather than adding a second ChaCha20 crate (d12h, 2026-12-12) |

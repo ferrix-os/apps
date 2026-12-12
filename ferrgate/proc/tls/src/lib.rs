@@ -7,13 +7,13 @@
 //! This crate is the process's logic, `no_std` and host-tested:
 //!
 //! * [`server_config`]: the profile of TLS.md §2 as rustls's `ServerConfig`:
-//!   TLS 1.3 only, `X25519MLKEM768` only (D-4), ECDSA P-256 only (D-5),
+//!   TLS 1.3 only, `X25519MLKEM768` only (D-4), ECDSA P-384 only (D-5),
 //!   strict SNI, ALPN from the listener's protocols ([`alpn_offer`]: `h2`
 //!   first, then `http/1.1`; one the client offers none of is
 //!   `no_application_protocol`), no tickets, no
 //!   resumption, no 0-RTT, no certificate compression, no client
 //!   authentication. The certificate chain is checked at setup: its leaf's
-//!   key must be a P-256 key (an RSA leaf is refused by name) and must be the
+//!   key must be a P-384 key (an RSA leaf is refused by name) and must be the
 //!   key holder's key for the configured id.
 //! * [`signer`]: the key as rustls sees it, a [`signer::RemoteKey`] whose
 //!   signatures come from `fg-keys`: only a transcript hash crosses.
@@ -108,8 +108,8 @@ pub enum SetupError {
     BadCertificate,
     /// The leaf's key is RSA: ferrgate serves none (D-5).
     RsaCertificate,
-    /// The leaf's key is not a P-256 key (D-5).
-    NotP256Certificate,
+    /// The leaf's key is not a P-384 key (D-5).
+    NotP384Certificate,
     /// The leaf's key is not the key holder's key of that id.
     KeyMismatch,
     /// The key holder refused to name the key.
@@ -153,7 +153,7 @@ pub fn server_config(
     }
     let parsed = ParsedCertificate::try_from(leaf).map_err(|_| SetupError::BadCertificate)?;
     let spki = parsed.subject_public_key_info();
-    if ferrgate_keyproto::p256_point_of_spki(spki.as_ref()).is_none() {
+    if ferrgate_keyproto::p384_point_of_spki(spki.as_ref()).is_none() {
         let named_rsa = [RSA_OID, RSA_PSS_OID].iter().any(|oid| {
             spki.as_ref()
                 .windows(oid.len())
@@ -162,7 +162,7 @@ pub fn server_config(
         return Err(if named_rsa {
             SetupError::RsaCertificate
         } else {
-            SetupError::NotP256Certificate
+            SetupError::NotP384Certificate
         });
     }
     let key = signer::RemoteKey::connect(channel, site.key)?;

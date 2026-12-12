@@ -1,6 +1,6 @@
 //! The test client's TLS 1.3: a rustls client over the unbuffered API, the
 //! server's leaf pinned (the test chain's), its CertificateVerify checked
-//! with provider A's ECDSA P-256. Adapted from d11t's `fg-tls-selftest`
+//! with provider A's ECDSA P-384. Adapted from d11t's `fg-tls-selftest`
 //! client (`tests/guest-tls`), for a client that runs over its own TCP.
 
 use alloc::format;

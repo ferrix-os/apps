@@ -57,7 +57,7 @@ migration off, 0-RTT never; QPACK with no dynamic table; WebSockets parsed both 
 checks; WebTransport over HTTP/3 and HTTP/2 at a draft version the customer picks (D-12).
 
 **TLS and crypto** (TLS.md). TLS 1.3 only, ChaCha20-Poly1305 and AES-128-GCM, X25519MLKEM768
-required by default, ECDSA P-256 server keys, no tickets, no 0-RTT, no certificate compression,
+required by default, ECDSA P-384 server keys, no tickets, no 0-RTT, no certificate compression,
 strict SNI. **The TLS 1.3 state machine is rustls's** (pinned, vendored, `no_std`,
 `forbid(unsafe_code)`, `tls12` compiled out), not ours: a new implementation would be ten thousand
 unreviewed lines whose bugs only attackers would look for, which is obscurity; rustls's advisories
@@ -123,7 +123,7 @@ more, the platform 86 more. All guesses. Our own TLS state machine, later: 60.
 ## 3. The decisions only the customer can make
 
 **Decided by the customer, 2026-12-11, and the MVP started** (PHASES.md §3.0): D-2 (rustls on
-provider A), D-4 (X25519MLKEM768 required), D-5 (ECDSA P-256 only); Ferrix's ND-1 (steered ports),
+provider A), D-4 (X25519MLKEM768 required), D-5 (ECDSA P-384 only); Ferrix's ND-1 (steered ports),
 ND-1b (DHCP, not a static address), ND-2 (`app.toml`), ND-7 (vendored, no network fetch at build),
 ND-10 ((a) the key store now, (e) firmware or TPM sealing later). The consultant has ruled ND-3, ND-4,
 ND-5 and ND-9 (ledger 11563).
