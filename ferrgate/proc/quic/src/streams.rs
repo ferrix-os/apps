@@ -23,6 +23,7 @@ pub(super) struct Streams {
     pub(super) finished: BTreeMap<u64, u64>,
     consumed: u64,
     pub(super) errors: u64,
+    pub(super) detail: [u64; 4],
     requests: BTreeMap<u64, Request>,
     inbound: BTreeMap<u64, Inbound>,
     critical: CriticalStreams,
@@ -170,6 +171,15 @@ impl Streams {
             .buffer
             .highest();
         self.finished.insert(id, size);
+        let status = response.status;
+        for (total, matches) in self.detail.iter_mut().zip([
+            (400..500).contains(&status),
+            status == 404,
+            status == 500,
+            status == 503,
+        ]) {
+            *total = total.saturating_add(u64::from(matches));
+        }
         self.errors += u64::from(response.status >= 400);
         self.consumed += size;
         // Eight active request windows plus three critical streams remain

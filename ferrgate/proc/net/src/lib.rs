@@ -676,6 +676,19 @@ impl Net {
         self.refused
     }
 
+    /// Components of the legacy no_socket counter.
+    #[must_use]
+    pub fn unmatched_reasons(&self) -> [u64; 6] {
+        let c = self.stack.counters();
+        [
+            c.tcp_unmatched,
+            c.tcp_backlog,
+            c.tcp_charge,
+            c.udp_unbound,
+            c.icmp_unmatched,
+            c.other_protocol,
+        ]
+    }
     /// Receive drops by reason, excluding driver queues.
     #[must_use]
     pub fn packet_drops(&self) -> [u64; 3] {

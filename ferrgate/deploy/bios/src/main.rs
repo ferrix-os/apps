@@ -168,6 +168,7 @@ fn run(link: &Wire) -> Result<(), i32> {
     let mut packets = ferrix_netring::batch::Batch::default();
     let mut served = 0u64;
     let mut failed = 0u64;
+    let mut detail = [0u64; 4];
     let mut sweep = 0;
     use ferrgate_http::{Route, Target};
     let domain = [String::from("live.ferrix-os.org")];
@@ -277,11 +278,16 @@ fn run(link: &Wire) -> Result<(), i32> {
         public.counters.refused = net.refused();
         public.counters.replies = served;
         public.counters.failed = failed;
+        public.counters.detail = detail;
+        public.counters.reasons = net.unmatched_reasons();
         public.counters.drops = net.packet_drops();
         if let Some(q) = &quic {
             public.counters.quic = [q.received, q.sent, q.replies];
             public.counters.replies += q.replies;
             public.counters.failed += q.failed;
+            for (sum, n) in public.counters.detail.iter_mut().zip(q.detail) {
+                *sum = sum.saturating_add(n);
+            }
         }
         let site = Site {
             files: &public,
@@ -300,6 +306,9 @@ fn run(link: &Wire) -> Result<(), i32> {
         clients.retain(|&id, c| {
             let keep = c.step(&mut net, id, &site, t, &date);
             let [good, bad] = c.http.take_results();
+            for (sum, n) in detail.iter_mut().zip(c.http.take_detail()) {
+                *sum = sum.saturating_add(n);
+            }
             served = served.saturating_add(good).saturating_add(bad);
             failed = failed.saturating_add(bad);
             if keep {
@@ -369,7 +378,21 @@ fn run(link: &Wire) -> Result<(), i32> {
             }
         }
         if !sent {
-            idle(link, 5_000_000);
+            // Incoming frames wake the channel. Bound idle waits by the next
+            // TCP timer, telemetry read, client sweep and report deadline.
+            let deadline = net
+                .poll_at()
+                .unwrap_or(u64::MAX)
+                .min(sample_check)
+                .min(sweep)
+                .min(next);
+            let remaining = deadline.saturating_mul(1_000_000).saturating_sub(now());
+            let cap = if clients.is_empty() {
+                50_000_000
+            } else {
+                5_000_000
+            };
+            idle(link, remaining.clamp(100_000, cap));
         }
     }
 }

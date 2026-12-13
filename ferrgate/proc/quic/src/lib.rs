@@ -148,6 +148,10 @@ impl Connection {
     pub fn failed_replies(&self) -> u64 {
         self.streams.errors
     }
+    /// Drain counts for 4xx, 404, 500 and 503.
+    pub fn take_detail(&mut self) -> [u64; 4] {
+        core::mem::take(&mut self.streams.detail)
+    }
     fn space(&mut self, level: Level) -> &mut Space {
         match level {
             Level::Initial => &mut self.initial,

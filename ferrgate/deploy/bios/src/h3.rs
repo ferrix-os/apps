@@ -22,6 +22,7 @@ pub struct H3 {
     pub errors: u64,
     pub replies: u64,
     pub failed: u64,
+    pub detail: [u64; 4],
 }
 impl H3 {
     pub fn new(mut config: Arc<rustls::ServerConfig>) -> Result<Self, i32> {
@@ -46,6 +47,7 @@ impl H3 {
             errors: 0,
             replies: 0,
             failed: 0,
+            detail: [0; 4],
         })
     }
     pub fn step(
@@ -115,6 +117,9 @@ impl H3 {
                     Ok(out) => {
                         self.replies += conn.replies().saturating_sub(old) as u64;
                         self.failed += conn.failed_replies().saturating_sub(failed);
+                        for (sum, n) in self.detail.iter_mut().zip(conn.take_detail()) {
+                            *sum = sum.saturating_add(n);
+                        }
                         frames = out;
                         self.peers.insert(
                             peer,

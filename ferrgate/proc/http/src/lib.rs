@@ -149,6 +149,7 @@ pub struct Connection {
     answered: u32,
     request_limit: u32,
     results: [u64; 2],
+    detail: [u64; 4],
     closed: bool,
     /// A proxied request waiting for the rest of its body.
     pending: Option<Pending>,
@@ -200,6 +201,7 @@ impl Connection {
             parser: RequestParser::new(options),
             answered: 0,
             results: [0; 2],
+            detail: [0; 4],
             closed: false,
             pending: None,
             awaiting: None,
@@ -208,6 +210,10 @@ impl Connection {
         }
     }
 
+    /// Drain counts for 4xx, 404, 500 and 503.
+    pub fn take_detail(&mut self) -> [u64; 4] {
+        core::mem::take(&mut self.detail)
+    }
     /// Completed final responses, split at status 400.
     pub fn take_results(&mut self) -> [u64; 2] {
         core::mem::take(&mut self.results)
@@ -317,6 +323,15 @@ impl Connection {
                 };
                 let written = write_ready(&ready, date, persist, out);
                 if written.is_ok() && ready.response.status >= 200 {
+                    let status = ready.response.status;
+                    for (total, matches) in self.detail.iter_mut().zip([
+                        (400..500).contains(&status),
+                        status == 404,
+                        status == 500,
+                        status == 503,
+                    ]) {
+                        *total = total.saturating_add(u64::from(matches));
+                    }
                     if let Some(slot) = self
                         .results
                         .get_mut(usize::from(ready.response.status >= 400))
