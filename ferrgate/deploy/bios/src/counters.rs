@@ -17,7 +17,7 @@ pub struct Counters {
     pub drops: [u64; 3],
     pub driver_drops: u64,
     pub tx_drops: u64,
-    pub sample: [u8; 33 * 8],
+    pub sample: [u8; 34 * 8],
 }
 impl Default for Counters {
     fn default() -> Self {
@@ -37,14 +37,14 @@ impl Default for Counters {
             drops: [0; 3],
             driver_drops: 0,
             tx_drops: 0,
-            sample: [0; 33 * 8],
+            sample: [0; 34 * 8],
         }
     }
 }
 impl Counters {
     pub fn render(&self, now: u64) -> Option<String> {
         let c = self;
-        let mut w = [0u64; 33];
+        let mut w = [0u64; 34];
         for (v, b) in w.iter_mut().zip(c.sample.chunks_exact(8)) {
             let Ok(bytes) = b.try_into() else {
                 return None;
@@ -79,7 +79,7 @@ impl Counters {
             concat!(
                 r#"{{"uptime":{},"sampled":{},"managedKiB":{},"freeKiB":{},"cpuBp":{},"switches":{},"#,
                 r#""rx":{},"tx":{},"rxFrames":{},"txFrames":{},"open":{},"refused":{},"replies":{},"quicRx":{},"quicTx":{},"h3Replies":{},"#,
-                r#""logResets":{},"logDropped":{},"kernelMs":{},"peakKiB":{},"success":{},"failure":{},"services":{{{}}},"#,
+                r#""logResets":{},"serialDrops":{},"logDropped":{},"kernelMs":{},"peakKiB":{},"success":{},"failure":{},"services":{{{}}},"#,
                 r#""programFrameRefusals":{},"quotaRefusals":{{"memory":{},"objects":{},"tasks":{},"kernel":{},"tables":{}}},"#,
                 r#""httpErrors":{{"client":{},"server":{},"s404":{},"s500":{},"s503":{}}},"#,
                 r#""unmatched":{{"tcp":{},"backlog":{},"charge":{},"udp":{},"icmp":{},"protocol":{}}},"#,
@@ -102,6 +102,7 @@ impl Counters {
             c.quic[1],
             c.quic[2],
             w[32],
+            w[33],
             c.log_lost,
             now,
             peak * 4,

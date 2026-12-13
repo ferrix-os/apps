@@ -4,7 +4,7 @@ The `--linuxless-web` build packages `net`, `web`, `signer` and `fg-lode` togeth
 
 ## Collect the stream
 
-Capture the guest console on a trusted host. With QEMU, set its existing serial destination to `-serial file:/private/path/boot.log` at launch. Use a directory restricted to the operator. With a hosted VM, use its private serial console capture. The kernel also has local console output. Access to that console gives access to logs.
+Capture the guest console on a trusted host. With QEMU, set its existing serial destination to `-serial file:/private/path/boot.log` at launch. Use a directory restricted to the operator. With a hosted VM, use its private serial console capture. Lode records go only to the serial transmit queue. Keep serial access private. The framebuffer and kernel history omit these records.
 
 From the capture directory, follow Lode JSON records with
 
@@ -34,6 +34,6 @@ The native receiver uses `ferrix-lode-core` records and its JSON formatter. The 
 
 The supervisor hands web a write-only channel tagged `FX-LODE1`. Its peer goes to the receiver with read and wait rights. Each 32-byte `FGL1` message carries fixed numeric codes and counters. The receiver has no NIC or signing handle. A separate supervisor channel carries formatted output. The console drain accepts at most two printable records of up to 1024 bytes per 100 ms tick and excludes them from the kernel log ring.
 
-Web buffers up to 32 replies per connection dispatch. Its normal budget is 16 records per second, with the last three slots withheld from replies below 500. A separate loss summary retries after a failed send. The receiver buffers up to 64 formatted lines in addition to the bounded kernel channels. Web continues on a full pipe. On the dashboard, `logDropped` counts web-side losses since web started. It cannot detect records lost later in the receiver or by the host console. Use the HTTP counters for unsampled totals.
+Web buffers up to 32 replies per connection dispatch. Its normal budget is 16 records per second, with the last three slots withheld from replies below 500. A separate loss summary retries after a failed send. The receiver buffers up to 64 formatted lines in addition to the bounded kernel channels. Web continues on a full pipe. On the dashboard, `logDropped` counts web-side losses since web started. It cannot detect records lost later in the receiver or by the host console. The separate `serialDrops` counter counts whole records rejected at serial enqueue since boot, including when interrupt-driven serial output is unavailable. Neither counter detects loss downstream of the guest. Use the HTTP counters for unsampled totals. Upgrade kernel and apps together because the sample grew from 33 to 34 words.
 
 The supervisor replaces both channels after receiver exit, a malformed channel head or web replacement. It waits five seconds and limits launch attempts to three per minute. `logResets` counts retired generations since boot. Queued records can be lost at each reset, and this counter cannot tell how many were lost. Check the Lode row for uptime and restarts. If records stop, inspect the console for receiver errors, compare web and Lode uptimes, and check loss counts before interpreting silence as a lack of traffic.

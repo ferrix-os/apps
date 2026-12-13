@@ -276,7 +276,7 @@ fn run(link: &Wire) -> Result<(), i32> {
         if t >= sample_check {
             sample_check = t.saturating_add(if events.is_some() { 1000 } else { 50 });
             for _ in 0..8 {
-                let mut sample = [0; 33 * 8];
+                let mut sample = [0; 34 * 8];
                 let mut slot = [Handle::INVALID];
                 match report.read(&mut sample, &mut slot) {
                     Ok(m) if m.handles == 1 => {
