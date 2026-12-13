@@ -26,7 +26,7 @@ The native receiver uses `ferrix-lode-core` records and its JSON formatter. The 
 
 - `ferrgate.access` records a prepared HTTP/1 or HTTP/3 reply. `FG_STATUS` is the final code. Delivery to the client can still fail. Gateway-generated replies do not reach the guest.
 - `FG_METHOD` distinguishes GET, HEAD, other and unknown. `FG_ROUTER` is a fixed category derived from the first canonical path segment. It distinguishes root, static, metrics, health, control, other and unknown. Raw URLs, query strings, peer addresses, headers, bodies and key material never enter this format.
-- `ferrgate.ops` reports web startup, TLS and QUIC failures, lost records and packet discard deltas. Group by `FG_REASON` and sum `FG_COUNT`. A backlog or allocation refusal warrants investigation separately from unmatched TCP or unbound UDP. Packets may arrive without any HTTP request.
+- `ferrgate.ops` reports logger attachment, TLS and QUIC failures, lost records and packet discard deltas. Group by `FG_REASON` and sum `FG_COUNT`. A backlog or allocation refusal warrants investigation separately from unmatched TCP or unbound UDP. Packets may arrive without any HTTP request.
 - `FG_CHANNEL` names the configured input. Only `_FERRIX_PROCESS` and `_FERRIX_JOB` come from kernel sender metadata. Normal QUIC closes and stream cancellations have separate reason codes.
 - `FG_MONOTONIC_US` is the producer timestamp in microseconds since guest boot. Lode stamps receipt separately. Sequence numbers restart with the receiver. This version does not measure individual request duration or assign distributed trace IDs.
 

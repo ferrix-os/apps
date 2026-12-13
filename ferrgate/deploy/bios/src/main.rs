@@ -279,7 +279,12 @@ fn run(link: &Wire) -> Result<(), i32> {
                     }
                     Ok(m) if m.bytes == sample.len() => public.counters.sample = sample,
                     Err(ReadError::Failed(Error::ShouldWait)) => break,
-                    _ => return Err(22),
+                    // A failed handle delivery can leave the message queued.
+                    // Retry at most once per second while HTTP keeps running.
+                    _ => {
+                        sample_check = t.saturating_add(1000);
+                        break;
+                    }
                 }
             }
         }

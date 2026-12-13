@@ -48,7 +48,7 @@ pub fn decode(data: &[u8; 32]) -> Option<Fields> {
         "udp_unbound",
         "icmp",
         "protocol",
-        "web_start",
+        "logger_attached",
         "malformed",
         "not_ours",
         "driver_queue",
