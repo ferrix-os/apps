@@ -160,9 +160,16 @@ rustls's QUIC handshake driver (`quic::ServerConnection`) exists only with its `
 incremental decoder and checks for the two instruction streams at zero capacity. `fg_qpack`
 checks split inputs, the size limit and round trips. `lib/http3` handles stream types, control
 frames and SETTINGS, validates request and response fields and body lengths, and writes frame
-headers. `fg_h3_frames` checks split inputs. HTTP/3 stays disabled.
+headers. `fg_h3_frames` checks split inputs.
 
-**Left for A8:** the QUIC transport crate (D-3), the HTTP/3 codec over the exchange, `fg-quic` itself, `fg-net`'s UDP listeners
+The request codec in `proc/http/src/h3.rs` validates FIN before routing a request. It keeps
+the full QUIC stream ID separate from the internal proxy key. It checks request DATA and
+trailers and builds response HEADERS and an optional DATA prefix, leaving the body to
+the transport for flow-controlled writes. The host test in `proc/tls/tests/quic.rs`
+completes a rustls QUIC handshake with the P-384 key holder. Neither of these tests
+sends a QUIC datagram over a native listener. HTTP/3 stays disabled.
+
+**Left for A8:** the QUIC transport crate (D-3), the connection driver, `fg-quic` itself, `fg-net`'s UDP listeners
 and its routing by connection id (PROCESSES.md §5.3), UDP 443 in `app.toml`'s ports, `Alt-Svc`,
 turning `h3` on, the app test `h3`. **Ferrix's side:** UDP sockets, `netd`'s UDP steering, the
 manifest's UDP ports, timers and the random fill exist; `ferrix-net` sends every IPv4 datagram
