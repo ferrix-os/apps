@@ -223,6 +223,12 @@ impl Streams {
         Ok(update)
     }
 
+    /// Remaining connection-level send credit, independent of stream windows.
+    #[must_use]
+    pub fn connection_credit(&self) -> u32 {
+        self.send
+    }
+
     /// Return the maximum DATA payload allowed in both outgoing windows.
     /// Empty END_STREAM frames need no credit.
     #[must_use]

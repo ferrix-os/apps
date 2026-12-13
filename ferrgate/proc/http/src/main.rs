@@ -227,7 +227,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         return 6;
     };
     let mut state = State {
-        endpoint: Endpoint::new(Options::default()).with_redirects(redirects),
+        endpoint: Endpoint::new(Options::default())
+            .with_redirects(redirects)
+            .with_h2(
+                config
+                    .listeners
+                    .iter()
+                    .map(|l| l.tls && l.protocols.h2)
+                    .collect(),
+                config.limits.h2_concurrent_streams,
+                config.limits.h2_connection_window,
+            ),
         peers,
         owners: BTreeMap::new(),
         buffer,
@@ -310,6 +320,28 @@ struct State {
 impl State {
     /// One turn: answers whether anything moved.
     fn turn(&mut self, site: &Site<'_>, proxy: Option<&RemoteProxy>) -> Result<bool, &'static str> {
+        let tick = self
+            .endpoint
+            .tick(now().checked_div(1_000_000).unwrap_or(0));
+        for record in tick.records {
+            if let Some(peer) = self
+                .owners
+                .get(&record.0)
+                .and_then(|at| self.peers.get_mut(*at))
+            {
+                peer.waiting.push_back(record);
+            }
+        }
+        for message in tick.control {
+            if let Message::Close { connection, .. } = message
+                && let Some(peer) = self
+                    .owners
+                    .get(&connection)
+                    .and_then(|at| self.peers.get(*at))
+            {
+                send(&peer.plain, &[message]);
+            }
+        }
         let mut moved = match proxy {
             Some(proxy) => self.answers(proxy, site)?,
             None => false,
@@ -421,9 +453,15 @@ impl State {
         };
         let mut moved = false;
         let date = date_now();
+        self.endpoint
+            .set_time(now().checked_div(1_000_000).unwrap_or(0));
         let mut incoming = peer.rings.incoming();
         let pressed = peer.rings.reader.pressed(&incoming).unwrap_or(false);
-        while let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer) {
+        // Let the outgoing ring drain before accepting a further burst
+        // of requests that would all need their responses buffered.
+        while peer.waiting.len() < 64
+            && let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer)
+        {
             moved = true;
             // A record for a connection another peer opened is not this
             // peer's to send.

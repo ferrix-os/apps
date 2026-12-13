@@ -26,6 +26,7 @@ extern crate alloc;
 
 pub mod endpoint;
 pub mod exchange;
+mod h2;
 pub mod multiplex;
 pub mod proxy_response;
 

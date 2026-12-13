@@ -1,0 +1,588 @@
+//! HTTP/2 after TLS ALPN. HPACK belongs to the connection, while request
+//! bodies, asynchronous proxy replies and stalled output belong to streams.
+use crate::{
+    After, MOST_BODY, Site, StreamId,
+    exchange::{self, Answer, Payload},
+    multiplex, proxy_response,
+};
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use ferrgate_hpack::{Decoder, Encoder, Field, FieldRef};
+use ferrgate_http1::{Framing, HttpDate, Method, RequestHead, response::Persist};
+use ferrgate_http2::{
+    ErrorCode as Code, Event, FrameReader, FrameWriter, H2Error, Kind, Limits, Meter, Scope,
+    StreamId as Id,
+    frame::DEFAULT_WINDOW,
+    streams::{Block, Streams},
+};
+
+// Cap the combined body buffers of a connection independently of the
+// number of streams. Count an output vector until its last byte is sent.
+const BUFFER_LIMIT: usize = 2 * 1024 * 1024;
+
+struct Request {
+    began: u64,
+    head: RequestHead,
+    body: Vec<u8>,
+}
+struct Pending {
+    route: usize,
+    head_only: bool,
+}
+struct Output {
+    progress: u64,
+    bytes: Vec<u8>,
+    offset: usize,
+}
+
+pub(crate) struct H2 {
+    reader: FrameReader,
+    writer: FrameWriter,
+    streams: Streams,
+    meter: Meter,
+    decoder: Decoder,
+    encoder: Encoder,
+    fields: Vec<Field>,
+    last: Id,
+    requests: BTreeMap<Id, Request>,
+    pending: BTreeMap<Id, Pending>,
+    sending: BTreeMap<Id, Output>,
+    buffered: usize,
+    flow: u32,
+    acked: bool,
+    draining: Option<u64>,
+    started: u64,
+    activity: u64,
+    headers_at: Option<u64>,
+    completed_heads: u32,
+    now: u64,
+}
+
+type Result<T> = core::result::Result<T, Fault>;
+
+struct Fault(Scope, Code);
+impl From<H2Error> for Fault {
+    fn from(error: H2Error) -> Self {
+        Self(error.scope, error.code)
+    }
+}
+impl From<ferrgate_http2::WriteError> for Fault {
+    fn from(_: ferrgate_http2::WriteError) -> Self {
+        Self(Scope::Connection, Code::INTERNAL_ERROR)
+    }
+}
+fn stream(id: Id, code: Code) -> Fault {
+    Fault(Scope::Stream(id), code)
+}
+fn compression(error: ferrgate_hpack::Error) -> Fault {
+    let code = match error.class() {
+        ferrgate_hpack::Class::HeaderListTooLarge => Code::ENHANCE_YOUR_CALM,
+        ferrgate_hpack::Class::Compression => Code::COMPRESSION_ERROR,
+    };
+    Fault(Scope::Connection, code)
+}
+
+impl H2 {
+    pub(crate) fn open(limit: u32, window: u32, now: u64, out: &mut Vec<u8>) -> Option<Self> {
+        let limits = Limits {
+            max_concurrent_streams: limit,
+            connection_window: window,
+            ..Limits::DEFAULT
+        };
+        if !limits.is_valid() || limit == 0 {
+            return None;
+        }
+        let streams = Streams::new(limit as usize, window, limits.initial_window_size).ok()?;
+        let writer = FrameWriter::new();
+        writer.settings(&limits.settings(), out);
+        if window > DEFAULT_WINDOW {
+            writer
+                .window_update(Id::ZERO, window.saturating_sub(DEFAULT_WINDOW), out)
+                .ok()?;
+        }
+        Some(Self {
+            reader: FrameReader::new(limits),
+            writer,
+            streams,
+            meter: Meter::new(limits.budgets),
+            decoder: Decoder::new(ferrgate_hpack::Limits::DEFAULT),
+            encoder: Encoder::http2(4096),
+            fields: Vec::new(),
+            last: Id::ZERO,
+            requests: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            sending: BTreeMap::new(),
+            buffered: 0,
+            flow: 0,
+            acked: false,
+            draining: None,
+            started: now,
+            activity: now,
+            headers_at: Some(now),
+            completed_heads: 0,
+            now,
+        })
+    }
+
+    fn charge(&mut self, kind: Kind) -> Result<()> {
+        self.meter
+            .charge(kind, self.now)
+            .map_err(|e| e.error().into())
+    }
+
+    fn forget(&mut self, id: Id) {
+        if let Some(req) = self.requests.remove(&id) {
+            self.buffered = self.buffered.saturating_sub(req.body.len());
+        }
+        if let Some(out) = self.sending.remove(&id) {
+            self.buffered = self.buffered.saturating_sub(out.bytes.len());
+        }
+        self.pending.remove(&id);
+    }
+
+    fn stop(&self, code: Code, out: &mut Vec<u8>) -> After {
+        let _ = self.writer.goaway(self.last, code, &[], out);
+        After::Close
+    }
+
+    fn result(&mut self, result: Result<()>, out: &mut Vec<u8>) -> After {
+        match result {
+            Err(Fault(Scope::Connection, code)) => return self.stop(code, out),
+            Err(Fault(Scope::Stream(id), code)) => {
+                if self.charge(Kind::RapidReset).is_err() {
+                    return self.stop(Code::ENHANCE_YOUR_CALM, out);
+                }
+                self.forget(id);
+                let _ = self.streams.reset(id);
+                let _ = self.writer.rst_stream(id, code, out);
+            }
+            Ok(()) => {}
+        }
+        if self.draining.is_some() && self.streams.open() == 0 {
+            return self.stop(Code::NO_ERROR, out);
+        }
+        After::Open
+    }
+
+    // Called even on turns with no input. A trickle of PINGs cannot
+    // extend a header deadline or keep an idle connection alive.
+    pub(crate) fn tick(&mut self, now: u64, out: &mut Vec<u8>) -> After {
+        self.now = now;
+        if !self.acked && now.saturating_sub(self.started) >= 10_000 {
+            return self.stop(Code::SETTINGS_TIMEOUT, out);
+        }
+        if self
+            .headers_at
+            .is_some_and(|t| now.saturating_sub(t) >= 10_000)
+            || self
+                .draining
+                .is_some_and(|t| now.saturating_sub(t) >= 30_000)
+            || (self.streams.open() == 0 && now.saturating_sub(self.activity) >= 60_000)
+        {
+            return self.stop(Code::NO_ERROR, out);
+        }
+        if self.draining.is_none() && now.saturating_sub(self.started) >= 86_400_000 {
+            self.draining = Some(now);
+            let _ = self.writer.goaway(self.last, Code::NO_ERROR, &[], out);
+        }
+
+        let mut expired = Vec::new();
+        for (&id, body) in &self.sending {
+            if now.saturating_sub(body.progress) >= 30_000 {
+                if self.streams.connection_credit() == 0 {
+                    return self.stop(Code::ENHANCE_YOUR_CALM, out);
+                }
+                expired.push(id);
+            }
+        }
+        for (&id, req) in &self.requests {
+            if now.saturating_sub(req.began) >= 60_000 {
+                expired.push(id);
+            }
+        }
+        for id in expired {
+            if self.result(Err(stream(id, Code::CANCEL)), out) == After::Close {
+                return After::Close;
+            }
+        }
+        After::Open
+    }
+
+    pub(crate) fn receive(
+        &mut self,
+        mut input: &[u8],
+        site: &Site<'_>,
+        date: &HttpDate,
+        now: u64,
+        out: &mut Vec<u8>,
+    ) -> After {
+        self.now = now;
+        loop {
+            let (taken, event) = self.reader.advance(input);
+            input = input.get(taken..).unwrap_or_default();
+            if matches!(event, Event::NeedMore) {
+                return After::Open;
+            }
+            // Bound the bytes a single packed input record may produce
+            // even after a peer has advertised a very large window.
+            if out.len() >= BUFFER_LIMIT {
+                return self.stop(Code::ENHANCE_YOUR_CALM, out);
+            }
+            let result = self.event(event, site, date, out);
+            if self.result(result, out) == After::Close {
+                return After::Close;
+            }
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: Event<'_>,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        match event {
+            Event::Preface | Event::NeedMore | Event::PingAck(_) => {}
+            Event::Settings(s) => {
+                self.charge(Kind::Settings)?;
+                if let Some(n) = s.header_table_size {
+                    self.encoder.set_peer_table_size(n as usize);
+                }
+                if let Some(n) = s.max_frame_size {
+                    self.writer.set_peer_max_frame_size(n)?;
+                }
+                if let Some(n) = s.initial_window_size {
+                    self.streams.initial_window(n)?;
+                }
+                self.writer.settings_ack(out);
+                self.flush(out)?;
+            }
+            Event::SettingsAck => {
+                if self.acked {
+                    return Err(Fault(Scope::Connection, Code::PROTOCOL_ERROR));
+                }
+                self.acked = true;
+            }
+            Event::Ping(data) => {
+                self.charge(Kind::Ping)?;
+                self.writer.ping(data, true, out);
+            }
+            Event::Priority { .. } => self.charge(Kind::Priority)?,
+            Event::Unknown { .. } => self.charge(Kind::Unknown)?,
+            Event::GoAway { .. } => {
+                self.draining.get_or_insert(self.now);
+            }
+            Event::WindowUpdate {
+                stream: id,
+                increment,
+            } => {
+                self.charge(Kind::WindowUpdate)?;
+                self.streams.update(id, increment)?;
+                if id.is_zero() {
+                    self.flush(out)?;
+                } else {
+                    self.write(id, out)?;
+                }
+            }
+            Event::RstStream { stream: id, .. } => {
+                self.charge(Kind::RapidReset)?;
+                self.streams.reset(id)?;
+                self.forget(id);
+            }
+            Event::HeadersStart {
+                fragment_len,
+                priority,
+                ..
+            } => {
+                self.headers_at.get_or_insert(self.now);
+                if priority.is_some() {
+                    self.charge(Kind::Priority)?;
+                }
+                if fragment_len == 0 {
+                    self.charge(Kind::Empty)?;
+                }
+            }
+            Event::Continuation { fragment_len, .. } => {
+                if fragment_len == 0 {
+                    self.charge(Kind::Empty)?;
+                }
+            }
+            Event::HeaderFragment { fragment, .. } => self
+                .decoder
+                .feed(fragment, &mut self.fields)
+                .map_err(compression)?,
+            Event::HeadersEnd {
+                stream: id,
+                end_stream,
+            } => {
+                self.headers_at = None;
+                self.decoder.end_block().map_err(compression)?;
+                let fields = core::mem::take(&mut self.fields);
+                self.headers(id, end_stream, &fields, site, date, out)?;
+            }
+            Event::DataStart {
+                stream: id,
+                flow_len,
+                data_len,
+                end_stream,
+            } => {
+                if data_len == 0 {
+                    self.charge(Kind::Empty)?;
+                }
+                self.flow = flow_len;
+                self.streams.data(id, flow_len, data_len, end_stream)?;
+                if let Some(req) = self.requests.get(&id)
+                    && req.body.len().saturating_add(data_len as usize) > MOST_BODY
+                {
+                    self.answer(
+                        id,
+                        exchange::refusal(413, site, req.head.method == Method::Head),
+                        date,
+                        out,
+                    )?;
+                    return Err(stream(id, Code::NO_ERROR));
+                }
+            }
+            Event::Data { stream: id, data } => {
+                if let Some(req) = self.requests.get_mut(&id) {
+                    let total = self.buffered.saturating_add(data.len());
+                    if total > BUFFER_LIMIT || req.body.try_reserve_exact(data.len()).is_err() {
+                        return Err(stream(id, Code::ENHANCE_YOUR_CALM));
+                    }
+                    req.body.extend_from_slice(data);
+                    self.buffered = total;
+                }
+            }
+            Event::DataEnd {
+                stream: id,
+                end_stream,
+            } => {
+                if self.flow > 0 {
+                    let update = self.streams.consumed(id, self.flow)?;
+                    self.writer.window_update(Id::ZERO, self.flow, out)?;
+                    if update {
+                        self.writer.window_update(id, self.flow, out)?;
+                    }
+                }
+                if end_stream && self.requests.contains_key(&id) {
+                    self.dispatch(id, site, date, out)?;
+                }
+            }
+            Event::Error(e) | Event::StreamError(e) => return Err(e.into()),
+        }
+        Ok(())
+    }
+
+    fn headers(
+        &mut self,
+        id: Id,
+        end: bool,
+        fields: &[Field],
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        if self.requests.contains_key(&id) {
+            self.streams.headers(id, end, None)?;
+            multiplex::trailers(fields).map_err(|_| stream(id, Code::PROTOCOL_ERROR))?;
+            return self.dispatch(id, site, date, out);
+        }
+        let parsed = multiplex::request(fields);
+        let length = match parsed.as_ref().map(|h| h.framing) {
+            Ok(Framing::Length(n)) => Some(n),
+            _ => None,
+        };
+        if self.streams.headers(id, end, length)? != Block::Request {
+            return Err(stream(id, Code::PROTOCOL_ERROR));
+        }
+        if self.draining.is_some() {
+            return Err(stream(id, Code::REFUSED_STREAM));
+        }
+        self.last = id;
+        self.completed_heads = self.completed_heads.saturating_add(1);
+        if self.completed_heads >= crate::KEEPALIVE_REQUESTS {
+            self.draining = Some(self.now);
+            self.writer.goaway(id, Code::NO_ERROR, &[], out)?;
+        }
+        let mut head = match parsed {
+            Err(400) => return Err(stream(id, Code::PROTOCOL_ERROR)),
+            Err(status) => return self.reject(id, status, end, site, date, out),
+            Ok(head) => head,
+        };
+        if length.is_some_and(|n| n > MOST_BODY as u64) {
+            return self.reject(id, 413, end, site, date, out);
+        }
+        if head.expect_continue && !end {
+            self.fields_out(id, [FieldRef::new(b":status", b"100")], false, out)?;
+        }
+        head.expect_continue = false;
+        self.requests.insert(
+            id,
+            Request {
+                began: self.now,
+                head,
+                body: Vec::new(),
+            },
+        );
+        if end {
+            self.dispatch(id, site, date, out)?;
+        }
+        Ok(())
+    }
+
+    fn reject(
+        &mut self,
+        id: Id,
+        status: u16,
+        end: bool,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        self.answer(id, exchange::refusal(status, site, false), date, out)?;
+        if !end {
+            return Err(stream(id, Code::NO_ERROR));
+        }
+        Ok(())
+    }
+
+    fn dispatch(
+        &mut self,
+        id: Id,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let Some(Request { mut head, body, .. }) = self.requests.remove(&id) else {
+            return Err(stream(id, Code::INTERNAL_ERROR));
+        };
+        self.buffered = self.buffered.saturating_sub(body.len());
+        if !body.is_empty() && head.framing == Framing::None {
+            head.framing = Framing::Length(body.len() as u64);
+        }
+        let mut answer = exchange::begin(&head, site);
+        if let Answer::Gather { route } = answer {
+            let key = StreamId {
+                connection: site.connection,
+                stream: id.get(),
+            };
+            answer = exchange::proxy(&head, route, &body, site, key, Persist::KeepAlive);
+            if answer == Answer::Proxied {
+                self.pending.insert(
+                    id,
+                    Pending {
+                        route,
+                        head_only: head.method == Method::Head,
+                    },
+                );
+                return Ok(());
+            }
+        }
+        self.answer(id, answer, date, out)
+    }
+
+    pub(crate) fn answered(
+        &mut self,
+        stream_id: u32,
+        bytes: &[u8],
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> After {
+        let Some(id) = Id::new(stream_id) else {
+            return After::Open;
+        };
+        let Some(Pending { route, head_only }) = self.pending.remove(&id) else {
+            return After::Open;
+        };
+        let answer = match site
+            .routes
+            .get(route)
+            .ok_or(502u16)
+            .and_then(|r| proxy_response::decode(bytes, head_only, r.headers))
+        {
+            Ok(ready) => Answer::Ready(ready),
+            Err(status) => exchange::refusal(status, site, head_only),
+        };
+        let result = self.answer(id, answer, date, out);
+        self.result(result, out)
+    }
+
+    fn fields_out<'a>(
+        &mut self,
+        id: Id,
+        fields: impl IntoIterator<Item = FieldRef<'a>>,
+        end: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let mut block = Vec::new();
+        self.encoder.encode(fields, &mut block);
+        self.writer.headers(id, &block, end, out)?;
+        Ok(())
+    }
+
+    fn answer(&mut self, id: Id, answer: Answer, date: &HttpDate, out: &mut Vec<u8>) -> Result<()> {
+        let Answer::Ready(ready) = answer else {
+            return Err(stream(id, Code::INTERNAL_ERROR));
+        };
+        let fields =
+            multiplex::response(&ready, *date).map_err(|_| stream(id, Code::INTERNAL_ERROR))?;
+        let bytes = match ready.body {
+            Payload::Bytes(bytes) if !ready.head_only => bytes,
+            _ => Vec::new(),
+        };
+        let total = self.buffered.saturating_add(bytes.len());
+        if total > BUFFER_LIMIT {
+            return Err(stream(id, Code::ENHANCE_YOUR_CALM));
+        }
+        self.activity = self.now;
+        self.fields_out(id, fields.iter().map(Field::as_ref), bytes.is_empty(), out)?;
+        if bytes.is_empty() {
+            self.streams.sent(id, 0, true)?;
+            return Ok(());
+        }
+        self.buffered = total;
+        self.sending.insert(
+            id,
+            Output {
+                bytes,
+                offset: 0,
+                progress: self.now,
+            },
+        );
+        self.write(id, out)
+    }
+
+    fn flush(&mut self, out: &mut Vec<u8>) -> Result<()> {
+        for id in self.sending.keys().copied().collect::<Vec<_>>() {
+            self.write(id, out)?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, id: Id, out: &mut Vec<u8>) -> Result<()> {
+        let Some(body) = self.sending.get_mut(&id) else {
+            return Ok(());
+        };
+        let credit = self.streams.writable(id).unwrap_or(0) as usize;
+        if credit == 0 {
+            return Ok(());
+        }
+        let next = body.offset.saturating_add(credit).min(body.bytes.len());
+        let end = next == body.bytes.len();
+        let data = body
+            .bytes
+            .get(body.offset..next)
+            .ok_or_else(|| stream(id, Code::INTERNAL_ERROR))?;
+        self.writer.data(id, data, end, out)?;
+        self.streams.sent(id, data.len() as u32, end)?;
+        body.offset = next;
+        body.progress = self.now;
+        self.activity = self.now;
+        if end {
+            self.forget(id);
+        }
+        Ok(())
+    }
+}

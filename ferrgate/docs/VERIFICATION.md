@@ -171,3 +171,19 @@ and later on the N150, `--kernel-profile max`, release images:
 
 No target is promised before these exist; the first figures go into `PHASES.md`'s record of each
 phase.
+
+### HTTP/2 candidate checks
+
+Run `cargo test --locked --offline -p ferrgate-http --lib h2_curl -- --ignored` with
+an HTTP/2 curl that supports overriding `:scheme`. The client uses loopback after the TLS
+boundary. The regular library tests exercise window stalls, fragmented headers, concurrent
+proxy responses, late replies after reset, trailer completion, timeouts and flood budgets.
+
+For a guest candidate, use a disposable worktree with only the HTTP/2 serving bit enabled
+in `plan::SERVED`. Add `protocols = ["http1", "h2"]` to the TLS listener in
+`tests/browser.fgconf.toml` and select `tests/h2.sh` as the browser row's host script.
+From Ferrix run `cargo xtask test-app --app ferrgate --test browser --kernel-profile max`.
+The script verifies the local test CA, HTTP/2 GET and HEAD, Date, a second request on the
+same connection and an identical page over HTTP/1.1. Discard the fixture changes after the
+run. The shipped plans stay on HTTP/1.1. The candidate check covers neither h2spec nor the
+complete set of controls in §4.

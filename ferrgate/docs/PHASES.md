@@ -120,8 +120,8 @@ The customer asked for everything HTTP/2 and HTTP/3 need prepared, and for A3 st
   `[limits.h2]`, `[limits.quic]`, `[timeouts] handshake`, ports unique per transport, UDP grants;
   `plan::SERVED` refuses `h2` and `h3` until each is served (CONFIG.md §4).
 * ALPN: `Alpn::H2` on the TLS boundary; `fg-tls` offers `h2` before `http/1.1` from the plan; a
-  client offering only unknown protocols gets `no_application_protocol`. `fg-http` closes an `h2`
-  connection (`h2.not_served`) until A3's codec is in. Each TCP TLS listener has its own ALPN configuration. The handshake
+  client offering only unknown protocols gets `no_application_protocol`. `fg-http` accepts
+  `h2` only with TLS and an explicit listener opt-in. Each TCP TLS listener has its own ALPN configuration. The handshake
   timeout runs from accept, including time spent waiting for the first byte. Missing ALPN is
   refused on a listener serving only HTTP/2.
 
@@ -129,11 +129,22 @@ The customer asked for everything HTTP/2 and HTTP/3 need prepared, and for A3 st
 round-trip properties, `fg_hpack`) and `lib/http2`'s frame layer (every frame type, the header-block
 guard, the flood budgets as `budget::Meter`, the writer, `fg_h2_frames`). The stream table in `lib/http2` tracks both halves of
 each request and both flow-control windows. It checks declared lengths, charges padding and
-retains send debt across SETTINGS changes. **Left for A3:** the HTTP/2 codec in `fg-http` over the
-exchange (HPACK fed the header fragments, requests to `RequestHead`, `Ready` answers to `HEADERS`
-and `DATA`); `fg-proxy`'s answer as a value rather than HTTP/1.1 bytes, so an HTTP/2 stream can
-carry it; `fg-files`' fetch without blocking the process, keyed by `StreamId`; turning `h2` on in `plan::SERVED`; the app test `h2` with `curl` and `h2spec`, and its
-controls (VERIFICATION.md §4). The encoder indexes every field it may: before `fg-proxy` shares an
+retains send debt across SETTINGS changes.
+
+**2026-12-13.** `proc/http/src/h2.rs` connects the frame reader and HPACK to the exchange.
+It handles concurrent requests, trailers, 100 Continue, window updates, resets and independent
+proxy replies. `multiplex` maps validated fields to and from the exchange for both protocols.
+`proxy_response` parses one complete HTTP/1 reply from the existing proxy channel. The codec
+replaces hop framing, preserves a HEAD representation length and emits Date once. Response
+bodies delayed by window credit share a 2 MiB limit with buffered request bodies per connection.
+Stream stalls, incomplete headers, unacknowledged SETTINGS and idle connections have deadlines.
+The opt-in curl check in `proc/http/src/tests/h2_curl.rs` exercises the post-TLS boundary.
+
+**Left for A3:** make file fetch asynchronous by stream, cancel upstream work on reset, bound
+aggregate memory and queued control replies across peers, complete minimum-rate and graceful
+drain handling, and exercise the app test and its negative controls with h2spec
+(VERIFICATION.md §4). Keep `plan::SERVED.h2` off until then. HTTP/2 upstreams remain separate.
+The encoder indexes every field it may: before `fg-proxy` shares an
 HTTP/2 upstream connection between clients it needs a per-field policy (RFC 7541 §7.1.1).
 
 **A8, HTTP/3, in place:** QUIC's header protection (`HeaderProtect`: AES-128 and ChaCha20, provider

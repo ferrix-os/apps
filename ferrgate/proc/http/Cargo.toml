@@ -26,6 +26,7 @@ ferrgate-fgconf.workspace = true
 ferrgate-files.workspace = true
 ferrgate-hpack.workspace = true
 ferrgate-http1.workspace = true
+ferrgate-http2.workspace = true
 ferrgate-http3.workspace = true
 ferrgate-pathrules.workspace = true
 ferrgate-proto.workspace = true

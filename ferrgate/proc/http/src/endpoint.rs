@@ -5,6 +5,8 @@
 //! records, cut to the ring's largest. A connection `fg-http` closes ends
 //! with an end record and a [`Message::Close`].
 
+use crate::h2::H2;
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -29,9 +31,13 @@ pub struct Answer {
 }
 
 /// An open connection: its requests, and what its `Opened` said.
-#[derive(Debug, Clone, PartialEq, Eq)]
+enum Codec {
+    Http1(Box<Connection>),
+    H2(Box<H2>),
+}
+
 struct Open {
-    http: Connection,
+    http: Codec,
     tls: bool,
     alpn: Alpn,
     peer: ferrgate_proto::Endpoint,
@@ -40,8 +46,11 @@ struct Open {
 }
 
 /// `fg-http`'s connections, as the rings carry them.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
+    h2: Vec<bool>,
+    streams: u32,
+    window: u32,
+    now_ms: u64,
     options: Options,
     connections: BTreeMap<u32, Open>,
     /// Whether each listener, by the plan's index, redirects to https.
@@ -54,6 +63,10 @@ impl Endpoint {
     pub const fn new(options: Options) -> Endpoint {
         Endpoint {
             options,
+            h2: Vec::new(),
+            streams: 0,
+            window: 0,
+            now_ms: 0,
             connections: BTreeMap::new(),
             redirects: Vec::new(),
         }
@@ -65,6 +78,47 @@ impl Endpoint {
     pub fn with_redirects(mut self, redirects: Vec<bool>) -> Endpoint {
         self.redirects = redirects;
         self
+    }
+
+    /// Enable HTTP/2 on the selected TLS links only. The caller supplies
+    /// the plan's concurrent stream limit and connection receive window.
+    #[must_use]
+    pub fn with_h2(mut self, listeners: Vec<bool>, streams: u32, window: u32) -> Self {
+        self.h2 = listeners;
+        self.streams = streams;
+        self.window = window;
+        self
+    }
+
+    /// Set the monotonic time for the next turn's flood budgets.
+    pub fn set_time(&mut self, now_ms: u64) {
+        self.now_ms = self.now_ms.max(now_ms);
+    }
+
+    /// Advance HTTP/2 deadlines even if no ring has received any bytes.
+    pub fn tick(&mut self, now_ms: u64) -> Answer {
+        self.set_time(now_ms);
+        let mut answer = Answer::default();
+        self.connections.retain(|&id, open| {
+            let Codec::H2(http) = &mut open.http else {
+                return true;
+            };
+            let mut out = Vec::new();
+            let after = http.tick(self.now_ms, &mut out);
+            for chunk in out.chunks(MOST_PAYLOAD) {
+                answer.records.push((id, Kind::Data, chunk.to_vec()));
+            }
+            if after == After::Close {
+                answer.records.push((id, Kind::End, Vec::new()));
+                answer.control.push(Message::Close {
+                    connection: id,
+                    graceful: true,
+                });
+                return false;
+            }
+            true
+        });
+        answer
     }
 
     /// How many connections are open.
@@ -81,10 +135,8 @@ impl Endpoint {
 
     /// A control message from the ring's other end: `Opened` opens a
     /// connection; `Closed` forgets one. Past [`MOST_CONNECTIONS`], or for
-    /// an id already open, it is refused with a reset. One that settled
-    /// `h2` is ended cleanly, unserved: fg-http speaks HTTP/1.1 alone, and a
-    /// valid plan offers no `h2` until it speaks HTTP/2 (fgconf's
-    /// `SERVED`), so this is a guard, not a path.
+    /// an id already open, it is refused with a reset. HTTP/2 requires
+    /// both TLS and an explicit listener opt-in.
     pub fn control(&mut self, message: &Message) -> Answer {
         let mut answer = Answer::default();
         match *message {
@@ -96,38 +148,51 @@ impl Endpoint {
                 peer,
                 sni,
             } => {
-                if alpn == Alpn::H2 {
-                    answer.records.push((connection, Kind::End, Vec::new()));
-                    answer.control.push(Message::Close {
-                        connection,
-                        graceful: true,
-                    });
-                    answer.refused.push((connection, "h2.not_served"));
-                } else if self.connections.len() >= MOST_CONNECTIONS
+                if self.connections.len() >= MOST_CONNECTIONS
                     || self.connections.contains_key(&connection)
                 {
                     answer.control.push(Message::Close {
                         connection,
                         graceful: false,
                     });
-                } else {
-                    let redirect = self
-                        .redirects
-                        .get(usize::from(listener))
-                        .copied()
-                        .unwrap_or(false);
-                    self.connections.insert(
-                        connection,
-                        Open {
-                            http: Connection::new(self.options.clone()),
-                            tls,
-                            alpn,
-                            peer,
-                            sni,
-                            redirect,
-                        },
-                    );
+                    return answer;
                 }
+                let http = if alpn == Alpn::H2 {
+                    let mut out = Vec::new();
+                    let enabled = tls && self.h2.get(usize::from(listener)) == Some(&true);
+                    let Some(codec) = enabled
+                        .then(|| H2::open(self.streams, self.window, self.now_ms, &mut out))
+                        .flatten()
+                    else {
+                        answer.records.push((connection, Kind::End, Vec::new()));
+                        answer.control.push(Message::Close {
+                            connection,
+                            graceful: true,
+                        });
+                        answer.refused.push((connection, "h2.not_served"));
+                        return answer;
+                    };
+                    answer.records.push((connection, Kind::Data, out));
+                    Codec::H2(Box::new(codec))
+                } else {
+                    Codec::Http1(Box::new(Connection::new(self.options.clone())))
+                };
+                let redirect = self
+                    .redirects
+                    .get(usize::from(listener))
+                    .copied()
+                    .unwrap_or(false);
+                self.connections.insert(
+                    connection,
+                    Open {
+                        http,
+                        tls,
+                        alpn,
+                        peer,
+                        sni,
+                        redirect,
+                    },
+                );
             }
             Message::Closed { connection, .. } => {
                 self.connections.remove(&connection);
@@ -159,7 +224,10 @@ impl Endpoint {
             Kind::Data => {
                 let mut out = Vec::new();
                 let here = here(open, connection, site);
-                let after = open.http.receive(payload, &here, date, &mut out);
+                let after = match &mut open.http {
+                    Codec::Http1(http) => http.receive(payload, &here, date, &mut out),
+                    Codec::H2(http) => http.receive(payload, &here, date, self.now_ms, &mut out),
+                };
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer
                         .records
@@ -217,9 +285,10 @@ impl Endpoint {
         };
         let mut out = Vec::new();
         let here = here(open, connection, site);
-        let after = open
-            .http
-            .proxy_answer(id.stream, bytes, close, &here, date, &mut out);
+        let after = match &mut open.http {
+            Codec::Http1(http) => http.proxy_answer(id.stream, bytes, close, &here, date, &mut out),
+            Codec::H2(http) => http.answered(id.stream, bytes, &here, date, &mut out),
+        };
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records

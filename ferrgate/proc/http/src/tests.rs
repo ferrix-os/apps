@@ -737,3 +737,7 @@ fn an_answer_to_a_request_not_awaited_is_dropped() {
     let _ = connection.proxy_answer(1, answer, false, &here, &HttpDate::NO_CLOCK, &mut out);
     assert_eq!(out, answer);
 }
+
+mod h2_curl;
+
+mod h2;

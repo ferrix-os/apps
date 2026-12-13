@@ -1,0 +1,320 @@
+//! HTTP/2 from the ring boundary, including the proxy channel in reverse.
+use super::*;
+use crate::endpoint::{Answer as Records, Endpoint};
+use ferrgate_hpack::{Decoder, Encoder, FieldRef};
+use ferrgate_http2::{ErrorCode as Code, FrameWriter, PREFACE, Settings, StreamId as Id};
+use ferrgate_proto::{Alpn, Message, Name};
+use ferrgate_ring::Kind;
+
+fn opened(tls: bool) -> Message {
+    Message::Opened {
+        connection: 5,
+        listener: 0,
+        peer: ferrgate_proto::Endpoint {
+            address: [0; 16],
+            v6: false,
+            port: 4321,
+        },
+        tls,
+        alpn: Alpn::H2,
+        sni: Name::EMPTY,
+    }
+}
+
+fn open(limit: u32) -> Endpoint {
+    let mut ep = Endpoint::new(Options::default()).with_h2(vec![true], limit, 1_048_576);
+    let response = frames(ep.control(&opened(true)));
+    assert_eq!(response[0].0, 4);
+    assert_eq!(response[1].0, 8);
+    ep
+}
+
+type Frame = (u8, u8, u32, Vec<u8>);
+fn frames(answer: Records) -> Vec<Frame> {
+    let bytes: Vec<_> = answer
+        .records
+        .into_iter()
+        .flat_map(|(id, _, chunk)| {
+            assert_eq!(id, 5);
+            chunk
+        })
+        .collect();
+    let mut result = Vec::new();
+    let mut rest = bytes.as_slice();
+    while !rest.is_empty() {
+        let n = u32::from_be_bytes([0, rest[0], rest[1], rest[2]]) as usize;
+        result.push((
+            rest[3],
+            rest[4],
+            u32::from_be_bytes(rest[5..9].try_into().unwrap()),
+            rest[9..9 + n].to_vec(),
+        ));
+        rest = &rest[9 + n..];
+    }
+    result
+}
+fn receive(ep: &mut Endpoint, input: &[u8], site: &Site<'_>) -> Vec<Frame> {
+    frames(ep.record(5, Kind::Data, input, site, &HttpDate::from_unix(0)))
+}
+
+fn preface(initial: Option<u32>) -> Vec<u8> {
+    let mut out = PREFACE.to_vec();
+    FrameWriter::new().settings(
+        &Settings {
+            initial_window_size: initial,
+            ..Settings::default()
+        },
+        &mut out,
+    );
+    out
+}
+
+fn request(
+    out: &mut Vec<u8>,
+    id: u32,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    end: bool,
+) {
+    let mut block = Vec::new();
+    let fields = [
+        (":method", method),
+        (":scheme", "https"),
+        (":authority", "ferrgate.test"),
+        (":path", path),
+    ];
+    Encoder::http2(4096).encode(
+        fields
+            .iter()
+            .chain(headers)
+            .map(|(k, v)| FieldRef::new(k.as_bytes(), v.as_bytes())),
+        &mut block,
+    );
+    FrameWriter::new()
+        .headers(Id::new(id).unwrap(), &block, end, out)
+        .unwrap();
+}
+
+fn field(decoder: &mut Decoder, frame: &Frame, key: &str) -> Vec<u8> {
+    assert_eq!(frame.0, 1);
+    let mut fields = Vec::new();
+    decoder.feed(&frame.3, &mut fields).unwrap();
+    decoder.end_block().unwrap();
+    fields
+        .iter()
+        .find(|f| f.name == key.as_bytes())
+        .unwrap()
+        .value
+        .clone()
+}
+
+#[test]
+fn no_cleartext_or_unconfigured_h2() {
+    let mut ep = Endpoint::new(Options::default()).with_h2(vec![true], 2, 65_535);
+    assert_eq!(ep.control(&opened(false)).refused, [(5, "h2.not_served")]);
+    let mut bad = Endpoint::new(Options::default()).with_h2(vec![true], 2, 0);
+    assert_eq!(bad.control(&opened(true)).refused, [(5, "h2.not_served")]);
+    assert_eq!(bad.open(), 0);
+}
+
+#[test]
+fn fragmented_requests_streams_wait_for_their_own_window() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut ep = open(2);
+    let mut wire = preface(Some(0));
+    request(&mut wire, 1, "GET", "/", &[], true);
+    request(&mut wire, 3, "GET", "/style.css", &[], true);
+    let mut reply = Records::default();
+    for b in wire {
+        reply.records.extend(
+            ep.record(5, Kind::Data, &[b], &here, &HttpDate::from_unix(0))
+                .records,
+        );
+    }
+    let head = frames(reply);
+    assert_eq!(
+        head.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(),
+        [(4, 0), (1, 1), (1, 3)]
+    );
+    let mut update = Vec::new();
+    for (id, credit) in [(3, 4), (1, 1), (1, 100)] {
+        FrameWriter::new()
+            .window_update(Id::new(id).unwrap(), credit, &mut update)
+            .unwrap();
+    }
+    assert_eq!(
+        receive(&mut ep, &update, &here),
+        [
+            (0, 1, 3, b"h1{}".to_vec()),
+            (0, 0, 1, b"<".to_vec()),
+            (0, 1, 1, INDEX.as_bytes()[1..].to_vec())
+        ]
+    );
+}
+
+#[test]
+fn proxy_responses_out_of_order_and_late_after_reset() {
+    let echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
+    let here = proxy_site(&bundle_bytes(), echo);
+    let mut ep = open(3);
+    let mut wire = preface(None);
+    request(
+        &mut wire,
+        1,
+        "POST",
+        "/app/x",
+        &[("expect", "100-continue")],
+        false,
+    );
+    request(&mut wire, 3, "HEAD", "/app/y", &[], true);
+    request(&mut wire, 5, "GET", "/app/z", &[], true);
+    let w = FrameWriter::new();
+    w.rst_stream(Id::new(5).unwrap(), Code::CANCEL, &mut wire)
+        .unwrap();
+    w.data(Id::new(1).unwrap(), b"abc", true, &mut wire)
+        .unwrap();
+    let mut decoder = Decoder::new(Default::default());
+    let initial = receive(&mut ep, &wire, &here);
+    assert_eq!(field(&mut decoder, &initial[1], ":status"), b"100");
+    assert_eq!(echo.0.lock().unwrap().last().unwrap().1, "up /x 3 bytes");
+    let mut reply = |stream, bytes: &[u8]| {
+        frames(ep.answered(
+            StreamId {
+                connection: 5,
+                stream,
+            },
+            bytes,
+            true,
+            &here,
+            &HttpDate::from_unix(0),
+        ))
+    };
+    assert!(reply(5, b"").is_empty());
+    let head = reply(3, b"HTTP/1.1 200 OK\r\nContent-Length: 120\r\n\r\n");
+    assert_eq!(head.len(), 1);
+    assert_eq!((head[0].1, head[0].2), (5, 3));
+    assert_eq!(field(&mut decoder, &head[0], "content-length"), b"120");
+    let first = reply(
+        1,
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nyes\r\n0\r\n\r\n",
+    );
+    assert_eq!(first[1], (0, 1, 1, b"yes".to_vec()));
+    assert_eq!(ep.open(), 1);
+}
+
+#[test]
+fn bad_length_returns_credit_and_does_not_cancel_other_streams() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut ep = open(1);
+    let mut wire = preface(None);
+    request(&mut wire, 1, "POST", "/", &[("content-length", "3")], false);
+    request(&mut wire, 3, "GET", "/", &[], true);
+    FrameWriter::new()
+        .data(Id::new(1).unwrap(), b"xy", true, &mut wire)
+        .unwrap();
+    request(&mut wire, 5, "GET", "/", &[], true);
+    let reply = receive(&mut ep, &wire, &here);
+    assert!(reply.contains(&(3, 0, 3, 7u32.to_be_bytes().to_vec())));
+    assert!(reply.contains(&(3, 0, 1, 1u32.to_be_bytes().to_vec())));
+    assert!(reply.contains(&(8, 0, 0, 2u32.to_be_bytes().to_vec())));
+    assert!(reply.contains(&(0, 1, 5, INDEX.as_bytes().to_vec())));
+    assert_eq!(ep.open(), 1);
+}
+
+#[test]
+fn malformed_compression_and_ping_budget_end_the_connection() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    for code in [Code::COMPRESSION_ERROR, Code::ENHANCE_YOUR_CALM] {
+        let mut ep = open(1);
+        let mut wire = preface(None);
+        if code == Code::COMPRESSION_ERROR {
+            FrameWriter::new()
+                .headers(Id::new(1).unwrap(), &[0x80], true, &mut wire)
+                .unwrap();
+        } else {
+            for _ in 0..11 {
+                FrameWriter::new().ping([0; 8], false, &mut wire);
+            }
+        }
+        let reply = receive(&mut ep, &wire, &here);
+        let last = reply.last().unwrap();
+        assert_eq!(last.0, 7);
+        assert_eq!(&last.3[4..], code.0.to_be_bytes());
+        assert_eq!(ep.open(), 0);
+    }
+}
+
+#[test]
+fn deadlines_do_not_require_further_input() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut ep = open(2);
+    assert!(frames(ep.tick(9_999)).is_empty());
+    let last = frames(ep.tick(10_000));
+    assert_eq!(last[0].0, 7);
+    assert_eq!(&last[0].3[4..], Code::SETTINGS_TIMEOUT.0.to_be_bytes());
+    assert_eq!(ep.open(), 0);
+
+    let mut ep = open(2);
+    let mut wire = preface(Some(0));
+    FrameWriter::new().settings_ack(&mut wire);
+    request(&mut wire, 1, "GET", "/", &[], true);
+    request(&mut wire, 3, "POST", "/", &[], false);
+    receive(&mut ep, &wire, &here);
+    assert!(frames(ep.tick(29_999)).is_empty());
+    assert_eq!(
+        frames(ep.tick(30_000)),
+        [(3, 0, 1, Code::CANCEL.0.to_be_bytes().to_vec())]
+    );
+    assert_eq!(
+        frames(ep.tick(60_000)),
+        [(3, 0, 3, Code::CANCEL.0.to_be_bytes().to_vec())]
+    );
+    assert_eq!(ep.open(), 1);
+    assert_eq!(frames(ep.tick(60_001))[0].0, 7);
+    assert_eq!(ep.open(), 0);
+}
+
+#[test]
+fn reset_budget_covers_both_ends() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut ep = open(1);
+    let mut wire = preface(None);
+    for n in 0..101 {
+        let id = n * 2 + 1;
+        if n % 2 == 0 {
+            request(&mut wire, id, "POST", "/", &[], false);
+            FrameWriter::new()
+                .rst_stream(Id::new(id).unwrap(), Code::CANCEL, &mut wire)
+                .unwrap();
+        } else {
+            request(&mut wire, id, "GET", "/", &[("connection", "close")], true);
+        }
+    }
+    let reply = receive(&mut ep, &wire, &here);
+    let last = reply.last().unwrap();
+    assert_eq!(last.0, 7);
+    assert_eq!(&last.3[4..], Code::ENHANCE_YOUR_CALM.0.to_be_bytes());
+    assert_eq!(ep.open(), 0);
+}
+
+#[test]
+fn trailers_finish_a_body_without_a_declared_length() {
+    let echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
+    let here = proxy_site(&bundle_bytes(), echo);
+    let mut ep = open(2);
+    let mut wire = preface(None);
+    request(&mut wire, 1, "POST", "/app/path", &[], false);
+    let w = FrameWriter::new();
+    let id = Id::new(1).unwrap();
+    w.data(id, b"hello", false, &mut wire).unwrap();
+    w.headers(id, &[], true, &mut wire).unwrap();
+    receive(&mut ep, &wire, &here);
+    assert_eq!(echo.0.lock().unwrap()[0].1, "up /path 5 bytes");
+    assert_eq!(ep.open(), 1);
+}
