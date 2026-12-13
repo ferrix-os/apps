@@ -230,7 +230,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
-    let Some(config) = ferrgate_unit::plan(&unit, "fg-net") else {
+    let test_wire = unit.test_wire();
+    let config = if test_wire {
+        ferrgate_unit::quic_test_plan(&unit, "fg-net")
+    } else {
+        ferrgate_unit::plan(&unit, "fg-net")
+    };
+    let Some(config) = config else {
         return 7;
     };
     let Ok(mut bell) = Bell::new(6) else {
@@ -325,7 +331,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             Wire::Test(_) => 1500,
         },
         steered: ferrgate_unit::config::STEERED.to_vec(),
-        steered_udp: ferrgate_unit::config::STEERED_UDP.to_vec(),
+        steered_udp: if test_wire {
+            vec![443]
+        } else {
+            ferrgate_unit::config::STEERED_UDP.to_vec()
+        },
         listeners: config
             .listeners
             .iter()

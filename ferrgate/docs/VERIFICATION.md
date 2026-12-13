@@ -187,3 +187,34 @@ The script verifies the local test CA, HTTP/2 GET and HEAD, Date, a second reque
 same connection and an identical page over HTTP/1.1. Discard the fixture changes after the
 run. The shipped plans stay on HTTP/1.1. The candidate check covers neither h2spec nor the
 complete set of controls in §4.
+
+## HTTP/3 over QUIC v1
+
+The two tests use different clients. Both use a test P-384 certificate and
+X25519MLKEM768. Neither opens a public listener.
+
+From the Ferrgate workspace, with a C compiler and OpenSSL 3.5 development files
+including QUIC, run the opt-in interop test.
+
+```sh
+cargo test --locked --offline -p ferrgate-quic-unit --lib interop -- --ignored --nocapture
+```
+
+OpenSSL checks the test CA, hostname and ALPN over loopback UDP. It writes GET
+then HEAD on separate streams. The host checks both status codes, the Date,
+the exact sealed index, the empty HEAD body, Retry and replay suppression.
+The C peer is test-only. It is never linked into Ferrgate.
+
+From Ferrix with native std and UDP DF support, run the guest row.
+
+```sh
+cargo xtask test-app --app ferrgate --test h3 --arch x86_64 --kernel-profile max --accel kvm --smp 2 --memory 1024
+```
+
+The test client owns one Ethernet endpoint and fg-net the other. The client
+checks the Retry tag, pins the leaf, checks h3 and the hybrid group, and requires
+a complete HTTP/3 200 response matching the bundled index byte for byte.
+fg-quic joins the datagram rings and uses separate signing and file channels.
+Only the private wire can admit the test UDP plan in fg-net. The standard
+max image also starts linuxd and uses a shell to time the test. This row
+does not establish Linux-free boot, netd forwarding or public interoperability.

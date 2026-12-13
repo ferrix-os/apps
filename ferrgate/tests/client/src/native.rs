@@ -79,6 +79,42 @@ impl Wire {
         }
     }
 
+    /// One UDP socket on the test wire.
+    pub fn udp(&mut self, port: u16) -> Option<SocketId> {
+        let id = self.stack.open_udp(Family::V4);
+        self.stack
+            .bind(id, Endpoint::new(IpAddress::V4(Ipv4::new(CLIENT)), port))
+            .ok()?;
+        Some(id)
+    }
+    /// Send a single packet and run the virtual Ethernet link.
+    pub fn transmit(&mut self, id: SocketId, packet: &[u8]) -> bool {
+        let peer = Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), 443);
+        let sent = self.stack.send(id, packet, Some(peer), millis()) == Ok(packet.len());
+        self.pump();
+        sent
+    }
+    /// Wait for one full datagram from the configured peer.
+    pub fn datagram(&mut self, id: SocketId, until: u64) -> Option<Vec<u8>> {
+        let peer = Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), 443);
+        let mut bytes = vec![0; 1472];
+        while now() < until {
+            self.pump();
+            if let Ok(msg) = self.stack.recv(id, &mut bytes, false)
+                && msg.remote == Some(peer)
+                && msg.truncated == 0
+            {
+                bytes.truncate(msg.bytes);
+                return Some(bytes);
+            }
+            self.idle();
+        }
+        None
+    }
+    /// Release a UDP endpoint after a test.
+    pub fn release(&mut self, id: SocketId) {
+        self.stack.close(id);
+    }
     /// Move frames between the stack and the wire, and the stack's timers.
     fn pump(&mut self) {
         let at = millis();

@@ -104,8 +104,22 @@ impl Space {
         level: Level,
         dst: &[u8],
         src: &[u8],
-        mut body: Vec<u8>,
+        body: Vec<u8>,
     ) -> Result<Vec<u8>, Error> {
+        self.seal_with_token(level, dst, src, body, &[])
+    }
+
+    pub fn seal_with_token(
+        &mut self,
+        level: Level,
+        dst: &[u8],
+        src: &[u8],
+        mut body: Vec<u8>,
+        token: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        if token.len() > 64 || dst.len() > 20 || src.len() > 20 {
+            return Err(Error::Limit);
+        }
         let keys = &self.keys.as_ref().ok_or(Error::Crypto)?.local;
         // Bound use of each secret well below the AEAD confidentiality limit.
         if self.sent >= 1 << 20 || body.is_empty() || body.len() > 1100 {
@@ -116,7 +130,8 @@ impl Space {
         let mut header = match level {
             Level::Initial => {
                 let mut h = long(0xc3, dst, src);
-                h.push(0);
+                ferrgate_quic::put(&mut h, token.len() as u64)?;
+                h.extend_from_slice(token);
                 h
             }
             Level::Handshake => long(0xe3, dst, src),
@@ -128,7 +143,11 @@ impl Space {
         };
         if level != Level::Application {
             if level == Level::Initial {
-                body.resize(1200usize.saturating_sub(header.len() + 22), 0)
+                let padded = 1200usize.saturating_sub(header.len() + 22);
+                if body.len() > padded {
+                    return Err(Error::Limit);
+                }
+                body.resize(padded, 0)
             }
             header.extend_from_slice(&(0x4000 | (body.len() as u16 + 20)).to_be_bytes());
         }

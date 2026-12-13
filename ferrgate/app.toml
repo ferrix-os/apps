@@ -19,6 +19,23 @@ abi = "native"
 arches = ["x86_64"]
 depends = []
 
+# Test-only QUIC endpoints. Neither is in the deployed service.
+[[package.files]]
+from = "fg-quic"
+to = "usr/lib/ferrgate/test/fg-quic"
+mode = "755"
+
+[[package.files]]
+from = "fg-test-client-h3"
+to = "usr/lib/ferrgate/test/fg-test-client-h3"
+mode = "755"
+
+[[package.files]]
+from = "tests/h3.fgconf.toml"
+source = "folder"
+to = "usr/lib/ferrgate/test/h3.toml"
+mode = "644"
+
 [[package.files]]
 from = "fg-super"
 to = "sbin/ferrgate"
@@ -213,6 +230,17 @@ host-tests = true
 
 # App tests (Ferrix's docs/APPS.md §3.3), run by
 # `cargo xtask test-app --app ferrgate --test NAME --kernel-profile max`.
+
+# QUIC v1 over private Ethernet between native units. Only this test
+# service has a quic link. The deployed manifest has no UDP grant.
+[[test]]
+name = "h3"
+guest = "sleep 30"
+expect = ["fg-test-client-h3: HTTP/3 GET 200, Retry, hybrid TLS and sealed page verified"]
+profiles = ["max"]
+memory = "2048"
+timeout = "600"
+service = "tests/h3.service.toml"
 
 # fg-super started from the shell runs its self-test: a bundle built in
 # memory and checked by its digest, requests answered by fg-http's and

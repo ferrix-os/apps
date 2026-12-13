@@ -5,13 +5,13 @@ mod common;
 #[cfg(test)]
 mod tests {
     use super::common;
+    use crate::{Admission, Connection, Listener};
     use ferrgate_bundle::Bundle;
     use ferrgate_http::Site;
     use ferrgate_http1::{HttpDate, response::Policy};
     use ferrgate_http3::{Event, Reader};
     use ferrgate_proto::Name;
     use ferrgate_provider_a::PROVIDER;
-    use ferrgate_quic_unit::{Admission, Connection, Listener};
     use std::{
         net::{SocketAddr, UdpSocket},
         process::{Command, Stdio},
@@ -55,6 +55,65 @@ mod tests {
             }
         }
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn retry_requires_fresh_token_for_same_peer_and_both_cids() {
+        use ferrgate_quic::{Level, Packet};
+        use std::net::SocketAddrV4;
+        let (config, _holder) = common::server(common::LEAF, common::LEAF_KEY);
+        let mut cfg = config.unwrap();
+        assert!(Listener::new(cfg.clone(), common::TestRandom::leaked(), &PROVIDER).is_err());
+        Arc::get_mut(&mut cfg).unwrap().alpn_protocols = vec![b"h3".to_vec()];
+        let l = Listener::new(cfg, common::TestRandom::leaked(), &PROVIDER).unwrap();
+        let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 43000);
+        let init = Packet {
+            level: Level::Initial,
+            dst: &[8; 8],
+            src: &[7; 16],
+            token: &[],
+            header: &[],
+            protected: &[],
+        };
+        let retry = l.retry(peer, 100, &init).unwrap();
+        let mut packet = Packet {
+            dst: &retry[23..39],
+            token: &retry[39..retry.len() - 16],
+            ..init
+        };
+        assert_eq!(l.validate(peer, 101, &packet), Some(vec![8; 8]));
+        assert!(l.validate(peer, 99, &packet).is_none());
+        assert!(l.validate(peer, 10101, &packet).is_none());
+        assert!(
+            l.validate(SocketAddrV4::new(*peer.ip(), 43001), 101, &packet)
+                .is_none()
+        );
+        assert!(
+            l.validate(
+                SocketAddrV4::new([127, 0, 0, 2].into(), 43000),
+                101,
+                &packet
+            )
+            .is_none()
+        );
+        let mut corrupt = packet.token.to_vec();
+        corrupt[12] ^= 1;
+        assert!(
+            l.validate(
+                peer,
+                101,
+                &Packet {
+                    token: &corrupt,
+                    ..packet
+                }
+            )
+            .is_none()
+        );
+        packet.src = &[9; 16];
+        assert!(l.validate(peer, 101, &packet).is_none());
+        packet.src = &[7; 16];
+        packet.dst = &[10; 16];
+        assert!(l.validate(peer, 101, &packet).is_none());
     }
 
     #[test]
@@ -156,6 +215,13 @@ mod tests {
                 .unwrap()
                 .receive(peer, packet, &site, date)
                 .unwrap();
+            // A replay must not dispatch the exchange twice or advance TLS.
+            let repeated = conn
+                .as_mut()
+                .unwrap()
+                .receive(peer, packet, &site, date)
+                .unwrap();
+            assert!(repeated.is_empty());
             for d in datagrams {
                 assert!(d.len() <= 1200);
                 socket.send_to(&d, peer).unwrap();

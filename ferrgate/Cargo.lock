@@ -448,6 +448,8 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
  "ferrgate-crypto",
+ "ferrgate-files",
+ "ferrgate-heap",
  "ferrgate-http",
  "ferrgate-http1",
  "ferrgate-http3",
@@ -456,8 +458,12 @@ dependencies = [
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-quic",
+ "ferrgate-ring",
  "ferrgate-tls",
+ "ferrgate-tls-unit",
  "ferrgate-tlsglue",
+ "ferrgate-unit",
+ "ferrix-rt",
  "rustls",
 ]
 
@@ -503,7 +509,10 @@ dependencies = [
  "ferrgate-crypto",
  "ferrgate-heap",
  "ferrgate-http1",
+ "ferrgate-http3",
  "ferrgate-provider-a",
+ "ferrgate-quic",
+ "ferrgate-quic-unit",
  "ferrgate-tlsglue",
  "ferrgate-unit",
  "ferrix-net",
@@ -686,6 +695,13 @@ dependencies = [
 [[package]]
 name = "ferrix-sha256"
 version = "0.1.0"
+
+[[package]]
+name = "ferrix-std"
+version = "0.3.1"
+dependencies = [
+ "ferrix-rt",
+]
 
 [[package]]
 name = "ferrix-sync"
@@ -929,6 +945,9 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+dependencies = [
+ "ferrix-std",
+]
 
 [[package]]
 name = "p384"
@@ -1035,6 +1054,7 @@ version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
+ "ferrix-std",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",
@@ -1048,6 +1068,7 @@ version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
 dependencies = [
+ "ferrix-std",
  "zeroize",
 ]
 
@@ -1057,6 +1078,7 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "ferrix-std",
  "ring",
  "rustls-pki-types",
  "untrusted",

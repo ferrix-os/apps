@@ -1,10 +1,11 @@
 //! Bounded QUIC v1 and HTTP/3 datagram engine for direct file responses.
 //! The caller owns UDP, time, admission, the site generation and timers.
-//! Experimental host path pending native TLS support and loss recovery.
-#![no_std]
+//! Experimental host and native test path pending loss recovery.
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
-#![cfg(not(target_os = "none"))]
 extern crate alloc;
+#[cfg(test)]
+mod interop;
 mod packet;
 mod params;
 mod retry;
