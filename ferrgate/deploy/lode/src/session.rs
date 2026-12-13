@@ -12,8 +12,10 @@ pub struct Session {
     conn: UnbufferedClientConnection,
     input: Vec<u8>,
     output: Vec<u8>,
-    plain: Vec<u8>,
-    request: Vec<u8>,
+    pub plain: Vec<u8>,
+    pub request: Vec<u8>,
+    pub enrolling: bool,
+    pub proved: bool,
     hello: bool,
     active: bool,
     deadline: u64,
@@ -34,6 +36,8 @@ impl Session {
             plain: Vec::new(),
             request: Vec::new(),
             hello: false,
+            enrolling: false,
+            proved: false,
             active: false,
             deadline: t + 8000,
             started: t,
@@ -89,12 +93,19 @@ impl Session {
                 ConnectionState::TransmitTlsData(t) => t.done(),
                 ConnectionState::BlockedHandshake => stop = true,
                 ConnectionState::ReadTraffic(mut traffic) => {
-                    if !self.hello {
+                    if !self.hello && !self.enrolling {
                         return None;
                     }
                     while let Some(record) = traffic.next_record() {
                         let r = record.ok()?;
                         discard += r.discard;
+                        if self.enrolling {
+                            self.request.extend_from_slice(r.payload);
+                            if self.request.len() > if self.proved { 64 } else { 32 } {
+                                return None;
+                            }
+                            continue;
+                        }
                         for &b in r.payload {
                             self.request.push(b);
                             if self.request.len() != 24 {
@@ -138,13 +149,20 @@ impl Session {
                 }
                 ConnectionState::WriteTraffic(mut write) => {
                     if !self.hello {
-                        if self.conn.alpn_protocol() != Some(b"lode-live/1".as_slice()) {
-                            return None;
+                        if self.enrolling {
+                            if self.conn.alpn_protocol() != Some(b"lode-enroll/1") {
+                                return None;
+                            }
+                            self.hello = true;
+                        } else {
+                            if self.conn.alpn_protocol() != Some(b"lode-live/1".as_slice()) {
+                                return None;
+                            }
+                            self.hello = true;
+                            let mut hello = [0; 24];
+                            hello[..3].copy_from_slice(&[3, 6, 16]);
+                            self.plain.extend_from_slice(&hello);
                         }
-                        self.hello = true;
-                        let mut hello = [0; 24];
-                        hello[..3].copy_from_slice(&[3, 6, 16]);
-                        self.plain.extend_from_slice(&hello);
                     } else {
                         if !self.plain.is_empty() {
                             let n = write.encrypt(&self.plain, &mut self.output).ok()?;

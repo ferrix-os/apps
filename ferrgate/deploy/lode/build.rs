@@ -19,6 +19,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("cargo:rerun-if-env-changed=FERRGATE_LODE_{name}");
     }
     println!("cargo:rustc-check-cfg=cfg(lode_live)");
+    println!("cargo:rerun-if-env-changed=FERRGATE_LODE_AUTHORITY");
+    println!("cargo:rustc-check-cfg=cfg(lode_auto)");
+    if let Some(path) = std::env::var_os("FERRGATE_LODE_AUTHORITY") {
+        let path = std::path::PathBuf::from(path);
+        assert!(path.is_absolute() && cfg!(feature = "live"));
+        println!("cargo:rerun-if-changed={}", path.display());
+        let keys = std::fs::read(path)?;
+        let keys = keys
+            .strip_prefix(b"FXLODEP1")
+            .ok_or("expected public issuer bundle")?;
+        assert_eq!(keys.len(), 64);
+        std::fs::write(out.join("authority"), keys)?;
+        println!("cargo:rustc-cfg=lode_auto");
+    }
     let enabled = std::env::var_os("FERRGATE_LODE_ADDR").is_some();
     assert_eq!(
         enabled,

@@ -34,11 +34,102 @@ bash tools/common/test/bios.sh --linuxless-web
 ```
 
 The address selects one outbound IPv4 destination at build time.
-The DNS name is used for certificate verification and SNI. Only the
-issuer and exact server leaf are included. A relay leaf change requires
-a new image. Unset the four variables and rebuild for serial only.
+The DNS name is used for certificate verification and SNI. With just
+these four variables, the exact relay leaf is also pinned. Rebuild that
+profile after a leaf change. Unset all five variables for serial only.
 
-### Enroll one logger generation
+### Unattended enrollment on an isolated appliance
+
+This opt-in profile needs a dedicated, trusted second BIOS disk. Confirm
+GRUB exposes it as hd1, with the boot disk on hd0. Verify this on the
+target provider before rollout. A volume visible only to an OS driver
+will not work. The native guest has no filesystem or SSH dependency.
+
+Use a separate issuer directory and listener for each appliance. Generate
+the device once on a trusted provisioning machine in a private, empty
+directory. Generate the issuer keys on the private collector host under a
+separate unprivileged issuer account. Neither command overwrites files.
+
+```sh
+umask 077
+lode-live new-device /secure/provision
+# On the issuer host
+lode-live new-issuer /srv/lode/guest1
+```
+
+1. Install the 512 bytes of `identity.raw` as sector zero of a dedicated
+   per-instance disk through a trusted provisioning path. Keep it attached
+   across boots and read-only where possible. Never put this seed in the
+   boot image, user data or relay directory. Protect or destroy staging
+   copies. Do not snapshot or clone this disk. Anyone who obtains a copy
+   can impersonate the appliance until revocation.
+2. Authenticate the transfer of `device.pub` to the issuer directory.
+   Installing this public key authorizes exactly one device for web events.
+   Transfer only `issuer.pub` from the issuer to the image builder. This
+   tagged bundle holds separate time and issuance public keys.
+3. Give the issuer exclusive write access to its directory. Use a
+   dedicated group shared with the relay and mode 2750 for the directory.
+   Set `device.pub` and `issuer.pub` to 0640 with that group. Keep
+   `issuer.key` issuer-owned at 0600. The relay needs group read on
+   `current` and connect access to `issuer.sock`. The issuer creates
+   these with modes 0640 and 0660. Keep the listener on a private,
+   filtered network. Run the two processes under service supervision.
+4. Use the four build variables above with a dedicated relay CA and add
+   `FERRGATE_LODE_AUTHORITY=/private/build/issuer.pub`. Rebuild. This
+   profile authenticates the relay via that CA and DNS name. The supplied
+   relay leaf is still checked for DER format at build time. Renewal under
+   the same CA and name requires updating the viewer pin and restarting
+   the relay. Changing the CA or issuer keys requires rebuilding the guest.
+
+```sh
+# Issuer account
+lode-live issuer /srv/lode/guest1
+# Relay account, separate from the issuer
+lode-live serve-auto 192.0.2.10:9443 viewer-ca.pem relay.pem relay.key /srv/lode/guest1 viewer.pem
+```
+
+Use the same watch command below. No serial pin is needed. A trusted
+provisioner creates the persistent Ed25519 seed. GRUB loads it at boot
+and the supervisor hands it to a separate native process, `fg-identity`.
+Its only operation signs fixed-format device proofs. The logger generates
+a new transport key for every enrollment and renewal. It authenticates
+a nonce-bound signed time sample before checking TLS and advances that
+time using its monotonic clock. The time sample and fresh challenges
+are public. No log records or device proofs travel in cleartext.
+
+The enrollment connection uses TLS 1.3 and ALPN `lode-enroll/1`. Both
+keys sign the challenges and requested key under separate domains. The
+relay supplies its TLS exporter as an authenticated server challenge.
+The unbuffered client cannot independently compare the exporter. Trust
+the relay to associate that challenge with the right TLS connection.
+The local issuer accepts only the registered device and a fixed
+clientAuth certificate profile. It waits for a signed receipt before
+atomically replacing the active pin. It handles one request at a time.
+The relay verifies the signed device binding, certificate and lifetime,
+then requires possession of the exact key over a fresh mTLS connection.
+
+Certificates last 24 hours. Renewal starts at 12 hours with up to 30
+minutes of jitter. The single socket reconnects during rotation, which
+can interrupt viewers. Restart watch after disconnection. A failed
+exchange can reuse a still-valid certificate until the next attempt.
+Enrollment retries back off from five seconds to 15 minutes plus jitter.
+An uncertain final confirmation makes the next attempt eligible within
+five seconds. TCP has its own reconnect backoff of up to 30 seconds plus
+jitter. No valid identity means no remote stream. HTTP and serial stay
+independent.
+
+Remove `device.pub` to revoke. The relay rechecks the active lease every
+second and closes a revoked or expired guest connection. Remove `current`
+before reauthorizing a recovered device. For suspected compromise,
+provision a new seed and public registration. Protect the issuer host,
+clock, boot path, hypervisor and DMA environment. This diagnostic profile
+has no hardware attestation or protection against disk cloning.
+
+Use `python3 tools/common/test/lode-bios.py --auto` for the KVM test with
+a disposable identity disk, issuer restart, reboot and active revocation.
+Run it separately from the manual test since both use the same ports.
+
+### Manual alternative for one logger generation
 
 At startup the logger generates a fresh Ed25519 key from kernel random
 bytes. The guest signs a client-only certificate valid for seven days.
@@ -87,8 +178,8 @@ Web owns the existing network stack and pumps encrypted bytes over a
 dedicated channel. The supervisor grants read, write and wait on that
 channel. Neither endpoint has transfer rights and both sides reject
 messages containing handles. The original one-way log pipe is unchanged.
-The logger checks time, hostname, chain and relay pin before releasing
-events. The 15-second HTTP sweep excludes only this outbound connection.
+The logger checks time, hostname, chain and the configured trust policy
+before releasing events. The 15-second HTTP sweep excludes only this outbound connection.
 Setup retries every five seconds. TCP retries with jitter and exponential
 backoff. Temporary queue pressure can drop events or reset TCP. A poisoned
 channel after attachment can require logger replacement and re-enrollment.

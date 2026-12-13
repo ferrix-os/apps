@@ -13,6 +13,8 @@ mod random {
     }
 }
 #[cfg(lode_live)]
+mod enroll;
+#[cfg(lode_live)]
 mod identity;
 #[cfg(lode_live)]
 mod remote;
@@ -111,6 +113,13 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
         match control.read(&mut tag, &mut h) {
             Ok(msg) if msg.bytes == 8 && msg.handles == 1 && tag == *b"FX-LODE1" => {
                 input = Some(Wire::from_owned(OwnedHandle::from_raw(Kernel, h[0])));
+            }
+            #[cfg(lode_live)]
+            Ok(msg) if msg.bytes == 8 && msg.handles == 1 && tag == *b"FX-AUTH1" => {
+                let wire = Wire::from_owned(OwnedHandle::from_raw(Kernel, h[0]));
+                if let Some(l) = live.as_mut() {
+                    l.device = Some(wire);
+                }
             }
             #[cfg(lode_live)]
             Ok(msg) if msg.bytes == 8 && msg.handles == 1 && tag == *b"FX-LIVE1" => {

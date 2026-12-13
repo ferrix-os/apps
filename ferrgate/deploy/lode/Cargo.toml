@@ -9,6 +9,11 @@ publish = false
 name = "fg-lode"
 path = "src/main.rs"
 
+[[bin]]
+name = "fg-identity"
+path = "src/device.rs"
+required-features = ["live"]
+
 [dependencies]
 ferrix-lode-core = { path = "../../../../../lib/log/lode" }
 ferrix-rt = { path = "../../../../system/native/rt" }

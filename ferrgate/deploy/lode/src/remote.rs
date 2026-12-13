@@ -6,7 +6,12 @@ use crate::{
 use alloc::{collections::VecDeque, sync::Arc};
 use ferrix_lode_core::live::Frame;
 pub struct Remote {
-    config: Arc<rustls::ClientConfig>,
+    config: Option<Arc<rustls::ClientConfig>>,
+    pub device: Option<Wire>,
+    enroll: Option<crate::enroll::Enrollment>,
+    renew: u64,
+    expires: u64,
+    backoff: u64,
     pipe: Option<Wire>,
     session: Option<Session>,
     recent: VecDeque<(u64, Frame)>,
@@ -18,10 +23,20 @@ pub struct Remote {
 }
 impl Remote {
     pub fn open() -> Option<Self> {
-        let (config, public) = identity::make()?;
+        let (config, public) = if cfg!(lode_auto) {
+            (None, b"FX-LIVE1".to_vec())
+        } else {
+            let (c, p) = identity::make()?;
+            (Some(c), p)
+        };
 
         Some(Self {
             config,
+            device: None,
+            enroll: None,
+            renew: if cfg!(lode_auto) { 0 } else { u64::MAX },
+            expires: u64::MAX,
+            backoff: 0,
             pipe: None,
             session: None,
             recent: VecDeque::new(),
@@ -59,6 +74,9 @@ impl Remote {
             Signals,
             handle::{Deadline, Object},
         };
+        if cfg!(lode_auto) && self.device.is_none() {
+            return false;
+        }
         let Some(port) = self.port.as_ref() else {
             return false;
         };
@@ -75,9 +93,18 @@ impl Remote {
                 self.armed[i] = true;
             }
         }
-        let deadline = self.session.as_ref().map_or(Deadline::Never, |s| {
-            Deadline::At(s.deadline().saturating_mul(1000000))
-        });
+        let deadline = if let Some(e) = &self.enroll {
+            Deadline::At(e.deadline * 1000000)
+        } else {
+            self.session.as_ref().map_or(Deadline::Never, |s| {
+                Deadline::At(
+                    s.deadline()
+                        .min(self.renew)
+                        .min(self.expires)
+                        .saturating_mul(1000000),
+                )
+            })
+        };
         match port.wait(deadline) {
             Ok(m) if m.key < 2 => {
                 self.armed[m.key as usize] = false;
@@ -91,6 +118,9 @@ impl Remote {
         }
     }
     pub fn pump(&mut self, control: &Wire) {
+        if cfg!(lode_auto) && self.device.is_none() {
+            return;
+        }
         let Some(w) = &self.pipe else {
             let now = clock();
             if now >= self.retry {
@@ -114,10 +144,43 @@ impl Remote {
             let id = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
             match (buf[4], n) {
                 (1, 5) => {
-                    self.session = Session::start(id, self.config.clone(), t);
+                    self.session = None;
+                    self.enroll = None;
+                    if t >= self.expires {
+                        self.config = None;
+                    }
+                    if t >= self.renew {
+                        self.backoff = (self.backoff * 2).clamp(5000, 900000);
+                        let mut jitter = [0; 4];
+                        let _ = crate::random::fill(&mut jitter);
+                        self.renew =
+                            t + self.backoff + u64::from(u32::from_be_bytes(jitter)) % 5000;
+                        self.enroll = crate::enroll::Enrollment::start(w, id, t);
+                    } else if let Some(c) = self.config.clone() {
+                        self.session = Session::start(id, c, t);
+                    } else {
+                        // The fixed TCP pump owns reconnect scheduling.
+                        let delay = self.renew.saturating_sub(t).min(900000) as u32;
+                        let _ = send(w, id, 5, &delay.to_le_bytes());
+                    }
                     self.lost = 0;
                 }
-                (0, 5) => self.session = None,
+                (0, 5) => {
+                    self.session = None;
+                    self.enroll = None;
+                }
+                (2, 6..) if self.enroll.is_some() => {
+                    if self
+                        .enroll
+                        .as_mut()
+                        .is_some_and(|e| e.id != id || e.input(&buf[5..n], t).is_none())
+                    {
+                        self.enroll = None;
+                        let _ = send(w, id, 0, &[]);
+                    }
+                    // Process a final confirmation before a queued TCP close.
+                    break;
+                }
                 (2, 6..) => {
                     if let Some(s) = self.session.as_mut()
                         && (s.id != id || s.input(&buf[5..n]).is_none())
@@ -133,8 +196,31 @@ impl Remote {
                 }
             }
         }
+        if let (Some(e), Some(device)) = (&mut self.enroll, &self.device) {
+            let id = e.id;
+            let result = e.drive(w, t, device);
+            // After a receipt the issuer may already have cut over, even
+            // if the last confirmation was lost. Retry promptly.
+            if e.pending.is_some() {
+                self.renew = self.renew.min(t + 5000);
+            }
+            match result {
+                Some(None) => return,
+                Some(Some(c)) => {
+                    self.config = Some(c);
+                    let mut jitter = [0; 4];
+                    let _ = crate::random::fill(&mut jitter);
+                    self.renew = t + 41_400_000 + u64::from(u32::from_be_bytes(jitter)) % 3_600_001;
+                    self.expires = t + 86_390_000;
+                    self.backoff = 0;
+                }
+                None => {}
+            }
+            self.enroll = None;
+            let _ = send(w, id, 0, &[]);
+        }
         if let Some(s) = self.session.as_mut()
-            && s.drive(w, t, &self.recent).is_none()
+            && (t >= self.renew || t >= self.expires || s.drive(w, t, &self.recent).is_none())
         {
             let _ = send(w, s.id, 0, &[]);
             self.session = None;

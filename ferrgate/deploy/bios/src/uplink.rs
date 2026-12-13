@@ -111,6 +111,12 @@ impl Pump {
                         }
                         match buf[4] {
                             2 if m.bytes > 5 => self.tx.extend_from_slice(&buf[5..m.bytes]),
+                            5 if m.bytes == 9 => {
+                                let delay = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
+                                self.close(net, t);
+                                self.next = t + u64::from(delay.clamp(1000, 900000));
+                                return;
+                            }
                             3 | 4 if m.bytes == 5 => {
                                 self.quiet = buf[4] == 3;
                                 self.retry = 0;
