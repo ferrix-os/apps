@@ -5,6 +5,7 @@
 extern crate alloc;
 mod counters;
 mod h3;
+mod logging;
 mod metrics;
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use ferrgate_bundle::Bundle;
@@ -83,6 +84,12 @@ fn run(link: &Wire) -> Result<(), i32> {
     let keys: Arc<dyn KeyChannel> = Arc::new(Keys(Wire::from_owned(OwnedHandle::from_raw(
         Kernel, handles[0],
     ))));
+    let m = link.read(&mut tag, &mut handles).map_err(|_| 27)?;
+    if m.handles != 1 || m.bytes != 8 || tag != *b"FX-LODE1" {
+        return Err(27);
+    }
+    let mut log = logging::Log::new(Wire::from_owned(OwnedHandle::from_raw(Kernel, handles[0])));
+    log.event(0, 10, 1);
     ferrgate_provider_a::self_test(&ferrgate_provider_a::PROVIDER).map_err(|_| 25)?;
     let raw = keys.call(&[0]).map_err(|_| 26)?;
     let active = raw.as_slice() == [1];
@@ -266,7 +273,7 @@ fn run(link: &Wire) -> Result<(), i32> {
         if t >= sample_check {
             sample_check = t.saturating_add(50);
             for _ in 0..8 {
-                let mut sample = [0; 27 * 8];
+                let mut sample = [0; 32 * 8];
                 match report.read(&mut sample, &mut []) {
                     Ok(m) if m.bytes == sample.len() => public.counters.sample = sample,
                     Err(ReadError::Failed(Error::ShouldWait)) => break,
@@ -289,6 +296,8 @@ fn run(link: &Wire) -> Result<(), i32> {
                 *sum = sum.saturating_add(n);
             }
         }
+        log.tick(t, &public.counters);
+        public.counters.log_lost = log.lost;
         let site = Site {
             files: &public,
             tls: false,
@@ -301,10 +310,21 @@ fn run(link: &Wire) -> Result<(), i32> {
             connection: 0,
         };
         if let Some(h3) = quic.as_mut() {
-            h3.step(&mut net, t, &site, date, &report)?;
+            h3.step(&mut net, t, &site, date, &report, &mut log)?;
         }
         clients.retain(|&id, c| {
+            c.http.access.enable();
+            let tls_failed = |c: &Client| {
+                c.tls
+                    .as_ref()
+                    .is_some_and(|tls| matches!(tls.phase(), ferrgate_tls::conn::Phase::Failed(_)))
+            };
+            let before = tls_failed(c);
             let keep = c.step(&mut net, id, &site, t, &date);
+            if !before && tls_failed(c) {
+                log.event(3, 1, 1);
+            }
+            log.drain(1, &mut c.http.access);
             let [good, bad] = c.http.take_results();
             for (sum, n) in detail.iter_mut().zip(c.http.take_detail()) {
                 *sum = sum.saturating_add(n);

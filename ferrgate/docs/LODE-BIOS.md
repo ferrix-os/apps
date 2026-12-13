@@ -1,39 +1,38 @@
-# Connecting Ferrgate to Lode on the BIOS web image
+# Reading Ferrgate logs on the Linux-free BIOS image
 
-**Status on 2026-12-13** - Integration plan. The Linux-free BIOS image has no Lode receiver or access-log channel. There is no runtime switch to enable one. Its public counters cannot recover individual past requests.
+The `--linuxless-web` build packages `net`, `web`, `signer` and `fg-lode` together. The kernel starts the receiver before web. There is no runtime switch. Rebuild the guest with the pinned apps revision and publish the matching dashboard and gateway together. Older guests have no log channel. The [managed service design](LOGS-AND-LODE.md) describes the separate max profile.
 
-For the managed service design see [Logs and Lode](LOGS-AND-LODE.md#6-lode-under-max). That design uses a partition manager. The BIOS image starts services directly, with `linux_abi=off`, `personality=none` and `fs=none`. Adding `Uses=ferrix.log` to a unit cannot connect this image.
+## Collect the stream
 
-## Where the records should go
+Capture the guest console on a trusted host. With QEMU, set its existing serial destination to `-serial file:/private/path/boot.log` at launch. Use a directory restricted to the operator. With a hosted VM, use its private serial console capture. The kernel also has local console output. Access to that console gives access to logs.
 
-The Ferrix paths below are relative to the OS checkout. Ferrgate paths are relative to this app.
+From the capture directory, follow Lode JSON records with
 
-1. **Start a receiver before web.** In Ferrix, `tools/common/test/bios.sh` packages net, web and signer. Add a native Lode receiver to the archive and start it in `src/kernel/src/discovery/appliance.rs` before the first call to `start_web`. Give it a bounded RAM store and a private readout channel. The existing Lode service depends on Linux interfaces for parts of ingestion and storage. Port the native receive and RAM paths first. The stock daemon cannot simply be copied into this image.
-2. **Agree on the wire format.** Ferrix [LOGGING.md section 5](https://github.com/ferrix-os/ferrix/blob/develop/docs/LOGGING.md) describes RECORD, INTEREST and DROPPED. The referenced `src/lib/proto/logproto` was absent at Ferrix revision `1af7342f7`. Locate or implement a shared, bounded codec before connecting either end. Define the maximum message size, version negotiation and handling of malformed messages. Attribute records from the sending channel and kernel identity. Treat names in payloads as claims.
-3. **Give web its own endpoint.** In `start_web`, create a fresh channel pair per web instance. Register the receiving end with Lode. Send the other end in a versioned bootstrap message after the signing handle and before giving the packet endpoint to net. Update `deploy/bios/src/main.rs::run` in the same change. Today it expects the seed and report handle, then FX-KEYS1, then the six-byte MAC. Explicitly signal logging unavailable if startup continues without Lode. Never send access records on the report channel. It carries binary samples toward web and the kernel reads at most one printable 160-byte status message per supervisor iteration.
-4. **Keep the request path independent.** Use nonblocking writes. Respect INTEREST before formatting, count full-channel losses and send DROPPED when capacity returns. Retain the loss count until delivery succeeds. On web restart, re-register the new endpoint. On receiver loss, continue serving, expose the loss and use a separate control path to replace the endpoint. Keep the signer and NIC handles out of the logger.
-5. **Provide private retrieval.** Expose a bounded, authenticated operator reader or a trusted host-side collector. Define retention and restart behavior before rollout. RAM records disappear on reboot. Keep the public metrics endpoint aggregate-only.
-
-## Where to emit events
-
-| Event | Producer | Counting rule |
-| --- | --- | --- |
-| HTTP/1 final reply | `proc/http/src/lib.rs`, Connection::write | Emit after write_ready succeeds for status 200 or later. Skip interim replies. |
-| HTTP/3 final reply | `proc/quic/src/streams.rs`, Streams::receive | Emit once when the stream finishes beside the status counters. Ignore retransmissions. |
-| Failure before a reply | `deploy/bios/src/h3.rs` and the TLS or parser error paths | Record a bounded reason and protocol. Never invent an HTTP status. |
-| Packet discard | `src/lib/network/net/src/` in Ferrix, summarized by web | Report deltas by reason. An unmatched packet may have no request ID. |
-
-Capture the method, route and start time while parsing. Carry that context through completion per request or stream. Drain events in web before dropping the connection. The aggregate `take_results()` and `take_detail()` calls have already lost request identity. A prepared reply does not prove delivery to the client.
-
-Use [the record schema and exclusions](LOGS-AND-LODE.md#2-the-access-record). For this image prefer a fixed route name over a raw path. Omit query strings, cookies, credentials, request bodies, activation data and sample nonces. Generate request IDs locally. Use monotonic time for durations. A proposed record for a missing asset is
-
-```text
-MESSAGE_ID=ferrgate.access FG_PROTOCOL=http1 FG_METHOD=GET FG_ROUTER=static FG_STATUS=404 FG_REASON=route.missing FG_DURATION_US=320
+```sh
+tail -F boot.log | sed -un 's/^.*lode  *\({.*}\)\r*$/\1/p' | jq --unbuffered -c .
 ```
 
-## Acceptance criteria for a private replica
+To group historical errors by protocol, status and route category, run
 
-- Send known successes and missing routes over HTTP/1 and HTTP/3. Use a controlled server failure for 5xx. Match records to the corresponding counter deltas over the same web lifetime, allowing for sampling and reported losses. Exclude the metrics reader's own requests.
-- Distinguish a missing asset from a server failure by grouping on protocol, route, status and reason. Check the edge separately. A response generated by the gateway never reaches the guest.
-- Fill the logging channel, stop the receiver and restart web independently. HTTP must continue, losses must be visible and records must resume under the correct identity.
-- Check that marked secrets and line breaks cannot leak or forge records. Confirm that the public dashboard exposes no raw logs.
+```sh
+sed -n 's/^.*lode  *\({.*}\)\r*$/\1/p' boot.log |
+  jq -r 'select(.MESSAGE_ID == "ferrgate.access" and (.FG_STATUS | tonumber) >= 400) | [.FG_PROTOCOL,.FG_STATUS,.FG_ROUTER,.FG_METHOD] | @tsv' |
+  sort | uniq -c | sort -nr
+```
+
+The native receiver uses `ferrix-lode-core` records and its JSON formatter. The guest has a volatile delivery queue. Keep and rotate captures on the host for historical queries. There is no on-disk guest journal, public log endpoint or Linux journal socket.
+
+## Interpret the fields
+
+- `ferrgate.access` records a prepared HTTP/1 or HTTP/3 reply. `FG_STATUS` is the final code. Delivery to the client can still fail. Gateway-generated replies do not reach the guest.
+- `FG_METHOD` distinguishes GET, HEAD, other and unknown. `FG_ROUTER` is a fixed category derived from the first canonical path segment. It distinguishes root, static, metrics, health, control, other and unknown. Raw URLs, query strings, peer addresses, headers, bodies and key material never enter this format.
+- `ferrgate.ops` reports web startup, TLS and QUIC failures, lost records and packet discard deltas. Group by `FG_REASON` and sum `FG_COUNT`. A backlog or allocation refusal warrants investigation separately from unmatched TCP or unbound UDP. Packets may arrive without any HTTP request.
+- `FG_MONOTONIC_US` is the producer timestamp in microseconds since guest boot. Lode stamps receipt separately. Sequence numbers restart with the receiver. This version does not measure individual request duration or assign distributed trace IDs.
+
+## Delivery and recovery
+
+The supervisor hands web a write-only channel tagged `FX-LODE1`. Its peer goes to the receiver with read and wait rights. Each 32-byte `FGL1` message carries fixed numeric codes and counters. The receiver has no NIC or signing handle. A separate supervisor channel carries formatted output. The console drain accepts at most two printable records of up to 1024 bytes per 100 ms tick and excludes them from the kernel log ring.
+
+Web buffers up to 32 replies per connection dispatch. Its normal budget is 16 records per second, with the last three slots withheld from replies below 500. A separate loss summary retries after a failed send. The receiver buffers up to 64 formatted lines in addition to the bounded kernel channels. Web continues on a full pipe. On the dashboard, `logDropped` counts web-side losses since web started. It cannot detect records lost later in the receiver or by the host console. Use the HTTP counters for unsampled totals.
+
+The supervisor retries a terminated receiver after five seconds with the retained channel. A web restart gets a fresh pipe. Check the Lode row for uptime and restarts. If records stop, inspect the console for receiver errors, compare web and Lode uptimes, and check loss counts before interpreting silence as a lack of traffic.

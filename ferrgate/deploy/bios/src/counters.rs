@@ -10,13 +10,14 @@ pub struct Counters {
     pub refused: u64,
     pub replies: u64,
     pub quic: [u64; 3],
+    pub log_lost: u64,
     pub failed: u64,
     pub detail: [u64; 4],
     pub reasons: [u64; 6],
     pub drops: [u64; 3],
     pub driver_drops: u64,
     pub tx_drops: u64,
-    pub sample: [u8; 27 * 8],
+    pub sample: [u8; 32 * 8],
 }
 impl Default for Counters {
     fn default() -> Self {
@@ -29,20 +30,21 @@ impl Default for Counters {
             refused: 0,
             replies: 0,
             quic: [0; 3],
+            log_lost: 0,
             failed: 0,
             detail: [0; 4],
             reasons: [0; 6],
             drops: [0; 3],
             driver_drops: 0,
             tx_drops: 0,
-            sample: [0; 27 * 8],
+            sample: [0; 32 * 8],
         }
     }
 }
 impl Counters {
     pub fn render(&self, now: u64) -> Option<String> {
         let c = self;
-        let mut w = [0u64; 27];
+        let mut w = [0u64; 32];
         for (v, b) in w.iter_mut().zip(c.sample.chunks_exact(8)) {
             let Ok(bytes) = b.try_into() else {
                 return None;
@@ -56,7 +58,10 @@ impl Counters {
             return None;
         }
         let mut services = String::new();
-        for (name, row) in ["net", "web", "signer"].iter().zip(w[12..].chunks_exact(5)) {
+        for (name, row) in ["net", "web", "signer", "lode"]
+            .iter()
+            .zip(w[12..].chunks_exact(5))
+        {
             if !services.is_empty() {
                 services.push(',');
             }
@@ -74,7 +79,7 @@ impl Counters {
             concat!(
                 r#"{{"uptime":{},"sampled":{},"managedKiB":{},"freeKiB":{},"cpuBp":{},"switches":{},"#,
                 r#""rx":{},"tx":{},"rxFrames":{},"txFrames":{},"open":{},"refused":{},"replies":{},"quicRx":{},"quicTx":{},"h3Replies":{},"#,
-                r#""kernelMs":{},"peakKiB":{},"success":{},"failure":{},"services":{{{}}},"#,
+                r#""logDropped":{},"kernelMs":{},"peakKiB":{},"success":{},"failure":{},"services":{{{}}},"#,
                 r#""programFrameRefusals":{},"quotaRefusals":{{"memory":{},"objects":{},"tasks":{},"kernel":{},"tables":{}}},"#,
                 r#""httpErrors":{{"client":{},"server":{},"s404":{},"s500":{},"s503":{}}},"#,
                 r#""unmatched":{{"tcp":{},"backlog":{},"charge":{},"udp":{},"icmp":{},"protocol":{}}},"#,
@@ -96,6 +101,7 @@ impl Counters {
             c.quic[0],
             c.quic[1],
             c.quic[2],
+            c.log_lost,
             now,
             peak * 4,
             c.replies.saturating_sub(c.failed),

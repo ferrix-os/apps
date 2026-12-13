@@ -162,6 +162,14 @@ impl Message {
 }
 
 impl Request {
+    /// Closed access labels after decoding the head.
+    pub fn access_labels(&self) -> [u8; 2] {
+        self.message
+            .head
+            .as_ref()
+            .map(super::labels)
+            .unwrap_or_default()
+    }
     /// Accept only a 62-bit client-initiated bidirectional QUIC stream.
     pub fn new(stream: u64) -> Result<Self, Error> {
         if stream & 3 != 0 || stream >= 1_u64 << 62 {

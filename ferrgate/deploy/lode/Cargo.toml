@@ -1,0 +1,21 @@
+[workspace]
+[package]
+name = "ferrgate-lode"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "fg-lode"
+path = "src/main.rs"
+
+[dependencies]
+ferrix-lode-core = { path = "../../../../../lib/log/lode" }
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrix-native-abi = { path = "../../../../../lib/proto/native-abi" }
+ferrgate-heap = { path = "../../proc/heap" }
+
+[profile.dev]
+panic = "abort"
+opt-level = 2
+debug = 0

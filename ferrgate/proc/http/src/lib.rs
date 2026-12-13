@@ -25,6 +25,57 @@
 extern crate alloc;
 
 pub mod endpoint;
+/// Closed labels only. No path, query, header or peer data crosses the log channel.
+pub fn labels(head: &RequestHead) -> [u8; 2] {
+    let method = match head.method.as_str() {
+        "GET" => 1,
+        "HEAD" => 2,
+        _ => 3,
+    };
+    let route = match head.path.as_ref().map(|p| p.segments()) {
+        Some([]) => 1,
+        Some([first, ..]) => match first.as_str() {
+            "assets" | "status.js" | "status.css" | "style.css" | "index.html" | "status.html" => 2,
+            "sample" | "metrics.json" => 3,
+            "health.txt" => 4,
+            "boot" | "activate" | "acme-ticket" | ".well-known" => 5,
+            _ => 6,
+        },
+        None => 0,
+    };
+    [method, route]
+}
+/// Optional bounded per-dispatch log. Producers never wait for the consumer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Access {
+    enabled: bool,
+    records: Vec<(u16, [u8; 2])>,
+    lost: u64,
+}
+impl Access {
+    /// Enable before receiving bytes on an appliance connection.
+    pub fn enable(&mut self) {
+        self.enabled = true;
+    }
+    /// Record a prepared final reply.
+    pub fn push(&mut self, status: u16, labels: [u8; 2]) {
+        if !self.enabled {
+            return;
+        }
+        if self.records.len() >= 32 || self.records.try_reserve(1).is_err() {
+            self.lost = self.lost.saturating_add(1);
+        } else {
+            self.records.push((status, labels));
+        }
+    }
+    /// Hand off each reply once and return the overflow count.
+    pub fn drain(&mut self, mut emit: impl FnMut(u16, [u8; 2])) -> u64 {
+        for (status, labels) in self.records.drain(..) {
+            emit(status, labels);
+        }
+        core::mem::take(&mut self.lost)
+    }
+}
 pub mod exchange;
 pub mod fetches;
 mod h2;
@@ -148,6 +199,9 @@ pub struct Connection {
     /// connection, so its [`StreamId`] is `(connection, answered)`.
     answered: u32,
     request_limit: u32,
+    /// Optional access events for the owning transport.
+    pub access: Access,
+    labels: [u8; 2],
     results: [u64; 2],
     detail: [u64; 4],
     closed: bool,
@@ -200,6 +254,8 @@ impl Connection {
             request_limit: max_requests.clamp(1, 10_000),
             parser: RequestParser::new(options),
             answered: 0,
+            access: Access::default(),
+            labels: [0; 2],
             results: [0; 2],
             detail: [0; 4],
             closed: false,
@@ -266,6 +322,7 @@ impl Connection {
 
     /// Answer one request head.
     fn request(&mut self, head: &RequestHead, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
+        self.labels = labels(head);
         self.answered = self.answered.saturating_add(1);
         let persist = if !head.persist || self.answered >= self.request_limit {
             Persist::Close
@@ -324,6 +381,7 @@ impl Connection {
                 let written = write_ready(&ready, date, persist, out);
                 if written.is_ok() && ready.response.status >= 200 {
                     let status = ready.response.status;
+                    self.access.push(status, core::mem::take(&mut self.labels));
                     for (total, matches) in self.detail.iter_mut().zip([
                         (400..500).contains(&status),
                         status == 404,

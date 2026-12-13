@@ -22,6 +22,7 @@ pub(super) struct Streams {
     // start a second request or obtain credit twice.
     pub(super) finished: BTreeMap<u64, u64>,
     consumed: u64,
+    pub(super) access: ferrgate_http::Access,
     pub(super) errors: u64,
     pub(super) detail: [u64; 4],
     requests: BTreeMap<u64, Request>,
@@ -153,6 +154,7 @@ impl Streams {
             connection: site.connection,
             stream: (id / 4 + 1) as u32,
         };
+        let labels = request.access_labels();
         let Outcome::Ready(mut response) = request
             .finish(key, site, date, self.peer)
             .map_err(Error::Request)?
@@ -172,6 +174,7 @@ impl Streams {
             .highest();
         self.finished.insert(id, size);
         let status = response.status;
+        self.access.push(status, labels);
         for (total, matches) in self.detail.iter_mut().zip([
             (400..500).contains(&status),
             status == 404,

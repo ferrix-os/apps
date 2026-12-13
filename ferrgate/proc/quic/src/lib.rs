@@ -148,6 +148,10 @@ impl Connection {
     pub fn failed_replies(&self) -> u64 {
         self.streams.errors
     }
+    /// Access records for completed streams.
+    pub fn access(&mut self) -> &mut ferrgate_http::Access {
+        &mut self.streams.access
+    }
     /// Drain counts for 4xx, 404, 500 and 503.
     pub fn take_detail(&mut self) -> [u64; 4] {
         core::mem::take(&mut self.streams.detail)

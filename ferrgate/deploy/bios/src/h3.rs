@@ -57,6 +57,7 @@ impl H3 {
         site: &Site<'_>,
         date: HttpDate,
         report: &super::Wire,
+        log: &mut super::logging::Log,
     ) -> Result<(), i32> {
         self.peers.retain(|_, (expiry, _)| *expiry > t);
         let site = Site {
@@ -105,6 +106,10 @@ impl H3 {
                         None
                     }
                     Ok(Admission::Accepted(c)) => Some((t + 30_000, c)),
+                    Err(_) => {
+                        log.event(2, 2, 1);
+                        None
+                    }
                     _ => None,
                 }
             } else {
@@ -113,7 +118,10 @@ impl H3 {
             if let Some((expiry, mut conn)) = conn {
                 let old = conn.replies();
                 let failed = conn.failed_replies();
-                match conn.receive(peer, body, &site, date) {
+                conn.access().enable();
+                let result = conn.receive(peer, body, &site, date);
+                log.drain(2, conn.access());
+                match result {
                     Ok(out) => {
                         self.replies += conn.replies().saturating_sub(old) as u64;
                         self.failed += conn.failed_replies().saturating_sub(failed);
@@ -134,6 +142,7 @@ impl H3 {
                         );
                     }
                     Err(why) => {
+                        log.event(2, 2, 1);
                         self.errors += 1;
                         if self.errors <= 8 {
                             let _ = report.write(alloc::format!("QUIC {why:?}").as_bytes());
