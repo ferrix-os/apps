@@ -23,6 +23,7 @@ impl Log {
     }
     // The supervisor alone sends handles on this per-web FIFO.
     pub fn attach(&mut self, wire: Wire) {
+        ferrix_rt::log::set_interest(0);
         self.wire = Some(wire);
         self.event(0, 10, 1);
     }
@@ -43,7 +44,11 @@ impl Log {
         self.budget = self.budget.saturating_sub(1);
     }
     pub fn drain(&mut self, proto: u8, access: &mut ferrgate_http::Access) {
+        let info = ferrix_rt::log::enabled(ferrix_rt::log::Level::Info);
         let missed = access.drain(|status, labels| {
+            if status < 400 && !info {
+                return;
+            }
             if self.budget == 0
                 || (status < 500 && self.budget <= 3)
                 || !self.send(proto, status, labels, 0, 1)

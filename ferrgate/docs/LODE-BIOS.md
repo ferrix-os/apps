@@ -30,6 +30,18 @@ The native receiver uses `ferrix-lode-core` records and its JSON formatter. The 
 - `FG_CHANNEL` names the configured input. Only `_FERRIX_PROCESS` and `_FERRIX_JOB` come from kernel sender metadata. Normal QUIC closes and stream cancellations have separate reason codes.
 - `FG_MONOTONIC_US` is the producer timestamp in microseconds since guest boot. Lode stamps receipt separately. Sequence numbers restart with the receiver. This version does not measure individual request duration or assign distributed trace IDs.
 
+## Local INTEREST
+
+At 32 pending lines the receiver may ask the supervisor to reduce successful
+access samples. Serial enqueue failure triggers the same policy. The
+supervisor accepts only a fixed hint, sets its own expiry of at most two
+seconds, and sends at most one update per second on the existing status
+FIFO. Web skips access statuses below 400 before encoding them during that
+interval. Filtered samples do not increase the loss counter. Operational
+events and HTTP errors retain their existing budgets. Reattachment clears
+the lease. This uses no reverse rights on the record channel and exposes
+no remote control. Use matching kernel, runtime and apps revisions.
+
 ## Delivery and recovery
 
 The supervisor hands web a write-only channel tagged `FX-LODE1`. Its peer goes to the receiver with read and wait rights. Each 32-byte `FGL1` message carries fixed numeric codes and counters. The receiver has no NIC or signing handle. A separate supervisor channel carries formatted output. The console drain accepts at most two printable records of up to 1024 bytes per 100 ms tick and excludes them from the kernel log ring.

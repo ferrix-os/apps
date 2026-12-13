@@ -285,6 +285,14 @@ fn run(link: &Wire) -> Result<(), i32> {
                             log.attach(Wire::from_owned(owned));
                         }
                     }
+                    Ok(m) if m.bytes == 8 => {
+                        if let Ok(bytes) = sample[..8].try_into()
+                            && let Some(word) = ferrix_rt::interest::decode(bytes)
+                            && ferrix_rt::interest::active(word, now()) == Some(4)
+                        {
+                            ferrix_rt::log::set_interest(word);
+                        }
+                    }
                     Ok(m) if m.bytes == sample.len() => public.counters.sample = sample,
                     Err(ReadError::Failed(Error::ShouldWait)) => break,
                     // A failed handle delivery can leave the message queued.

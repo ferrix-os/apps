@@ -83,6 +83,7 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
     let mut input: Option<Wire> = None;
     let mut pending = VecDeque::new();
     let mut seq = 0u64;
+    let mut retry = 0;
     loop {
         let mut tag = [0; 8];
         let mut h = [Handle::INVALID];
@@ -92,6 +93,14 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             }
             Err(ReadError::Failed(Error::ShouldWait)) => {}
             _ => return 2,
+        }
+        // Ask to suspend successful access samples ahead of the backlog.
+        // Never block a record on delivery of this hint.
+        if pending.len() >= 32 {
+            let at = clock();
+            if at >= retry && control.write(b"FX-WARN1").is_ok() {
+                retry = at.saturating_add(1_000_000_000);
+            }
         }
         while let Some(line) = pending.front() {
             match control.write(Vec::as_slice(line)) {
