@@ -39,6 +39,27 @@ fn site(bytes: &[u8], tls: bool) -> Site<'_> {
     }
 }
 
+#[test]
+fn http1_request_limit_closes_at_the_boundary_even_in_a_pipeline() {
+    let bytes = bundle_bytes();
+    let site = site(&bytes, true);
+    let date = HttpDate::from_unix(0);
+    assert_eq!(Connection::new(Options::default()).request_limit, 1000);
+    assert_eq!(
+        Connection::with_request_limit(Options::default(), u32::MAX).request_limit,
+        10_000
+    );
+    for (limit, expected) in [(0, 1), (2, 2)] {
+        let mut c = Connection::with_request_limit(Options::default(), limit);
+        let mut out = Vec::new();
+        let data = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(3);
+        assert_eq!(c.receive(&data, &site, &date, &mut out), After::Close);
+        assert_eq!(c.answered(), expected);
+        assert_eq!(c.receive(&data, &site, &date, &mut out), After::Close);
+        assert_eq!(c.answered(), expected);
+    }
+}
+
 /// What a fresh connection answers `input` with, and whether it stays open.
 fn exchange(input: &str, tls: bool) -> (String, After) {
     let bytes = bundle_bytes();

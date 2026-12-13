@@ -39,6 +39,10 @@ pub enum Error {
     Crypto,
     /// Stream protocol or unsupported exchange.
     Http,
+    /// HTTP/3 control stream failure.
+    Control(ferrgate_http3::Error),
+    /// HTTP/3 request failure.
+    Request(ferrgate_http::h3::Error),
     /// Packet, stream or flow budget exhausted.
     Limit,
     /// Peer closed the connection.
@@ -136,6 +140,14 @@ impl Listener {
 }
 
 impl Connection {
+    /// Number of response streams completed by this connection.
+    pub fn replies(&self) -> usize {
+        self.streams.finished.len()
+    }
+    /// Completed streams that returned HTTP 4xx or 5xx.
+    pub fn failed_replies(&self) -> u64 {
+        self.streams.errors
+    }
     fn space(&mut self, level: Level) -> &mut Space {
         match level {
             Level::Initial => &mut self.initial,

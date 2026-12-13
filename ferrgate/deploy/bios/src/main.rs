@@ -1,0 +1,473 @@
+//! A small, read-only Ferrgate site on a dedicated Ferrix Ethernet channel.
+#![no_std]
+#![no_main]
+#![forbid(unsafe_code)]
+extern crate alloc;
+mod counters;
+mod h3;
+mod metrics;
+use alloc::{collections::BTreeMap, format, vec, vec::Vec};
+use ferrgate_bundle::Bundle;
+use ferrgate_heap as _;
+use ferrgate_http::{After, Connection, Site};
+use ferrgate_http1::{HttpDate, Options, response::Policy};
+use ferrgate_net::{Lease, Listener, Net, Plan, Read};
+use ferrix_native_abi::{handle::Handle, signals::Signals};
+use ferrix_rt::native::{
+    channel::{Channel, ReadError},
+    error::Error,
+    handle::{Deadline, Object, OwnedHandle},
+    lift_calls,
+};
+use ferrix_rt::{Bootstrap, Kernel};
+
+ferrix_rt::entry!(main);
+
+type Wire = Channel<Kernel>;
+use alloc::{string::String, sync::Arc};
+use ferrgate_keyproto::KeyChannel;
+use ferrgate_tls::conn::TlsConnection;
+use ferrgate_tls_unit::identity::{KernelClock, Keys, RANDOM};
+fn configure(keys: Arc<dyn KeyChannel>) -> Result<Arc<rustls::ServerConfig>, i32> {
+    let pem = include_str!(concat!(env!("OUT_DIR"), "/chain.pem"));
+    let site = ferrgate_tls::Site {
+        names: vec!["live.ferrix-os.org".into()],
+        chain: ferrgate_tls_unit::certificates(pem)
+            .into_iter()
+            .map(rustls::pki_types::CertificateDer::from)
+            .collect(),
+        key: 1,
+        versions: ferrgate_tls::Versions::HTTP1,
+    };
+    let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
+    ferrgate_tls::server_config(provider, Arc::new(KernelClock), &site, keys).map_err(|_| 28)
+}
+fn hex(bytes: &[u8]) -> String {
+    use core::fmt::Write;
+    let mut text = String::new();
+    for b in bytes {
+        let _ = write!(text, "{b:02x}");
+    }
+    text
+}
+
+fn now() -> u64 {
+    lift_calls::clock_read(Kernel, 0).unwrap_or_default()
+}
+fn idle(link: &Wire, ns: u64) {
+    let _ = link.wait_one(Signals::READABLE, Deadline::At(now().saturating_add(ns)));
+}
+
+fn main(boot: Bootstrap) -> i32 {
+    match boot.and_then(|link| run(&link).err()) {
+        Some(error) => error,
+        None => 1,
+    }
+}
+
+fn run(link: &Wire) -> Result<(), i32> {
+    let mut secret = [0; 8];
+    let mut handles = [Handle::INVALID];
+    let msg = link.read(&mut secret, &mut handles).map_err(|_| 11)?;
+    if msg.handles != 1 || msg.bytes != 8 {
+        return Err(12);
+    }
+    let report = Wire::from_owned(OwnedHandle::from_raw(Kernel, handles[0]));
+    let seed = u64::from_ne_bytes(secret);
+    report.write(b"Ferrgate starting").map_err(|_| 13)?;
+    let mut tag = [0; 8];
+    let m = link.read(&mut tag, &mut handles).map_err(|_| 23)?;
+    if m.handles != 1 || m.bytes != 8 || tag != *b"FX-KEYS1" {
+        return Err(24);
+    }
+    let keys: Arc<dyn KeyChannel> = Arc::new(Keys(Wire::from_owned(OwnedHandle::from_raw(
+        Kernel, handles[0],
+    ))));
+    ferrgate_provider_a::self_test(&ferrgate_provider_a::PROVIDER).map_err(|_| 25)?;
+    let raw = keys.call(&[0]).map_err(|_| 26)?;
+    let active = raw.as_slice() == [1];
+    if !active && raw.len() != 32 {
+        return Err(27);
+    }
+    let fingerprint = hex(&ferrix_sha256::digest(&raw)[..16]);
+    let activation = metrics::Activation {
+        keys,
+        ready: core::cell::Cell::new(active),
+        public: hex(&raw),
+    };
+    let mut config = None;
+    let mut quic: Option<h3::H3> = None;
+    idle(link, 5_000_000_000);
+    let mut mac = [0; 6];
+    if link.read(&mut mac, &mut []).map_err(|_| 14)?.bytes != 6 {
+        return Err(15);
+    }
+    let plan = Plan {
+        mac,
+        mtu: 1500,
+        steered: vec![80, 443],
+        steered_udp: vec![443],
+        listeners: vec![
+            Listener {
+                port: 80,
+                udp: false,
+                max_connections: 16,
+                max_per_address: 6,
+                backlog: 16,
+                idle: 10_000,
+            },
+            Listener {
+                port: 443,
+                udp: false,
+                max_connections: 16,
+                max_per_address: 8,
+                backlog: 12,
+                idle: 10_000,
+            },
+            Listener {
+                port: 443,
+                udp: true,
+                max_connections: 8,
+                max_per_address: 4,
+                backlog: 8,
+                idle: 30000,
+            },
+        ],
+        upstreams: vec![],
+    };
+    let mut net = Net::new(plan, seed).map_err(|_| 16)?;
+    let lease = include!(concat!(env!("OUT_DIR"), "/address.rs"));
+    net.lease(lease);
+    let files = Bundle::open(
+        include_bytes!(concat!(env!("OUT_DIR"), "/site.fgb")),
+        include_bytes!(concat!(env!("OUT_DIR"), "/site.sha")),
+    )
+    .map_err(|_| 17)?;
+    let mut public = metrics::Public {
+        bundle: files,
+        counters: Default::default(),
+        challenge: Default::default(),
+        activation,
+    };
+    if active {
+        config = Some(configure(Arc::clone(&public.activation.keys))?);
+        quic = Some(h3::H3::new(configure(Arc::clone(
+            &public.activation.keys,
+        ))?)?);
+        let _ = report.write(b"TLS-RESUMED live.ferrix-os.org:443");
+    }
+    let [a, b, c, d] = lease.address;
+    let banner = format!("FERRGATE-READY http://{a}.{b}.{c}.{d}/");
+    report.write(banner.as_bytes()).map_err(|_| 18)?;
+    let waiting = format!("TLS key fingerprint {fingerprint}");
+    if !active {
+        report.write(waiting.as_bytes()).map_err(|_| 29)?;
+    }
+    let mut next = now() / 1_000_000 + 8_000;
+    let mut clients = BTreeMap::new();
+    let mut packets = ferrix_netring::batch::Batch::default();
+    let mut served = 0u64;
+    let mut failed = 0u64;
+    let mut sweep = 0;
+    use ferrgate_http::{Route, Target};
+    let domain = [String::from("live.ferrix-os.org")];
+    let direct = [format!("{a}.{b}.{c}.{d}")];
+    let files = Route {
+        hosts: &domain,
+        prefix: &[],
+        strip: &[],
+        headers: &[],
+        target: Target::Files,
+    };
+    let allowed = [
+        [".well-known".into()],
+        ["acme-ticket".into()],
+        ["health.txt".into()],
+    ];
+    let routes = [
+        Route {
+            prefix: &allowed[0],
+            ..files
+        },
+        Route {
+            prefix: &allowed[1],
+            ..files
+        },
+        Route {
+            prefix: &allowed[2],
+            ..files
+        },
+        Route {
+            target: Target::Redirect {
+                to: "https://live.ferrix-os.org",
+                permanent: false,
+            },
+            ..files
+        },
+        Route {
+            hosts: &direct,
+            ..files
+        },
+    ];
+    let mut sample_check = 0;
+    loop {
+        let t = now() / 1_000_000;
+        let mut received = 0;
+        while received < 32 {
+            match link.read(packets.buffer(), &mut []) {
+                Ok(data) if data.bytes == 8 => {
+                    public.counters.driver_drops = packets.counter();
+                    received += 1;
+                }
+                Ok(data) if packets.decode(data.bytes) => {
+                    received += packets.count();
+                    while let Some(frame) = packets.take_frame() {
+                        public.counters.rx += frame.len() as u64;
+                        public.counters.rx_frames += 1;
+                        net.frame_in(frame, t);
+                    }
+                }
+                Err(ReadError::Failed(Error::ShouldWait)) => break,
+                _ => return Err(19),
+            }
+        }
+        if net.poll_at().is_some_and(|deadline| deadline <= t) {
+            net.on_timer(t);
+        }
+        for _ in 0..24 {
+            let Some(client) = net.accept() else { break };
+            let tls = if client.listener == 1 {
+                let Some(tls) = config
+                    .as_ref()
+                    .and_then(|cfg| TlsConnection::new(Arc::clone(cfg)).ok())
+                else {
+                    net.close(client.connection);
+                    continue;
+                };
+                Some(tls)
+            } else {
+                None
+            };
+            clients.insert(client.connection, Client::new(t, tls));
+        }
+        for id in net.reclaimed() {
+            clients.remove(&id);
+        }
+        if sweep <= t {
+            for id in net.idle(t, 15_000) {
+                clients.remove(&id);
+            }
+            sweep = t + 1000;
+        }
+        let date = HttpDate::from_unix(lift_calls::clock_read(Kernel, 1).map_err(|_| 21)?);
+        // The kernel reports once a second. Avoid a syscall on every
+        // trip through the packet loop, even when the channel is empty.
+        if t >= sample_check {
+            sample_check = t.saturating_add(50);
+            for _ in 0..8 {
+                let mut sample = [0; 27 * 8];
+                match report.read(&mut sample, &mut []) {
+                    Ok(m) if m.bytes == sample.len() => public.counters.sample = sample,
+                    Err(ReadError::Failed(Error::ShouldWait)) => break,
+                    _ => return Err(22),
+                }
+            }
+        }
+        public.counters.open = net.open();
+        public.counters.refused = net.refused();
+        public.counters.replies = served;
+        public.counters.failed = failed;
+        public.counters.drops = net.packet_drops();
+        if let Some(q) = &quic {
+            public.counters.quic = [q.received, q.sent, q.replies];
+            public.counters.replies += q.replies;
+            public.counters.failed += q.failed;
+        }
+        let site = Site {
+            files: &public,
+            tls: false,
+            policy: Policy::DEFAULT,
+            hidden: false,
+            routes: if config.is_some() { &routes } else { &[] },
+            peer: None,
+            sni: None,
+            redirect: false,
+            connection: 0,
+        };
+        if let Some(h3) = quic.as_mut() {
+            h3.step(&mut net, t, &site, date, &report)?;
+        }
+        clients.retain(|&id, c| {
+            let keep = c.step(&mut net, id, &site, t, &date);
+            let [good, bad] = c.http.take_results();
+            served = served.saturating_add(good).saturating_add(bad);
+            failed = failed.saturating_add(bad);
+            if keep {
+                true
+            } else {
+                net.close(id);
+                false
+            }
+        });
+        let mut sent = false;
+        for _ in 0..2 {
+            packets.clear();
+            let mut size = 0;
+            while !packets.full() {
+                let Some(bytes) = net.frame_out(t) else {
+                    break;
+                };
+                packets
+                    .reserve(bytes.len())
+                    .ok_or(20)?
+                    .copy_from_slice(&bytes);
+                size += bytes.len() as u64;
+            }
+            if packets.count() == 0 {
+                break;
+            }
+            match link.write(packets.bytes()) {
+                Ok(()) => {
+                    public.counters.tx += size;
+                    public.counters.tx_frames += packets.count() as u64;
+                    sent = true;
+                }
+                Err(Error::ShouldWait) => {
+                    public.counters.tx_drops += packets.count() as u64;
+                    break;
+                }
+                Err(_) => return Err(20),
+            }
+            if !packets.full() {
+                break;
+            }
+        }
+        if public.activation.ready.get() && config.is_none() {
+            match configure(Arc::clone(&public.activation.keys)) {
+                Ok(cfg) => {
+                    quic = Some(h3::H3::new(configure(Arc::clone(
+                        &public.activation.keys,
+                    ))?)?);
+                    config = Some(cfg);
+                    let _ = report.write(b"TLS-READY live.ferrix-os.org:443");
+                }
+                Err(_) => {
+                    let _ = report.write(b"TLS setup failed");
+                    return Err(28);
+                }
+            }
+        }
+        if t >= next {
+            if config.is_none() {
+                next = t + 8000;
+                let _ = report.write(waiting.as_bytes());
+            } else {
+                next = t + 30_000;
+                let _ = report.write(
+                    format!("TLS-READY live.ferrix-os.org:443   replies {served}").as_bytes(),
+                );
+            }
+        }
+        if !sent {
+            idle(link, 5_000_000);
+        }
+    }
+}
+
+struct Client {
+    tls: Option<TlsConnection>,
+    http: Connection,
+    deadline: u64,
+    pending: Vec<u8>,
+    offset: usize,
+    end: bool,
+}
+impl Client {
+    fn new(t: u64, tls: Option<TlsConnection>) -> Self {
+        Self {
+            http: if cfg!(feature = "extended-http1") && tls.is_some() {
+                Connection::with_request_limit(Options::default(), 10_000)
+            } else {
+                Connection::new(Options::default())
+            },
+            tls,
+            deadline: t + 15_000,
+            pending: Vec::new(),
+            offset: 0,
+            end: false,
+        }
+    }
+    fn step(&mut self, net: &mut Net, id: u32, site: &Site<'_>, t: u64, date: &HttpDate) -> bool {
+        if t >= self.deadline {
+            return false;
+        }
+        if self.pending.is_empty() {
+            let mut input = [0; 2048];
+            match net.read(id, &mut input) {
+                Read::Bytes(n) => {
+                    if let Some(tls) = self.tls.as_mut() {
+                        tls.receive(&input[..n]);
+                        let plain = tls.take_plaintext();
+                        if !plain.is_empty() {
+                            let mut answer = Vec::new();
+                            let secure = Site {
+                                tls: true,
+                                routes: &[],
+                                sni: ferrgate_proto::Name::new(b"live.ferrix-os.org"),
+                                policy: Policy {
+                                    hsts: None,
+                                    ..Policy::DEFAULT
+                                },
+                                ..*site
+                            };
+                            self.end = self.http.receive(&plain, &secure, date, &mut answer)
+                                == After::Close;
+                            if !answer.is_empty() {
+                                // Only advertise an active QUIC listener, only over TLS.
+                                if let Some(pos) = answer.windows(4).position(|w| w == b"\r\n\r\n")
+                                {
+                                    answer.splice(
+                                        pos..pos,
+                                        b"\r\nalt-svc: h3=\":443\"; ma=300".iter().copied(),
+                                    );
+                                }
+                                if tls.send(&answer).is_err() {
+                                    return false;
+                                }
+                            }
+                            if self.end {
+                                tls.close();
+                            }
+                        }
+                        self.end |= tls.is_over();
+                        self.pending = tls.take_outgoing();
+                        if self.pending.is_empty() {
+                            return !self.end;
+                        }
+                    } else {
+                        self.end = self
+                            .http
+                            .receive(&input[..n], site, date, &mut self.pending)
+                            == After::Close;
+                        if self.pending.is_empty() {
+                            return true;
+                        }
+                    }
+                }
+                Read::Empty => return true,
+                _ => return false,
+            }
+        }
+        let Some(n) = net.write(id, &self.pending[self.offset..], t) else {
+            return false;
+        };
+        self.offset += n;
+        if self.offset == self.pending.len() {
+            self.pending.clear();
+            self.offset = 0;
+            self.deadline = t + 15_000;
+            return !self.end;
+        }
+        true
+    }
+}

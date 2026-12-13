@@ -42,7 +42,7 @@ pub use ferrgate_proto::StreamId;
 
 use exchange::{Answer, Payload, Ready};
 
-/// The most requests one connection is answered (`limits.keepalive_requests`).
+/// Default per-connection request limit (`limits.keepalive_requests`).
 pub const KEEPALIVE_REQUESTS: u32 = 1000;
 
 /// A proxied route's upstream as `fg-http` sees it: `fg-proxy`, over its
@@ -147,6 +147,8 @@ pub struct Connection {
     /// Requests read so far; the latest one's stream number on this
     /// connection, so its [`StreamId`] is `(connection, answered)`.
     answered: u32,
+    request_limit: u32,
+    results: [u64; 2],
     closed: bool,
     /// A proxied request waiting for the rest of its body.
     pending: Option<Pending>,
@@ -186,9 +188,18 @@ impl Connection {
     /// A connection whose requests are read as `options` says.
     #[must_use]
     pub fn new(options: Options) -> Connection {
+        Self::with_request_limit(options, KEEPALIVE_REQUESTS)
+    }
+
+    /// Build an HTTP/1 connection with a bounded lifetime in requests.
+    /// Clamp to 1..=10,000. A zero value disables reuse.
+    #[must_use]
+    pub fn with_request_limit(options: Options, max_requests: u32) -> Connection {
         Connection {
+            request_limit: max_requests.clamp(1, 10_000),
             parser: RequestParser::new(options),
             answered: 0,
+            results: [0; 2],
             closed: false,
             pending: None,
             awaiting: None,
@@ -197,6 +208,10 @@ impl Connection {
         }
     }
 
+    /// Completed final responses, split at status 400.
+    pub fn take_results(&mut self) -> [u64; 2] {
+        core::mem::take(&mut self.results)
+    }
     /// How many requests it has answered.
     #[must_use]
     pub const fn answered(&self) -> u32 {
@@ -246,7 +261,7 @@ impl Connection {
     /// Answer one request head.
     fn request(&mut self, head: &RequestHead, site: &Site<'_>, date: &HttpDate, out: &mut Vec<u8>) {
         self.answered = self.answered.saturating_add(1);
-        let persist = if !head.persist || self.answered >= KEEPALIVE_REQUESTS {
+        let persist = if !head.persist || self.answered >= self.request_limit {
             Persist::Close
         } else if head.version == Version::Http10 {
             Persist::KeepAlive10
@@ -301,6 +316,14 @@ impl Connection {
                     persist
                 };
                 let written = write_ready(&ready, date, persist, out);
+                if written.is_ok() && ready.response.status >= 200 {
+                    if let Some(slot) = self
+                        .results
+                        .get_mut(usize::from(ready.response.status >= 400))
+                    {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
                 self.finish(written.is_ok(), persist);
             }
             // The router's place is the pending request's, which sent it.

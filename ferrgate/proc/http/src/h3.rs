@@ -33,6 +33,8 @@ pub enum Error {
 /// The body moves out of the exchange without copying it into a frame.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Response {
+    /// Final response status, for request accounting.
+    pub status: u16,
     /// The original QUIC request stream.
     pub stream: u64,
     /// HEADERS and the DATA frame's header if there is a body.
@@ -309,6 +311,7 @@ fn encode(stream: u64, answer: Answer, date: HttpDate, peer: Settings) -> Result
         _ => Vec::new(),
     };
     Ok(Response {
+        status: ready.response.status,
         stream,
         prefix,
         body,

@@ -5,9 +5,10 @@ use alloc::vec::Vec;
 /// Server control stream type followed by static-only QPACK settings.
 /// Extended CONNECT and datagrams are intentionally unadvertised.
 pub fn server_control() -> Vec<u8> {
-    // SETTINGS(4), payload length 9. Table capacity and blocked streams
-    // both zero. MAX_FIELD_SECTION_SIZE is 32768 in four QUIC bytes.
-    alloc::vec![0, 4, 9, 1, 0, 7, 0, 6, 0x80, 0, 0x80, 0]
+    // QPACK capacity and blocked streams default to zero (RFC 9204 §5).
+    // Only send MAX_FIELD_SECTION_SIZE. Some encoders respond to an
+    // explicit zero setting with a prohibited capacity instruction.
+    alloc::vec![0, 4, 5, 6, 0x80, 0, 0x80, 0]
 }
 
 /// Append a GOAWAY naming the next client bidirectional stream.

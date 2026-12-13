@@ -45,3 +45,11 @@ ferrgate-bundle.workspace = true
 ferrgate-http.workspace = true
 ferrgate-http1.workspace = true
 ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
+ferrgate-files.workspace = true
+ferrgate-tls.workspace = true
+ferrgate-provider-a.workspace = true
+ferrgate-tlsglue.workspace = true
+ferrgate-crypto.workspace = true
+ferrgate-keyproto.workspace = true
+ferrgate-keys = { workspace = true, features = ["test-source"] }
+rustls = { workspace = true, features = ["std"] }

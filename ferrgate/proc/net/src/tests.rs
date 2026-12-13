@@ -7,6 +7,8 @@
     reason = "test fixtures: small known numbers"
 )]
 
+mod scale;
+
 use ferrgate_bundle::{Bundle, Source, build};
 use ferrgate_http::{After, Connection, Site};
 use ferrgate_http1::response::Policy;
@@ -221,6 +223,20 @@ impl World {
             }
         }
     }
+}
+
+#[test]
+fn response_tail_leaves_without_a_return_ack() {
+    let mut world = World::new();
+    let socket = world.connect(80);
+    let id = *world.http.keys().next().unwrap();
+    let body = vec![0x5a; 1501];
+    assert_eq!(world.net.write(id, &body, world.now), Some(body.len()));
+    // Deliberately leave client ACKs queued and never advance the clock.
+    while let Some(frame) = world.net.frame_out(world.now) {
+        world.client.receive(world.link, &frame, world.now);
+    }
+    assert_eq!(world.drain(socket), body);
 }
 
 #[test]

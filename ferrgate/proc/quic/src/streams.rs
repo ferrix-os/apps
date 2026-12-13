@@ -18,6 +18,11 @@ struct Inbound {
 
 #[derive(Default)]
 pub(super) struct Streams {
+    // Keep only final sizes after completion. Delayed duplicates cannot
+    // start a second request or obtain credit twice.
+    pub(super) finished: BTreeMap<u64, u64>,
+    consumed: u64,
+    pub(super) errors: u64,
     requests: BTreeMap<u64, Request>,
     inbound: BTreeMap<u64, Inbound>,
     critical: CriticalStreams,
@@ -29,7 +34,14 @@ impl Streams {
     fn get(&mut self, id: u64) -> Result<&mut Inbound, Error> {
         // Count implied lower-numbered streams too. Their fixed windows
         // sum to exactly the advertised connection-level receive window.
-        if id & 1 != 0 || id / 4 >= if id & 2 == 0 { 8 } else { 3 } {
+        if id & 1 != 0
+            || id / 4
+                >= if id & 2 == 0 {
+                    (8 + self.finished.len() as u64).min(1024)
+                } else {
+                    3
+                }
+        {
             return Err(Error::Limit);
         }
         Ok(self.inbound.entry(id).or_insert_with(|| Inbound {
@@ -40,6 +52,9 @@ impl Streams {
         }))
     }
     pub fn increase(&mut self, id: u64, limit: u64) -> Result<(), Error> {
+        if self.finished.contains_key(&id) {
+            return Ok(());
+        }
         if id == 3 {
             self.credit.uni = self.credit.uni.max(limit)
         } else if id & 3 == 0 {
@@ -89,6 +104,15 @@ impl Streams {
         fin: bool,
         data: &[u8],
     ) -> Result<Vec<Vec<u8>>, Error> {
+        if let Some(size) = self.finished.get(&id) {
+            let end = offset
+                .checked_add(data.len() as u64)
+                .ok_or(Error::Framing)?;
+            if end > *size || (fin && *size != end) {
+                return Err(Error::Framing);
+            }
+            return Ok(Vec::new());
+        }
         let s = self.get(id)?;
         let bytes = s
             .buffer
@@ -106,9 +130,9 @@ impl Streams {
                     self.peer = settings
                 }
             })
-            .map_err(|_| Error::Http)?;
+            .map_err(Error::Control)?;
             if finished {
-                uni.finish().map_err(|_| Error::Http)?
+                uni.finish().map_err(Error::Control)?
             } else {
                 self.get(id)?.uni = uni
             }
@@ -118,8 +142,8 @@ impl Streams {
         let stream = self
             .requests
             .entry(id)
-            .or_insert(Request::new(id).map_err(|_| Error::Http)?);
-        stream.feed(&bytes).map_err(|_| Error::Http)?;
+            .or_insert(Request::new(id).map_err(Error::Request)?);
+        stream.feed(&bytes).map_err(Error::Request)?;
         if !finished {
             return Ok(Vec::new());
         }
@@ -130,7 +154,7 @@ impl Streams {
         };
         let Outcome::Ready(mut response) = request
             .finish(key, site, date, self.peer)
-            .map_err(|_| Error::Http)?
+            .map_err(Error::Request)?
         else {
             return Err(Error::Http);
         };
@@ -138,6 +162,23 @@ impl Streams {
             return Err(Error::Limit);
         }
         response.prefix.extend_from_slice(&response.body);
-        self.write(id, limit, &response.prefix, true)
+        let mut frames = self.write(id, limit, &response.prefix, true)?;
+        let size = self
+            .inbound
+            .remove(&id)
+            .ok_or(Error::Http)?
+            .buffer
+            .highest();
+        self.finished.insert(id, size);
+        self.errors += u64::from(response.status >= 400);
+        self.consumed += size;
+        // Eight active request windows plus three critical streams remain
+        // the memory ceiling. Credit is cumulative, independent of order.
+        let mut credit = vec![0x12];
+        put(&mut credit, (8 + self.finished.len() as u64).min(1024))?;
+        credit.push(0x10);
+        put(&mut credit, 11 * 65536 + self.consumed)?;
+        frames.push(credit);
+        Ok(frames)
     }
 }

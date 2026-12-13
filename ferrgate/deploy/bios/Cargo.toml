@@ -1,0 +1,57 @@
+[workspace]
+
+[package]
+name = "ferrgate-bios"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "web"
+path = "src/main.rs"
+
+[[bin]]
+name = "signer"
+path = "src/signer.rs"
+
+[features]
+# Opt-in for trusted, persistent HTTP/1 workloads. The signer budget is unchanged.
+extended-http1 = []
+
+[dependencies]
+ferrgate-quic-unit = { path = "../../proc/quic" }
+ferrgate-proto = { path = "../../lib/proto" }
+ferrgate-ring = { path = "../../lib/ring" }
+ferrgate-keyproto = { path = "../../lib/keyproto" }
+ferrgate-crypto = { path = "../../crypto/crypto" }
+ferrgate-provider-a = { path = "../../crypto/provider-a" }
+ferrgate-tlsglue = { path = "../../crypto/tlsglue" }
+ferrgate-tls = { path = "../../proc/tls" }
+ferrgate-tls-unit = { path = "../../proc/tls-unit" }
+ferrgate-keys = { path = "../../proc/keys" }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+rustls = { version = "=0.23.48", default-features = false }
+ferrgate-files = { path = "../../proc/files" }
+ferrgate-heap = { path = "../../proc/heap" }
+ferrgate-net = { path = "../../proc/net" }
+ferrgate-http = { path = "../../proc/http" }
+ferrgate-http1 = { path = "../../lib/http1" }
+ferrgate-bundle = { path = "../../lib/bundle" }
+ferrix-native-abi = { path = "../../../../../lib/proto/native-abi" }
+ferrix-netring = { path = "../../../../../lib/proto/netring" }
+ferrix-net = { path = "../../../../../lib/network/net" }
+ferrix-rt = { path = "../../../../system/native/rt" }
+
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
+
+[build-dependencies]
+ferrgate-bundle = { path = "../../lib/bundle" }
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
+
+[profile.dev]
+opt-level = 2
+panic = "abort"
+debug = 0
+
+[patch.crates-io]
+ferrix-std = { path = "../../../../system/native/std" }

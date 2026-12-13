@@ -94,6 +94,11 @@ it: a body left unread is the start of a smuggled request on a kept-alive connec
 
 * **Keep-alive**: at most `limits.keepalive_requests` (1,000, nginx's default) requests and
   `timeouts.keepalive_idle` (60 s) between them.
+  The standalone BIOS appliance uses a 15 s idle deadline. Its optional
+  `extended-http1` Cargo feature raises the HTTPS HTTP/1.1 connection limit
+  from 1,000 to 10,000 for persistent clients. This keeps connections occupied
+  longer and amortizes the signing cost. The signing budget, plaintext HTTP
+  limit and QUIC limits stay unchanged.
 * **Pipelining**: requests are read one at a time and answered in order; at most
   `limits.pipeline` (8) parsed requests wait, after which ferrgate stops reading until it has
   answered. A request after a `Connection: close`, or after an error, is never read.

@@ -373,11 +373,18 @@ name = "ferrgate-net"
 version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
+ "ferrgate-crypto",
+ "ferrgate-files",
  "ferrgate-heap",
  "ferrgate-http",
  "ferrgate-http1",
+ "ferrgate-keyproto",
+ "ferrgate-keys",
  "ferrgate-proto",
+ "ferrgate-provider-a",
  "ferrgate-ring",
+ "ferrgate-tls",
+ "ferrgate-tlsglue",
  "ferrgate-unit",
  "ferrix-blkclient",
  "ferrix-native-abi",
@@ -386,6 +393,7 @@ dependencies = [
  "ferrix-netswitch",
  "ferrix-rt",
  "ferrix-sha256",
+ "rustls",
 ]
 
 [[package]]

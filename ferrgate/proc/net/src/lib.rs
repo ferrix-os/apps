@@ -430,6 +430,11 @@ impl Net {
                     self.stack.close(socket);
                     continue;
                 }
+                // Each HTTP write may finish a response. Avoid holding its
+                // short final segment behind the peer's delayed ACK.
+                if let Some(ferrix_net::Socket::Stream(stream)) = self.stack.socket_mut(socket) {
+                    stream.connection.set_no_delay(true);
+                }
                 let connection = self.next;
                 self.next = self.next.wrapping_add(1).max(1);
                 self.connections.insert(
@@ -671,6 +676,12 @@ impl Net {
         self.refused
     }
 
+    /// Receive drops by reason, excluding driver queues.
+    #[must_use]
+    pub fn packet_drops(&self) -> [u64; 3] {
+        let c = self.stack.counters();
+        [c.no_socket, c.malformed, c.not_ours]
+    }
     /// How many connections are open.
     #[must_use]
     pub fn open(&self) -> usize {
