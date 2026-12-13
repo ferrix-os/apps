@@ -4,6 +4,8 @@ Part of the ferrgate design ([DESIGN.md](DESIGN.md)). Design only. §6 summarise
 `lode` runs under `max`, a generic platform item of Ferrix's (NS-1) that the customer asked to solve
 first.
 
+For the Linux-free live image, see [the BIOS integration guide](LODE-BIOS.md).
+
 ## 0. In the MVP
 
 Until Ferrix's NS-1 brings `lode` under a user kernel (after the MVP), ferrgate's processes send

@@ -5,6 +5,8 @@ rule-based routing and TLS termination, over HTTP/1.1, HTTP/2, HTTP/3, WebSocket
 WebTransport, as a native Ferrix program in isolated processes. Start with
 [docs/DESIGN.md](docs/DESIGN.md); the MVP being built is [docs/PHASES.md](docs/PHASES.md) §2.1.
 
+For the live HTTP server, see [Connecting Ferrgate to Lode on the BIOS web image](docs/LODE-BIOS.md).
+
 **TLS key migration.** This version requires a P-384 certificate and a matching
 P-384 key. Follow the [staged migration](docs/TLS.md#23-signatures) before
 upgrading a VM with a sealed P-256 key.
