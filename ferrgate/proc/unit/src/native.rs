@@ -105,6 +105,12 @@ impl Unit {
             .and_then(|(_, _, end)| end.take())
     }
 
+    /// Only an isolated service with a test wire can grant UDP to fg-net.
+    pub fn test_wire(&self) -> bool {
+        self.ends.iter().any(|(name, _, _)| name == "wire")
+            && !self.ends.iter().any(|(_, side, _)| *side == 2)
+    }
+
     /// Take the channel end of the link named `name`.
     pub fn end(&mut self, name: &str) -> Option<Channel<Kernel>> {
         self.ends
@@ -200,6 +206,16 @@ pub fn ring(link: &Channel<Kernel>) {
 /// on the log under `who`, when there is none or it is not a good one.
 #[must_use]
 pub fn plan(unit: &Unit, who: &str) -> Option<ferrgate_fgconf::plan::Plan> {
+    load(unit, who, false)
+}
+
+/// An isolated test service's UDP plan. fg-net checks for an actual test
+/// wire and the absence of a netd grant before calling this.
+pub fn quic_test_plan(unit: &Unit, who: &str) -> Option<ferrgate_fgconf::plan::Plan> {
+    load(unit, who, true)
+}
+
+fn load(unit: &Unit, who: &str, wire: bool) -> Option<ferrgate_fgconf::plan::Plan> {
     let Some(file) = unit.handed.first() else {
         ferrix_rt::notice!("{who}: no configuration was handed to it");
         return None;
@@ -215,7 +231,7 @@ pub fn plan(unit: &Unit, who: &str) -> Option<ferrgate_fgconf::plan::Plan> {
         ferrix_rt::notice!("{who}: its configuration did not read");
         return None;
     }
-    match crate::config::read_plan(&bytes) {
+    match crate::config::read_for(&bytes, wire) {
         Ok(plan) => Some(plan),
         Err(problems) => {
             for problem in problems {

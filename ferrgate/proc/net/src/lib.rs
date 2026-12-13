@@ -23,6 +23,8 @@
 
 extern crate alloc;
 
+mod quic;
+
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -41,8 +43,10 @@ const UPLINK: &[u8] = b"wire1";
 /// A listener of the plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listener {
-    /// Its TCP port: one the image steers to the unit.
+    /// A port the image steers to the unit on the chosen transport.
     pub port: u16,
+    /// Only a dedicated HTTP/3 listener uses UDP.
+    pub udp: bool,
     /// The most connections it holds at once.
     pub max_connections: usize,
     /// The most from one client address.
@@ -63,6 +67,8 @@ pub struct Plan {
     pub mtu: u32,
     /// The TCP ports the image steers to the unit.
     pub steered: Vec<u16>,
+    /// UDP grants are independent, even when TCP uses the same port.
+    pub steered_udp: Vec<u16>,
     /// The listeners, in the plan's order: a listener's index is its id.
     pub listeners: Vec<Listener>,
     /// The upstreams outbound connections may go to, and nothing else
@@ -75,7 +81,7 @@ pub struct Plan {
 pub enum PlanError {
     /// A listener on a port the image does not steer to the unit.
     NotSteered(u16),
-    /// Two listeners on one port.
+    /// Two listeners on one port and transport.
     Twice(u16),
     /// A limit of zero.
     Limit(u16),
@@ -174,6 +180,8 @@ pub struct Net {
     plan: Plan,
     lease: Option<Lease>,
     listening: Vec<Option<SocketId>>,
+    /// Sources that may receive replies on the QUIC link.
+    peers: quic::Peers,
     connections: BTreeMap<u32, Connection>,
     next: u32,
     uplink: Option<u32>,
@@ -216,17 +224,22 @@ impl Net {
     /// # Errors
     ///
     /// [`PlanError`] for a listener the image does not steer, two on one
-    /// port, or a limit of zero.
+    /// port and transport, or a limit of zero.
     pub fn new(plan: Plan, seed: u64) -> Result<Net, PlanError> {
         for (at, listener) in plan.listeners.iter().enumerate() {
-            if !plan.steered.contains(&listener.port) {
+            let ports = if listener.udp {
+                &plan.steered_udp
+            } else {
+                &plan.steered
+            };
+            if listener.port == 0 || !ports.contains(&listener.port) {
                 return Err(PlanError::NotSteered(listener.port));
             }
             if plan
                 .listeners
                 .iter()
                 .take(at)
-                .any(|other| other.port == listener.port)
+                .any(|other| other.port == listener.port && other.udp == listener.udp)
             {
                 return Err(PlanError::Twice(listener.port));
             }
@@ -248,6 +261,7 @@ impl Net {
             plan,
             lease: None,
             listening,
+            peers: quic::Peers::default(),
             connections: BTreeMap::new(),
             next: 1,
             uplink: None,
@@ -283,11 +297,26 @@ impl Net {
             });
         }
         for (slot, listener) in self.listening.iter_mut().zip(&self.plan.listeners) {
-            let socket = self.stack.open_tcp(Family::V4);
-            let bound = self
-                .stack
-                .bind(socket, Endpoint::new(address, listener.port))
-                .and_then(|()| self.stack.listen(socket, listener.backlog));
+            let local = Endpoint::new(address, listener.port);
+            let (socket, bound) = if listener.udp {
+                let socket = self.stack.open_udp(Family::V4);
+                let Some(open) = self.stack.socket_mut(socket) else {
+                    self.stack.close(socket);
+                    continue;
+                };
+                // Never route a reply onto the private upstreams' uplink.
+                let options = open.options_mut();
+                options.device = Some(self.interface);
+                options.udp_dont_fragment = true;
+                (socket, self.stack.bind(socket, local))
+            } else {
+                let socket = self.stack.open_tcp(Family::V4);
+                let bound = self
+                    .stack
+                    .bind(socket, local)
+                    .and_then(|()| self.stack.listen(socket, listener.backlog));
+                (socket, bound)
+            };
             if bound.is_ok() {
                 *slot = Some(socket);
             } else {
@@ -300,6 +329,7 @@ impl Net {
     /// The lease ended: every connection and listener goes, and nothing is
     /// served until the next.
     pub fn lease_gone(&mut self) {
+        self.peers = quic::Peers::default();
         let connections = core::mem::take(&mut self.connections);
         for connection in connections.values() {
             self.stack.close(connection.socket);
@@ -378,6 +408,9 @@ impl Net {
                 continue;
             };
             let listener = *self.plan.listeners.get(at)?;
+            if listener.udp {
+                continue;
+            }
             while let Ok(socket) = self.stack.accept(listening) {
                 let (Some(remote), Some(local)) = (
                     self.stack.remote_endpoint(socket),

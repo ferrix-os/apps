@@ -1,5 +1,7 @@
 //! `fg-http` to `fg-files` on their channel (`docs/PROCESSES.md` §4.3): a
 //! fetch in one message, the answer in a head and the contents in chunks.
+//! Every message below is carried in a ticket envelope on the channel.
+//! The requester never reuses a ticket, including after a timeout.
 //! Each side reads the other's bytes as hostile: every length is checked
 //! against the message and a bound before it is used.
 //!
@@ -15,6 +17,30 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::Fetched;
+
+/// Attach the nonzero little-endian ticket to one message for the channel.
+pub fn tagged(ticket: u64, payload: &[u8]) -> Result<Vec<u8>, Refused> {
+    if ticket == 0 || payload.is_empty() || payload.len() > 65_528 {
+        return Err(Refused);
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(payload.len().saturating_add(8))
+        .map_err(|_| Refused)?;
+    out.extend_from_slice(&ticket.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+/// Read the ticket without interpreting the inner message. Old replies
+/// are discarded before their declared sizes can cause any allocation.
+pub fn split(message: &[u8]) -> Result<(u64, &[u8]), Refused> {
+    let (ticket, payload) = message.split_at_checked(8).ok_or(Refused)?;
+    let ticket = u64::from_le_bytes(ticket.try_into().map_err(|_| Refused)?);
+    if ticket == 0 || payload.is_empty() || payload.len() > 65_528 {
+        return Err(Refused);
+    }
+    Ok((ticket, payload))
+}
 
 /// The most bytes of contents in one chunk.
 pub const CHUNK: usize = 60_000;

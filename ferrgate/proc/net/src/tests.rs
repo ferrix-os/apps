@@ -24,6 +24,7 @@ const INDEX: &str = "<h1>served over ferrix-net</h1>\n";
 fn listener(port: u16) -> Listener {
     Listener {
         port,
+        udp: false,
         max_connections: 4,
         max_per_address: 2,
         backlog: 8,
@@ -36,6 +37,7 @@ fn plan() -> Plan {
         mac: SERVER_MAC,
         mtu: 1500,
         steered: vec![80, 443],
+        steered_udp: vec![],
         listeners: vec![listener(80)],
         upstreams: vec![upstream(8080)],
     }
@@ -332,6 +334,7 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
     plan.listeners = vec![Listener {
         idle: 15_000,
         port: 80,
+        udp: false,
         max_connections: 64,
         max_per_address: 16,
         backlog: 32,
@@ -533,4 +536,294 @@ fn an_upstream_that_refuses_fails_its_connection() {
     pump(&mut net, &mut up, link, &mut now);
     assert_eq!(net.connected(), Some((id, None)));
     assert_eq!(net.open(), 0);
+}
+
+mod quic {
+    use ferrgate_ring::{
+        Bytes, Endpoint as Peer, HEADER, Kind, MOST_PAYLOAD, Reader, Writer, decode_datagram,
+    };
+
+    use super::*;
+
+    const CAPACITY: usize = 65_536;
+    const PORT: u16 = 443;
+    const INDEX: u32 = 1;
+
+    fn mixed() -> Plan {
+        let mut plan = plan();
+        plan.steered_udp.push(PORT);
+        plan.listeners = vec![
+            listener(PORT),
+            Listener {
+                udp: true,
+                ..listener(PORT)
+            },
+        ];
+        plan
+    }
+
+    fn server() -> Endpoint {
+        Endpoint::new(IpAddress::V4(Ipv4::new(SERVER)), PORT)
+    }
+
+    fn peer(port: u16) -> Peer {
+        Peer::V4 {
+            address: CLIENT,
+            port,
+        }
+    }
+
+    /// The two sides of one link ring, in the same roles as in the units.
+    struct Link {
+        memory: Vec<u8>,
+        reader: Reader,
+        writer: Writer,
+        buffer: [u8; MOST_PAYLOAD],
+    }
+
+    impl Link {
+        fn new() -> Self {
+            let mut memory = vec![0; HEADER + CAPACITY];
+            let reader = Reader::create(&mut Bytes(&mut memory), CAPACITY).unwrap();
+            let writer = Writer::attach(&Bytes(&mut memory)).unwrap();
+            Self {
+                memory,
+                reader,
+                writer,
+                buffer: [0; MOST_PAYLOAD],
+            }
+        }
+
+        fn pump(&mut self, world: &mut World) -> bool {
+            world
+                .net
+                .to_quic(
+                    &mut self.writer,
+                    &mut Bytes(&mut self.memory),
+                    &mut self.buffer,
+                    world.now,
+                )
+                .unwrap()
+        }
+
+        fn take(&mut self) -> Option<(u32, Peer, &[u8])> {
+            let got = self
+                .reader
+                .receive(&mut Bytes(&mut self.memory), &mut self.buffer)
+                .unwrap()?;
+            assert_eq!(got.kind, Kind::Datagram);
+            let (source, bytes) = decode_datagram(&self.buffer[..got.length]).unwrap();
+            Some((got.connection, source, bytes))
+        }
+
+        fn reply(&mut self, id: u32, to: Peer, bytes: &[u8]) {
+            assert!(
+                self.writer
+                    .send_datagram(&mut Bytes(&mut self.memory), id, &to, bytes)
+                    .unwrap()
+            );
+        }
+
+        fn flush(&mut self, world: &mut World) {
+            assert!(
+                world
+                    .net
+                    .from_quic(
+                        &mut self.reader,
+                        &mut Bytes(&mut self.memory),
+                        &mut self.buffer,
+                        world.now
+                    )
+                    .unwrap()
+            );
+        }
+    }
+
+    fn socket(world: &mut World, port: u16) -> SocketId {
+        let id = world.client.open_udp(Family::V4);
+        world
+            .client
+            .bind(id, Endpoint::new(IpAddress::V4(Ipv4::new(CLIENT)), port))
+            .unwrap();
+        id
+    }
+
+    fn send(world: &mut World, socket: SocketId, bytes: &[u8]) {
+        assert_eq!(
+            world.client.send(socket, bytes, Some(server()), world.now),
+            Ok(bytes.len())
+        );
+        world.settle();
+    }
+
+    #[test]
+    fn udp_needs_its_own_grant_and_can_share_a_tcp_port() {
+        let mut plan = mixed();
+        plan.steered_udp.clear();
+        assert!(matches!(
+            Net::new(plan, 1),
+            Err(PlanError::NotSteered(PORT))
+        ));
+        let mut duplicate = mixed();
+        duplicate.listeners.push(duplicate.listeners[1]);
+        assert!(matches!(
+            Net::new(duplicate, 1),
+            Err(PlanError::Twice(PORT))
+        ));
+        let mut world = World::with(mixed());
+        let client = socket(&mut world, 9001);
+        send(&mut world, client, b"udp");
+        assert_eq!(world.net.open(), 0);
+        let _tcp = world.connect(PORT);
+        assert_eq!(world.net.open(), 1);
+        let mut inbound = Link::new();
+        assert!(inbound.pump(&mut world));
+        assert_eq!(inbound.take(), Some((INDEX, peer(9001), b"udp".as_slice())));
+    }
+
+    #[test]
+    fn udp_alone_uses_index_zero_and_never_opens_tcp() {
+        let mut plan = mixed();
+        plan.steered.clear();
+        plan.listeners.remove(0);
+        let mut world = World::with(plan);
+        let _tcp = world.connect(PORT);
+        assert_eq!(world.net.open(), 0);
+        let client = socket(&mut world, 9001);
+        let mut inbound = Link::new();
+        send(&mut world, client, b"initial");
+        assert!(inbound.pump(&mut world));
+        assert_eq!(inbound.take(), Some((0, peer(9001), b"initial".as_slice())));
+        let mut outbound = Link::new();
+        outbound.reply(0, peer(9001), b"retry");
+        outbound.flush(&mut world);
+        world.settle();
+        let mut body = [0; 5];
+        let reply = world.client.recv(client, &mut body, false).unwrap();
+        assert_eq!(reply.remote, Some(server()));
+        assert_eq!(&body, b"retry");
+    }
+
+    #[test]
+    fn two_udp_peers_keep_their_tags_and_boundaries_and_replies_set_df() {
+        let mut world = World::with(mixed());
+        let a = socket(&mut world, 9001);
+        let b = socket(&mut world, 9002);
+        let mut inbound = Link::new();
+        let mut outbound = Link::new();
+        send(&mut world, a, &[0xa1; 1200]);
+        send(&mut world, b, b"second");
+        assert!(inbound.pump(&mut world));
+        assert!(inbound.pump(&mut world));
+        assert!(!inbound.pump(&mut world));
+        assert_eq!(
+            inbound.take(),
+            Some((INDEX, peer(9001), [0xa1; 1200].as_slice()))
+        );
+        assert_eq!(
+            inbound.take(),
+            Some((INDEX, peer(9002), b"second".as_slice()))
+        );
+        assert!(inbound.take().is_none());
+        outbound.reply(INDEX, peer(9002), b"to b");
+        outbound.reply(INDEX, peer(9001), &[0xc1; 1472]);
+        outbound.flush(&mut world);
+        for size in [4, 1472] {
+            let frame = world
+                .net
+                .frame_out(world.now)
+                .expect("one frame per datagram");
+            assert_eq!(
+                frame.len(),
+                (14 + 20 + 8 + size).max(60),
+                "Ethernet padding"
+            );
+            assert_eq!(&frame[12..14], &[8, 0], "IPv4");
+            assert_eq!(&frame[20..22], &[0x40, 0], "DF and no fragment");
+            assert_eq!(frame[23], 17, "UDP");
+            world.client.receive(world.link, &frame, world.now);
+        }
+        assert!(world.net.frame_out(world.now).is_none());
+        let mut body = [0; 1500];
+        for (socket, expected) in [(a, [0xc1; 1472].as_slice()), (b, b"to b")] {
+            let answer = world.client.recv(socket, &mut body, false).unwrap();
+            assert_eq!(answer.remote, Some(server()));
+            assert_eq!(&body[..answer.bytes], expected);
+        }
+    }
+
+    #[test]
+    fn replies_require_a_recent_peer_on_the_same_udp_socket_and_lease() {
+        let mut world = World::with(mixed());
+        let client = socket(&mut world, 9001);
+        send(&mut world, client, b"hello");
+        let mut inbound = Link::new();
+        assert!(inbound.pump(&mut world));
+        let mut outbound = Link::new();
+        outbound.reply(0, peer(9001), b"tcp");
+        outbound.reply(999, peer(9001), b"no such listener");
+        outbound.reply(INDEX, peer(9002), b"unknown peer");
+        outbound.reply(
+            INDEX,
+            Peer::V6 {
+                address: [1; 16],
+                port: 9001,
+            },
+            b"v6",
+        );
+        outbound.reply(INDEX, peer(9001), &[7; 1473]);
+        assert!(
+            outbound
+                .writer
+                .send(
+                    &mut Bytes(&mut outbound.memory),
+                    INDEX,
+                    Kind::Data,
+                    b"stream"
+                )
+                .unwrap()
+        );
+        outbound.flush(&mut world);
+        assert!(world.net.frame_out(world.now).is_none());
+        world.now += 15_000;
+        outbound.reply(INDEX, peer(9001), b"expired");
+        outbound.flush(&mut world);
+        assert!(world.net.frame_out(world.now).is_none());
+        send(&mut world, client, b"refresh");
+        assert!(inbound.pump(&mut world));
+        world.net.lease_gone();
+        world.net.lease(lease());
+        outbound.reply(INDEX, peer(9001), b"old lease");
+        outbound.flush(&mut world);
+        assert!(world.net.frame_out(world.now).is_none());
+    }
+
+    #[test]
+    fn a_pressed_ring_keeps_the_packet_and_an_oversize_datagram_is_never_cut() {
+        let mut world = World::with(mixed());
+        let client = socket(&mut world, 9001);
+        let mut inbound = Link::new();
+        while inbound
+            .writer
+            .send_datagram(&mut Bytes(&mut inbound.memory), INDEX, &peer(9), &[1; 1200])
+            .unwrap()
+        {}
+        send(&mut world, client, b"queued");
+        assert!(!inbound.pump(&mut world));
+        while inbound.take().is_some() {}
+        assert!(inbound.pump(&mut world));
+        assert_eq!(
+            inbound.take(),
+            Some((INDEX, peer(9001), b"queued".as_slice()))
+        );
+        send(&mut world, client, &[0; MOST_PAYLOAD]);
+        assert!(inbound.pump(&mut world));
+        assert!(inbound.take().is_none());
+        send(&mut world, client, b"next");
+        assert!(inbound.pump(&mut world));
+        assert_eq!(
+            inbound.take(),
+            Some((INDEX, peer(9001), b"next".as_slice()))
+        );
+    }
 }

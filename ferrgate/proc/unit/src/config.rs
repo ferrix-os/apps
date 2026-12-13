@@ -42,6 +42,10 @@ pub fn grants() -> Grants {
 ///
 /// Every problem, each a sentence with its line.
 pub fn read_plan(bytes: &[u8]) -> Result<Plan, Vec<String>> {
+    read_for(bytes, false)
+}
+
+pub(crate) fn read_for(bytes: &[u8], test_wire: bool) -> Result<Plan, Vec<String>> {
     let end = bytes
         .iter()
         .rposition(|&byte| byte != 0)
@@ -53,7 +57,16 @@ pub fn read_plan(bytes: &[u8]) -> Result<Plan, Vec<String>> {
     let text = core::str::from_utf8(text)
         .map_err(|_| vec![String::from("the configuration is not UTF-8")])?;
     let root = parse(text).map_err(|error| vec![format!("line {error}")])?;
-    read(&root, &grants()).map_err(|problems| {
+    let result = if test_wire {
+        let mut grant = grants();
+        grant.steered_udp.push(443);
+        let mut serving = ferrgate_fgconf::plan::SERVED;
+        serving.h3 = true;
+        ferrgate_fgconf::plan::read_serving(&root, &grant, serving)
+    } else {
+        read(&root, &grants())
+    };
+    result.map_err(|problems| {
         problems
             .into_iter()
             .map(|problem| format!("line {}: {}", problem.line, problem.what))
@@ -167,6 +180,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn private_udp_grant_does_not_change_the_deployment() {
+        let config = include_str!("../../../tests/h3.fgconf.toml");
+        let test = read_for(&padded(config), true).unwrap();
+        assert_eq!(test.listeners.len(), 1);
+        assert!(test.listeners[0].udp());
+        assert_eq!(test.listeners[0].port, 443);
+        assert!(read_plan(&padded(config)).is_err());
+        assert!(read_for(&padded(&config.replace(":443", ":8443")), true).is_err());
+        let files = read_plan(&padded(HTTPS)).unwrap();
+        assert_eq!(static_files(&test), static_files(&files));
     }
 
     #[test]

@@ -5,6 +5,8 @@
 //! place, at a fixed test address. A TLS listener's connections go to `fg-tls` on the rings of the
 //! `cipher` link, each announced with an `Accepted`; a cleartext listener's
 //! to `fg-http` on the `clear` link, with an `Opened` whose `tls` is false.
+//! A dedicated HTTP/3 listener sends whole peer-tagged datagrams on
+//! `quic`. Its records keep the plan's listener index in either direction.
 //!
 //! With a `sock` link, `fg-proxy` asks it for outbound connections with
 //! `Connect`, to the plan's upstreams alone; their bytes go on that link's
@@ -153,6 +155,10 @@ impl Peer {
             let Some(flow) = self.flows.get_mut(&id) else {
                 continue;
             };
+            if got.kind == Kind::Datagram {
+                // A datagram on a stream link cannot name or end a flow.
+                continue;
+            }
             if got.kind == Kind::Data {
                 flow.to_network
                     .extend_from_slice(record.get(..got.length).unwrap_or(&[]));
@@ -224,10 +230,16 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
-    let Some(config) = ferrgate_unit::plan(&unit, "fg-net") else {
+    let test_wire = unit.test_wire();
+    let config = if test_wire {
+        ferrgate_unit::quic_test_plan(&unit, "fg-net")
+    } else {
+        ferrgate_unit::plan(&unit, "fg-net")
+    };
+    let Some(config) = config else {
         return 7;
     };
-    let Ok(mut bell) = Bell::new(5) else {
+    let Ok(mut bell) = Bell::new(6) else {
         ferrix_rt::notice!("fg-net: no bell");
         return 5;
     };
@@ -242,10 +254,25 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         Ok(peer) => peer,
         Err(code) => return code,
     };
-    let plain = match peer(&mut unit, "clear", tls_of.contains(&false)) {
+    let clear = config
+        .listeners
+        .iter()
+        .any(|listener| !listener.udp() && !listener.tls);
+    let plain = match peer(&mut unit, "clear", clear) {
         Ok(peer) => peer,
         Err(code) => return code,
     };
+    let udp = config.listeners.iter().any(|listener| listener.udp());
+    let quic = match peer(&mut unit, "quic", udp) {
+        Ok(peer) => peer,
+        Err(code) => return code,
+    };
+    if let Some(peer) = &quic
+        && peer.rings.writer.room(&peer.rings.outgoing()).unwrap_or(0) < ferrgate_ring::SLACK
+    {
+        ferrix_rt::notice!("fg-net: quic ring cannot hold a full datagram record");
+        return 3;
+    }
     let upstreams: Vec<Endpoint> = ferrgate_unit::config::upstream(&config)
         .map(|([a, b, c, d], port, _)| Endpoint {
             address: [a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -304,11 +331,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             Wire::Test(_) => 1500,
         },
         steered: ferrgate_unit::config::STEERED.to_vec(),
+        steered_udp: if test_wire {
+            vec![443]
+        } else {
+            ferrgate_unit::config::STEERED_UDP.to_vec()
+        },
         listeners: config
             .listeners
             .iter()
             .map(|listener| Listener {
                 port: listener.port,
+                udp: listener.udp(),
                 max_connections: usize::try_from(listener.max_connections).unwrap_or(usize::MAX),
                 max_per_address: usize::try_from(listener.max_connections_per_ip)
                     .unwrap_or(usize::MAX),
@@ -361,6 +394,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         net,
         cipher,
         plain,
+        quic,
         tls_of,
         sock,
         wire,
@@ -437,6 +471,8 @@ struct State {
     cipher: Option<Peer>,
     /// fg-http, for the cleartext listeners.
     plain: Option<Peer>,
+    /// fg-quic, for dedicated UDP listeners. No stream flow table is used.
+    quic: Option<Peer>,
     /// Whether each listener, by the plan's index, is TLS.
     tls_of: Vec<bool>,
     sock: Option<Peer>,
@@ -460,7 +496,7 @@ impl State {
     }
 
     /// Every link it sleeps on, in a fixed order: the wire, the uplink,
-    /// fg-tls, fg-http, fg-proxy (a missing one's place kept by the wire).
+    /// fg-tls, fg-http, fg-proxy, fg-quic (a missing one's place kept by the wire).
     fn links(&self) -> Vec<&Channel<Kernel>> {
         [
             Some(self.base()),
@@ -468,6 +504,7 @@ impl State {
             self.cipher.as_ref().map(|peer| &peer.link),
             self.plain.as_ref().map(|peer| &peer.link),
             self.sock.as_ref().map(|peer| &peer.link),
+            self.quic.as_ref().map(|peer| &peer.link),
         ]
         .into_iter()
         .map(|link| link.unwrap_or(self.base()))
@@ -495,9 +532,63 @@ impl State {
             moved |= peer.records_in(&mut self.record);
             moved |= peer.records_out(&mut self.net, millis);
         }
+        moved |= self.datagrams(millis)?;
         moved |= self.frames_out(millis)?;
         moved |= self.reap(millis);
         Ok(moved)
+    }
+
+    /// QUIC has only wake-ups on the control channel. The rings carry
+    /// whole datagrams, and neither direction uses TCP ids or credit.
+    fn datagrams(&mut self, millis: u64) -> Result<bool, &'static str> {
+        let Some(peer) = &mut self.quic else {
+            return Ok(false);
+        };
+        let mut woke = false;
+        let mut message = [0; MOST];
+        for _ in 0..32 {
+            let Some((length, handle)) = read(&peer.link, &mut message)? else {
+                break;
+            };
+            if handle.is_some()
+                || !matches!(
+                    decode(message.get(..length).unwrap_or(&[])),
+                    Ok(Message::Wake)
+                )
+            {
+                return Err("unexpected control message on quic");
+            }
+            woke = true;
+        }
+        let mut outgoing = peer.rings.outgoing();
+        let mut incoming = peer.rings.incoming();
+        let wrote = self
+            .net
+            .to_quic(
+                &mut peer.rings.writer,
+                &mut outgoing,
+                &mut self.record,
+                millis,
+            )
+            .map_err(|_| "invalid outgoing quic ring")?;
+        let pressed = peer
+            .rings
+            .reader
+            .pressed(&incoming)
+            .map_err(|_| "invalid quic ring index")?;
+        let took = self
+            .net
+            .from_quic(
+                &mut peer.rings.reader,
+                &mut incoming,
+                &mut self.record,
+                millis,
+            )
+            .map_err(|_| "invalid incoming quic ring")?;
+        if wrote || (pressed && took) {
+            ring(&peer.link);
+        }
+        Ok(woke || wrote || took)
     }
 
     /// Connections idle past [`IDLE`] closed, each peer told `Timeout`.

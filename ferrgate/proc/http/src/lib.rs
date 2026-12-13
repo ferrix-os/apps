@@ -26,6 +26,7 @@ extern crate alloc;
 
 pub mod endpoint;
 pub mod exchange;
+pub mod fetches;
 mod h2;
 pub mod h3;
 pub mod multiplex;
@@ -152,6 +153,7 @@ pub struct Connection {
     /// A proxied request sent, its answer not yet back: the connection's
     /// next bytes wait in `held`, so answers keep their requests' order.
     awaiting: Option<Awaiting>,
+    file: Option<(exchange::FileRequest, Persist)>,
     held: Vec<u8>,
 }
 
@@ -190,6 +192,7 @@ impl Connection {
             closed: false,
             pending: None,
             awaiting: None,
+            file: None,
             held: Vec::new(),
         }
     }
@@ -210,7 +213,13 @@ impl Connection {
     ) -> After {
         let mut rest = input;
         while !self.closed {
-            if self.awaiting.is_some() {
+            if self.awaiting.is_some() || self.file.is_some() {
+                if self.held.len().saturating_add(rest.len()) > 65_536
+                    || self.held.try_reserve(rest.len()).is_err()
+                {
+                    self.closed = true;
+                    return After::Close;
+                }
                 // Pipelined bytes after a proxied request: read once its
                 // answer is written.
                 self.held.extend_from_slice(rest);
@@ -244,7 +253,12 @@ impl Connection {
         } else {
             Persist::KeepAlive
         };
-        match exchange::begin(head, site) {
+        let id = StreamId {
+            connection: site.connection,
+            stream: self.answered,
+        };
+        match exchange::start(head, site, Some(id)) {
+            Answer::Fetching(request) => self.file = Some((request, persist)),
             Answer::Gather { route } => {
                 self.pending = Some(Pending {
                     head: head.clone(),
@@ -259,6 +273,25 @@ impl Connection {
 
     /// Write `answer` to the request read last, its connection going on as
     /// `persist` says unless the answer ends it.
+    fn waiting_file(&self, stream: u32, ticket: u64) -> bool {
+        self.answered == stream && self.file.is_some_and(|(req, _)| req.ticket == ticket)
+    }
+
+    fn fetched(
+        &mut self,
+        file: ferrgate_files::Fetched,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> After {
+        let Some((request, persist)) = self.file.take() else {
+            return After::Open;
+        };
+        self.write(exchange::fetched(request, file, site), persist, date, out);
+        let held = core::mem::take(&mut self.held);
+        self.receive(&held, site, date, out)
+    }
+
     fn write(&mut self, answer: Answer, persist: Persist, date: &HttpDate, out: &mut Vec<u8>) {
         match answer {
             Answer::Ready(ready) => {
@@ -271,7 +304,7 @@ impl Connection {
                 self.finish(written.is_ok(), persist);
             }
             // The router's place is the pending request's, which sent it.
-            Answer::Proxied | Answer::Gather { .. } => {}
+            Answer::Proxied | Answer::Gather { .. } | Answer::Fetching(_) => {}
             Answer::Failed => self.closed = true,
         }
     }

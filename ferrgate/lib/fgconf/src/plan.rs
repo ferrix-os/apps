@@ -662,7 +662,7 @@ pub fn read(root: &Table, grants: &Grants) -> Result<Plan, Vec<Problem>> {
 
 /// [`read`], as if this build served `served`: the path tests open the gate
 /// by, so what a protocol's plan says is checked before a process serves it.
-pub(crate) fn read_serving(
+pub fn read_serving(
     root: &Table,
     grants: &Grants,
     served: Protocols,

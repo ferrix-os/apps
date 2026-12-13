@@ -33,12 +33,24 @@ pub enum Answer {
         /// The router.
         route: usize,
     },
+    /// Awaiting a file from the channel under this ticket.
+    Fetching(FileRequest),
     /// Sent to `fg-proxy`; its answer comes back under the request's
     /// [`StreamId`].
     Proxied,
     /// No answer could be made (memory is short): end the request's
     /// connection, or its stream.
     Failed,
+}
+
+/// State retained while the file service answers. The ticket also
+/// distinguishes a previous connection that used the same stream key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileRequest {
+    /// Unique on the files link.
+    pub ticket: u64,
+    route: usize,
+    head_only: bool,
 }
 
 /// A response as a value: any protocol's codec writes it.
@@ -81,12 +93,16 @@ impl Payload {
 /// wanted first ([`Answer::Gather`]).
 #[must_use]
 pub fn begin(head: &RequestHead, site: &Site<'_>) -> Answer {
+    start(head, site, None)
+}
+
+pub(crate) fn start(head: &RequestHead, site: &Site<'_>, id: Option<StreamId>) -> Answer {
     let (at, route) = match routed(head, site) {
         Ok(routed) => routed,
         Err(answer) => return answer,
     };
     let answer = match route.target {
-        Target::Files => files(head, route, site),
+        Target::Files => files(head, route, site, at, id),
         Target::Proxy(_) => {
             if let Framing::Length(length) = head.framing
                 && !usize::try_from(length).is_ok_and(|length| length <= MOST_BODY)
@@ -214,7 +230,13 @@ fn routed<'s>(head: &RequestHead, site: &Site<'s>) -> Result<(usize, Route<'s>),
 }
 
 /// The static target: the file `fg-files` answers.
-fn files(head: &RequestHead, route: Route<'_>, site: &Site<'_>) -> Answer {
+fn files(
+    head: &RequestHead,
+    route: Route<'_>,
+    site: &Site<'_>,
+    at: usize,
+    id: Option<StreamId>,
+) -> Answer {
     let head_only = head.method == Method::Head;
     if !matches!(head.method, Method::Get | Method::Head) {
         return ready(method_not_allowed(site));
@@ -235,7 +257,33 @@ fn files(head: &RequestHead, route: Route<'_>, site: &Site<'_>) -> Answer {
         hidden: site.hidden,
         if_none_match: head.field("if-none-match"),
     };
-    let answer = match site.files.fetch(&fetch) {
+    let file = if let Some(id) = id {
+        match site.files.start(id.to_wire(), &fetch) {
+            ferrgate_files::FetchResult::Queued(ticket) => {
+                return Answer::Fetching(FileRequest {
+                    ticket,
+                    route: at,
+                    head_only,
+                });
+            }
+            ferrgate_files::FetchResult::Immediate(file) => file,
+        }
+    } else {
+        site.files.fetch(&fetch)
+    };
+    file_answer(file, site, head_only)
+}
+
+pub(crate) fn fetched(request: FileRequest, file: Fetched, site: &Site<'_>) -> Answer {
+    let headers = site
+        .routes
+        .get(request.route)
+        .map_or(&[][..], |route| route.headers);
+    with_fields(file_answer(file, site, request.head_only), headers)
+}
+
+fn file_answer(file: Fetched, site: &Site<'_>, head_only: bool) -> Answer {
+    let answer = match file {
         Fetched::Found {
             content_type,
             etag,

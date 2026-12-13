@@ -1,0 +1,76 @@
+# Private Ethernet wire. fg-files uses the HTTPS fixture for the same sealed site.
+[service]
+restart = "up-to 2"
+
+[[service.unit]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["files-config", "site"]
+
+[[service.unit]]
+name = "keys"
+image = "usr/lib/ferrgate/test/fg-keys-test"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.unit]]
+name = "quic"
+image = "usr/lib/ferrgate/test/fg-quic"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain"]
+
+[[service.unit]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "client"
+image = "usr/lib/ferrgate/test/fg-test-client-h3"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.image]]
+name = "config"
+file = "usr/lib/ferrgate/test/h3.toml"
+kind = "data"
+
+[[service.image]]
+name = "files-config"
+file = "usr/lib/ferrgate/test/https.toml"
+kind = "data"
+
+[[service.image]]
+name = "site"
+file = "usr/lib/ferrgate/test/site.fgb"
+kind = "data"
+
+[[service.image]]
+name = "chain"
+file = "usr/lib/ferrgate/test/test-chain.pem"
+kind = "public"
+
+[[service.link]]
+from = "client"
+to = "net"
+name = "wire"
+
+[[service.link]]
+from = "net"
+to = "quic"
+name = "quic"
+
+[[service.link]]
+from = "quic"
+to = "keys"
+name = "keys"
+
+[[service.link]]
+from = "quic"
+to = "files"
+name = "files"

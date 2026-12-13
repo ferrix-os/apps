@@ -67,7 +67,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 4;
             }
         };
-        let fetched = match wire::read_fetch(message.get(..length).unwrap_or(&[])) {
+        let Ok((ticket, request)) = wire::split(message.get(..length).unwrap_or(&[])) else {
+            continue;
+        };
+        let fetched = match wire::read_fetch(request) {
             Ok(request) => bundle.fetch(&Fetch {
                 segments: &request.segments,
                 directory: request.directory,
@@ -77,7 +80,10 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             Err(_) => Fetched::NotFound,
         };
         for part in wire::answer(&fetched) {
-            if link.write(&part).is_err() {
+            let Ok(tagged) = wire::tagged(ticket, &part) else {
+                return 5;
+            };
+            if link.write(&tagged).is_err() {
                 return 5;
             }
         }

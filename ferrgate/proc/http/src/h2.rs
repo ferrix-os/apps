@@ -46,6 +46,7 @@ pub(crate) struct H2 {
     last: Id,
     requests: BTreeMap<Id, Request>,
     pending: BTreeMap<Id, Pending>,
+    files: BTreeMap<Id, exchange::FileRequest>,
     sending: BTreeMap<Id, Output>,
     buffered: usize,
     flow: u32,
@@ -111,6 +112,7 @@ impl H2 {
             last: Id::ZERO,
             requests: BTreeMap::new(),
             pending: BTreeMap::new(),
+            files: BTreeMap::new(),
             sending: BTreeMap::new(),
             buffered: 0,
             flow: 0,
@@ -138,6 +140,7 @@ impl H2 {
             self.buffered = self.buffered.saturating_sub(out.bytes.len());
         }
         self.pending.remove(&id);
+        self.files.remove(&id);
     }
 
     fn stop(&self, code: Code, out: &mut Vec<u8>) -> After {
@@ -461,12 +464,16 @@ impl H2 {
         if !body.is_empty() && head.framing == Framing::None {
             head.framing = Framing::Length(body.len() as u64);
         }
-        let mut answer = exchange::begin(&head, site);
+        let key = StreamId {
+            connection: site.connection,
+            stream: id.get(),
+        };
+        let mut answer = exchange::start(&head, site, Some(key));
+        if let Answer::Fetching(request) = answer {
+            self.files.insert(id, request);
+            return Ok(());
+        }
         if let Answer::Gather { route } = answer {
-            let key = StreamId {
-                connection: site.connection,
-                stream: id.get(),
-            };
             answer = exchange::proxy(&head, route, &body, site, key, Persist::KeepAlive);
             if answer == Answer::Proxied {
                 self.pending.insert(
@@ -480,6 +487,30 @@ impl H2 {
             }
         }
         self.answer(id, answer, date, out)
+    }
+
+    pub(crate) fn waiting_file(&self, stream: u32, ticket: u64) -> bool {
+        Id::new(stream)
+            .and_then(|id| self.files.get(&id))
+            .is_some_and(|req| req.ticket == ticket)
+    }
+
+    pub(crate) fn fetched(
+        &mut self,
+        stream: u32,
+        file: ferrgate_files::Fetched,
+        site: &Site<'_>,
+        date: &HttpDate,
+        out: &mut Vec<u8>,
+    ) -> After {
+        let Some(id) = Id::new(stream) else {
+            return After::Open;
+        };
+        let Some(request) = self.files.remove(&id) else {
+            return After::Open;
+        };
+        let result = self.answer(id, exchange::fetched(request, file, site), date, out);
+        self.result(result, out)
     }
 
     pub(crate) fn answered(

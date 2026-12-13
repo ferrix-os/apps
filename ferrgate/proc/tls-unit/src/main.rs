@@ -12,87 +12,30 @@
 extern crate alloc;
 
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use ferrgate_crypto::{Random, RandomFailed};
 use ferrgate_heap as _;
-use ferrgate_keyproto::{ChannelError, KeyChannel, MAX_RESPONSE};
+use ferrgate_keyproto::KeyChannel;
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
 use ferrgate_tls::{Site, Versions};
-use ferrgate_tls_unit::{TlsStage, certificates};
+use ferrgate_tls_unit::{
+    TlsStage,
+    identity::{KernelClock, Keys, RANDOM, chain},
+};
 use ferrgate_unit::{Bell, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
-use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
-use ferrix_rt::native::handle::{Deadline, Object as _};
-use ferrix_rt::native::lift_calls;
-use rustls::pki_types::{CertificateDer, UnixTime};
-use rustls::time_provider::TimeProvider;
+use rustls::pki_types::CertificateDer;
 
 ferrix_rt::entry!(main);
 
-/// The longest chain file read.
-const MOST_CHAIN: usize = 65_536;
 /// The leaf key's id at `fg-keys`.
 const KEY: ferrgate_keyproto::KeyId = 1;
 /// The rings' capacity.
 const RING: usize = 65_536;
 /// The longest sleep with nothing to do: the bell wakes it before.
 const CEILING: u64 = 1_000_000_000;
-
-/// The kernel's generator.
-#[derive(Debug)]
-struct KernelRandom;
-
-impl Random for KernelRandom {
-    fn fill(&self, out: &mut [u8]) -> Result<(), RandomFailed> {
-        lift_calls::random_fill(Kernel, out).map_err(|_| RandomFailed)
-    }
-}
-
-static RANDOM: KernelRandom = KernelRandom;
-
-/// No clock: TLS gets no time of day. Ferrix's wall clock (`CLOCK_READ` 1,
-/// NATIVE-SERVICES.md §8, NS-11a) is untrusted and answers only the `Date`
-/// header (ledger 12243 W8); before NS-11a this read was refused, so TLS has
-/// always run without one. A trusted clock for TLS is ND-6's.
-#[derive(Debug)]
-struct KernelClock;
-
-impl TimeProvider for KernelClock {
-    fn current_time(&self) -> Option<UnixTime> {
-        None
-    }
-}
-
-/// The key holder over the `keys` link: one request, one answer.
-#[derive(Debug)]
-struct Keys(Channel<Kernel>);
-
-impl KeyChannel for Keys {
-    fn call(&self, request: &[u8]) -> Result<Vec<u8>, ChannelError> {
-        self.0.write(request).map_err(|_| ChannelError)?;
-        let deadline = now().saturating_add(10_000_000_000);
-        let mut answer = vec![0_u8; MAX_RESPONSE];
-        loop {
-            match read(&self.0, &mut answer) {
-                Ok(Some((length, _))) => {
-                    answer.truncate(length);
-                    return Ok(answer);
-                }
-                Ok(None) if now() < deadline => {
-                    let _ = self.0.wait_one(
-                        Signals::READABLE | Signals::PEER_CLOSED,
-                        Deadline::At(deadline),
-                    );
-                }
-                _ => return Err(ChannelError),
-            }
-        }
-    }
-}
 
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut unit = match Unit::start(bootstrap) {
@@ -268,33 +211,4 @@ fn log(child: &mut Child<TlsStage>, said: &mut u64) {
         }
         ferrix_rt::notice!("fg-tls: connection {connection} refused: {why}");
     }
-}
-
-/// The certificate chain: the public file handed second (after the
-/// configuration), leaf first. A public file has no digest in the row:
-/// what it holds is checked against the key by the handshake's peer.
-fn chain(unit: &Unit) -> Option<Vec<Vec<u8>>> {
-    let Some(file) = unit.handed.get(1) else {
-        ferrix_rt::notice!("fg-tls: no certificate chain was handed to it");
-        return None;
-    };
-    let size = file
-        .size()
-        .ok()
-        .and_then(|size| usize::try_from(size).ok())
-        .unwrap_or(0)
-        .min(MOST_CHAIN);
-    let mut bytes = vec![0_u8; size];
-    file.read(&mut bytes, 0).ok()?;
-    let end = bytes
-        .iter()
-        .rposition(|&byte| byte != 0)
-        .map_or(0, |last| last.saturating_add(1));
-    let text = core::str::from_utf8(bytes.get(..end).unwrap_or(&[])).ok()?;
-    let chain = certificates(text);
-    if chain.is_empty() {
-        ferrix_rt::notice!("fg-tls: the handed chain holds no certificate");
-        return None;
-    }
-    Some(chain)
 }

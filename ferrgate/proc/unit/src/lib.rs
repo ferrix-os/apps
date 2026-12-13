@@ -31,7 +31,9 @@ pub mod config;
 #[cfg(target_os = "none")]
 mod native;
 #[cfg(target_os = "none")]
-pub use native::{Bell, Joined, Unit, join, now, plan, read, ring, sleep, wall_seconds};
+pub use native::{
+    Bell, Joined, Unit, join, now, plan, quic_test_plan, read, ring, sleep, wall_seconds,
+};
 
 /// A start's first bytes.
 pub const START: [u8; 8] = *b"FXUNIT01";

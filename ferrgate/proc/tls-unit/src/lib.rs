@@ -22,6 +22,8 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 extern crate alloc;
+#[cfg(target_os = "none")]
+pub mod identity;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;

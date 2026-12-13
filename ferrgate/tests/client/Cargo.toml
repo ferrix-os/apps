@@ -28,11 +28,21 @@ path = "src/upstream.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "fg-test-client-h3"
+path = "src/h3.rs"
+test = false
+bench = false
+
 [dependencies]
 ferrgate-http1.workspace = true
 rustls.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
+ferrgate-quic.workspace = true
+ferrgate-quic-unit = { path = "../../proc/quic" }
+ferrgate-http3.workspace = true
+rustls = { workspace = true, features = ["std"] }
 ferrgate-crypto.workspace = true
 ferrgate-provider-a.workspace = true
 ferrgate-tlsglue.workspace = true

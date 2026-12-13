@@ -72,13 +72,7 @@ impl Client {
         leaf: Vec<u8>,
         name: &str,
     ) -> Result<Self, String> {
-        let algorithms = provider.signature_verification_algorithms;
-        let mut config = ClientConfig::builder_with_details(Arc::new(provider), time)
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|error| format!("client: {error:?}"))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pinned { leaf, algorithms }))
-            .with_no_client_auth();
+        let mut config = pinned(provider, time, leaf)?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         let name = ServerName::try_from(String::from(name))
             .map_err(|_| String::from("client: the name"))?;
@@ -277,4 +271,20 @@ impl ServerCertVerifier for Pinned {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.algorithms.supported_schemes()
     }
+}
+
+/// The same pinned leaf and provider policy for the QUIC test.
+pub fn pinned(
+    provider: CryptoProvider,
+    time: Arc<dyn TimeProvider>,
+    leaf: Vec<u8>,
+) -> Result<ClientConfig, String> {
+    let algorithms = provider.signature_verification_algorithms;
+    let config = ClientConfig::builder_with_details(Arc::new(provider), time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|error| format!("client: {error:?}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pinned { leaf, algorithms }))
+        .with_no_client_auth();
+    Ok(config)
 }

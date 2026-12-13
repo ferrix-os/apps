@@ -140,7 +140,10 @@ bodies delayed by window credit share a 2 MiB limit with buffered request bodies
 Stream stalls, incomplete headers, unacknowledged SETTINGS and idle connections have deadlines.
 The opt-in curl check in `proc/http/src/tests/h2_curl.rs` exercises the post-TLS boundary.
 
-**Left for A3:** make file fetch asynchronous by stream, cancel upstream work on reset, bound
+File fetch now runs through a bounded queue keyed by stream and by a separate ticket on
+the files link. HTTP/2 resets drop the waiter. Late replies cannot satisfy another fetch.
+
+**Left for A3:** cancel upstream work on reset, bound
 aggregate memory and queued control replies across peers, complete minimum-rate and graceful
 drain handling, and exercise the app test and its negative controls with h2spec
 (VERIFICATION.md §4). Keep `plan::SERVED.h2` off until then. HTTP/2 upstreams remain separate.
@@ -166,17 +169,19 @@ The request codec in `proc/http/src/h3.rs` validates FIN before routing a reques
 the full QUIC stream ID separate from the internal proxy key. It checks request DATA and
 trailers and builds response HEADERS and an optional DATA prefix, leaving the body to
 the transport for flow-controlled writes. The host test in `proc/tls/tests/quic.rs`
-completes a rustls QUIC handshake with the P-384 key holder. Neither of these tests
-sends a QUIC datagram over a native listener. HTTP/3 stays disabled.
+completes a rustls QUIC handshake with the P-384 key holder. The transport in `lib/quic` and `proc/quic`
+now carries GET and HEAD over QUIC v1 to an independent OpenSSL client. The private
+`h3` guest test uses separate native client, network, QUIC, signing and file processes.
+The network process sets IPv4 DF and accepts UDP replies for recent peers on the
+same listener and lease. See VERIFICATION.md for the two tests.
 
-**Left for A8:** the QUIC transport crate (D-3), the connection driver, `fg-quic` itself, `fg-net`'s UDP listeners
-and its routing by connection id (PROCESSES.md §5.3), UDP 443 in `app.toml`'s ports, `Alt-Svc`,
-turning `h3` on, the app test `h3`. **Ferrix's side:** UDP sockets, `netd`'s UDP steering, the
-manifest's UDP ports, timers and the random fill exist; `ferrix-net` sends every IPv4 datagram
-with DF clear and fragments it when it is large (`output.rs`), where RFC 9000 §14 forbids a QUIC
-datagram fragmented and asks for DF set, so ferrgate needs a DF option on a UDP socket before A8
-ships; ECN marks (RFC 9000 §13.4, optional) and IPv6 for native services (NS-6b) are absent; no
-UDP flow through `netd` has a row yet.
+**Before deploying A8**, implement loss recovery, congestion control and pacing,
+key updates, connection ID retirement and routing, graceful close and stream reset,
+and resumption of writes as flow credit rises. The private fixture admits one direct
+static site, fixes small limits, and uses a synchronous file exchange with a timeout.
+Integrate asynchronous file and proxy replies, verify budgets under load and packet
+loss, test UDP 443 through netd, then review the deployment grant, protocol gate
+and Alt-Svc. The deployed service still has no UDP grant. IPv6 and ECN remain open.
 
 ### Later, each a decision
 

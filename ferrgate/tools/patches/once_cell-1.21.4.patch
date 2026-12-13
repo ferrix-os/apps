@@ -1,0 +1,11 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -118,2 +118,8 @@
+ [dev-dependencies.regex]
+ version = "1.10.6"
++
++# Ferrix native programs use their own allocator.
++[target.'cfg(target_os = "none")'.dependencies.std]
++package = "ferrix-std"
++version = "0.3"
++default-features = false
