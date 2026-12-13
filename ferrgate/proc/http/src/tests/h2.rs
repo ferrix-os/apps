@@ -318,3 +318,156 @@ fn trailers_finish_a_body_without_a_declared_length() {
     assert_eq!(echo.0.lock().unwrap()[0].1, "up /path 5 bytes");
     assert_eq!(ep.open(), 1);
 }
+
+#[test]
+fn file_replies_are_bound_to_live_tickets_even_when_a_connection_id_returns() {
+    use crate::fetches::Fetches;
+    use ferrgate_files::{Fetched, wire};
+    let files = Fetches::default();
+    let bytes = bundle_bytes();
+    let mut here = site(&bytes, true);
+    here.files = &files;
+    let mut ep = open(2);
+    let mut wire = preface(None);
+    request(&mut wire, 1, "GET", "/", &[], true);
+    request(&mut wire, 3, "GET", "/style.css", &[], true);
+    assert_eq!(receive(&mut ep, &wire, &here).len(), 1);
+    let mut ticket = 0;
+    let sent = files.poll(
+        1,
+        |id, t| ep.waiting_file(id, t),
+        |request| {
+            let (t, inner) = wire::split(request).unwrap();
+            ticket = t;
+            wire::read_fetch(inner).unwrap().segments.is_empty()
+        },
+    );
+    assert!(sent.is_none());
+    let old = ticket;
+    let mut reset = Vec::new();
+    FrameWriter::new()
+        .rst_stream(Id::new(1).unwrap(), Code::CANCEL, &mut reset)
+        .unwrap();
+    receive(&mut ep, &reset, &here);
+    assert!(
+        files
+            .poll(
+                2,
+                |id, t| ep.waiting_file(id, t),
+                |request| {
+                    let (t, inner) = wire::split(request).unwrap();
+                    ticket = t;
+                    wire::read_fetch(inner).unwrap().segments == ["style.css"]
+                }
+            )
+            .is_none()
+    );
+    assert_ne!(ticket, old);
+    let response = wire::answer(&Fetched::NotFound);
+    assert!(
+        files
+            .receive(&wire::tagged(old, &response[0]).unwrap())
+            .is_none()
+    );
+    let done = files
+        .receive(&wire::tagged(ticket, &response[0]).unwrap())
+        .unwrap();
+    assert_eq!(done.id.stream, 3);
+    let answer = frames(ep.fetched(done.id, ticket, done.file, &here, &HttpDate::NO_CLOCK));
+    assert_eq!(answer[0].2, 3);
+    assert_eq!(
+        field(&mut Decoder::new(Default::default()), &answer[0], ":status"),
+        b"404"
+    );
+
+    let mut replacement = open(1);
+    let mut fresh = preface(None);
+    request(&mut fresh, 1, "GET", "/", &[], true);
+    receive(&mut replacement, &fresh, &here);
+    let id = StreamId {
+        connection: 5,
+        stream: 1,
+    };
+    assert!(!replacement.waiting_file(id, old));
+    assert!(
+        replacement
+            .fetched(id, old, Fetched::NotFound, &here, &HttpDate::NO_CLOCK)
+            .records
+            .is_empty()
+    );
+    let timed = files
+        .poll(
+            2_000_000_100,
+            |id, t| replacement.waiting_file(id, t),
+            |_| panic!("expired"),
+        )
+        .unwrap();
+    assert_eq!(timed.file, Fetched::Unavailable);
+    let answer = frames(replacement.fetched(
+        timed.id,
+        timed.ticket,
+        timed.file,
+        &here,
+        &HttpDate::NO_CLOCK,
+    ));
+    assert_eq!(
+        field(&mut Decoder::new(Default::default()), &answer[0], ":status"),
+        b"503"
+    );
+}
+
+#[test]
+fn http1_file_wait_resumes_a_pipeline_in_order() {
+    use crate::fetches::Fetches;
+    use ferrgate_files::{Fetched, wire};
+    let files = Fetches::default();
+    let bytes = bundle_bytes();
+    let mut here = site(&bytes, true);
+    here.files = &files;
+    let mut ep = Endpoint::new(Options::default());
+    let mut message = opened(true);
+    if let Message::Opened { alpn, .. } = &mut message {
+        *alpn = Alpn::Http11;
+    }
+    ep.control(&message);
+    let date = HttpDate::from_unix(0);
+    let wire=b"GET / HTTP/1.1\r\nHost: ferrgate.test\r\n\r\nHEAD /style.css HTTP/1.1\r\nHost: ferrgate.test\r\n\r\n";
+    assert!(
+        ep.record(5, Kind::Data, wire, &here, &date)
+            .records
+            .is_empty()
+    );
+    for stream in 1..=2 {
+        let mut ticket = 0;
+        assert!(
+            files
+                .poll(
+                    5,
+                    |id, t| ep.waiting_file(id, t),
+                    |bytes| {
+                        ticket = wire::split(bytes).unwrap().0;
+                        true
+                    }
+                )
+                .is_none()
+        );
+        let reply = wire::answer(&Fetched::Found {
+            content_type: "text/plain".into(),
+            etag: *b"\"12345678123456781234567812345678\"",
+            contents: b"contents".to_vec(),
+        });
+        assert!(
+            files
+                .receive(&wire::tagged(ticket, &reply[0]).unwrap())
+                .is_none()
+        );
+        let done = files
+            .receive(&wire::tagged(ticket, &reply[1]).unwrap())
+            .unwrap();
+        assert_eq!(done.id.stream, stream);
+        let answer = ep.fetched(done.id, ticket, done.file, &here, &date);
+        let payload = &answer.records[0].2;
+        assert!(payload.starts_with(b"HTTP/1.1 200"));
+        assert_eq!(payload.ends_with(b"contents"), stream == 1);
+    }
+}

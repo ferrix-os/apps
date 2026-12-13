@@ -181,8 +181,23 @@ pub enum Fetched {
 /// Where `fg-http`'s static route gets its files: the bundle in the same
 /// process (tests, the self-test), or `fg-files` over its channel.
 pub trait Files {
+    /// Start a stream's fetch. A channel implementation can return a
+    /// unique ticket instead of waiting for the reply. A local bundle
+    /// always answers immediately.
+    fn start(&self, _stream: u64, fetch: &Fetch<'_>) -> FetchResult {
+        FetchResult::Immediate(self.fetch(fetch))
+    }
+
     /// Answer `fetch`.
     fn fetch(&self, fetch: &Fetch<'_>) -> Fetched;
+}
+
+/// A local answer or the ticket of a queued channel request.
+pub enum FetchResult {
+    /// Complete in this turn.
+    Immediate(Fetched),
+    /// A unique nonzero ticket on the files link.
+    Queued(u64),
 }
 
 impl Files for Bundle<'_> {

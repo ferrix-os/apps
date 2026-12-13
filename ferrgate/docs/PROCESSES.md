@@ -205,6 +205,15 @@ lengths that are not checked against both the message and a constant bound. The 
 reads the kernel's attested sender (K6) and refuses a message from a process that is not the
 channel's peer (a handle sent on is the case K6 makes visible).
 
+**The files channel.** `fg-http` queues up to 32 static fetches and assembles one file
+at a time while it keeps handling the other links. A request, the reply head and every chunk
+start with the same nonzero little-endian 64-bit ticket. A link never reuses a ticket.
+Both processes must be updated together. The HTTP stream key and the ticket must both
+match before delivery. A cancelled request is dropped and late chunks are ignored. The
+two-second deadline starts when a fetch is queued. HTTP/1 waits in order with up to 64 KiB
+of following input held, while other HTTP/2 streams can continue. This path still serves
+the sealed bundle. A ticket correlates a reply and grants no filesystem authority.
+
 **Data: `fgring`.** Byte streams (TLS records, plaintext, bodies) go through single-producer,
 single-consumer rings in a VMO, the net ring's discipline (`docs/NET-RING.md` §3-§5): private
 indices, the peer's index read once and checked, a want-bell handshake on a port so a busy ring

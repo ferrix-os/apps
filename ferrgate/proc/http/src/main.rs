@@ -18,9 +18,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrgate_fgconf::plan::{MiddlewareKind, Plan, Router, ServiceKind};
-use ferrgate_files::{Fetch, Fetched, Files, wire};
 use ferrgate_heap as _;
 use ferrgate_http::endpoint::Endpoint;
+use ferrgate_http::fetches::{Completion, Fetches};
 use ferrgate_http::{Proxy, Route, Site, Target};
 use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
@@ -29,9 +29,7 @@ use ferrgate_proxy_unit::{Reading, answer_id};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
 use ferrix_rt::Kernel;
-use ferrix_rt::native::Signals;
 use ferrix_rt::native::channel::Channel;
-use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
@@ -39,65 +37,6 @@ ferrix_rt::entry!(main);
 const RING: usize = 65_536;
 /// The longest sleep with nothing to do: a peer's bell wakes it before.
 const CEILING: u64 = 1_000_000_000;
-/// How long a fetch may take before it is answered 503.
-const FETCH_PATIENCE: u64 = 2_000_000_000;
-
-/// `fg-files` over its channel.
-struct Remote {
-    link: Channel<Kernel>,
-}
-
-/// The next message on `link`, waiting at most to `deadline`.
-fn next(link: &Channel<Kernel>, buffer: &mut [u8], deadline: u64) -> Option<usize> {
-    loop {
-        match read(link, buffer) {
-            Ok(Some((length, _))) => return Some(length),
-            Ok(None) => {}
-            Err(_) => return None,
-        }
-        if now() >= deadline {
-            return None;
-        }
-        let _ = link.wait_one(
-            Signals::READABLE | Signals::PEER_CLOSED,
-            Deadline::At(deadline),
-        );
-    }
-}
-
-impl Files for Remote {
-    fn fetch(&self, fetch: &Fetch<'_>) -> Fetched {
-        let Ok(request) = wire::fetch(
-            fetch.segments,
-            fetch.directory,
-            fetch.hidden,
-            fetch.if_none_match,
-        ) else {
-            return Fetched::NotFound;
-        };
-        if self.link.write(&request).is_err() {
-            return Fetched::Unavailable;
-        }
-        let deadline = now().saturating_add(FETCH_PATIENCE);
-        let mut buffer = vec![0_u8; 65_536];
-        let Some(length) = next(&self.link, &mut buffer, deadline) else {
-            return Fetched::Unavailable;
-        };
-        let Ok(mut reading) = wire::Reading::head(buffer.get(..length).unwrap_or(&[])) else {
-            return Fetched::Unavailable;
-        };
-        while !reading.whole() {
-            let Some(length) = next(&self.link, &mut buffer, deadline) else {
-                return Fetched::Unavailable;
-            };
-            if reading.chunk(buffer.get(..length).unwrap_or(&[])).is_err() {
-                return Fetched::Unavailable;
-            }
-        }
-        reading.done()
-    }
-}
-
 /// `fg-proxy` over its channel: requests sent without waiting, answers
 /// read each turn.
 struct RemoteProxy {
@@ -154,7 +93,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-http: no `plain` or `clear` link");
         return 2;
     }
-    let remote = Remote { link: files };
+    let remote = Fetches::default();
     let hidden = ferrgate_unit::config::static_files(&config).is_some_and(|(_, hidden)| hidden);
     // The proxied route, when the plan has one: fg-proxy on its link.
     let proxy = match (
@@ -222,7 +161,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .map(|listener| listener.redirect_to_https)
         .collect();
     // Its plain links, and fg-proxy's.
-    let Ok(mut bell) = Bell::new(peers.len().saturating_add(1)) else {
+    let Ok(mut bell) = Bell::new(peers.len().saturating_add(2)) else {
         ferrix_rt::notice!("fg-http: no bell");
         return 6;
     };
@@ -245,7 +184,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         message: vec![0_u8; 65_536],
     };
     loop {
-        let moved = match state.turn(&site, proxy.as_ref()) {
+        let moved = match state.turn(&site, proxy.as_ref(), &files, &remote) {
             Ok(moved) => moved,
             Err(why) => {
                 ferrix_rt::notice!("fg-http: {why}");
@@ -258,7 +197,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             let mut links: Vec<&Channel<Kernel>> =
                 state.peers.iter().map(|peer| &peer.plain).collect();
             links.extend(proxy.as_ref().map(|proxy| &proxy.link));
-            bell.wait(&links, now().saturating_add(ceiling));
+            links.push(&files);
+            bell.wait(&links, remote.deadline(now().saturating_add(ceiling)));
         }
     }
 }
@@ -319,7 +259,13 @@ struct State {
 
 impl State {
     /// One turn: answers whether anything moved.
-    fn turn(&mut self, site: &Site<'_>, proxy: Option<&RemoteProxy>) -> Result<bool, &'static str> {
+    fn turn(
+        &mut self,
+        site: &Site<'_>,
+        proxy: Option<&RemoteProxy>,
+        files: &Channel<Kernel>,
+        remote: &Fetches,
+    ) -> Result<bool, &'static str> {
         let tick = self
             .endpoint
             .tick(now().checked_div(1_000_000).unwrap_or(0));
@@ -346,6 +292,7 @@ impl State {
             Some(proxy) => self.answers(proxy, site)?,
             None => false,
         };
+        moved |= self.file_answers(site, files, remote)?;
         for at in 0..self.peers.len() {
             moved |= self.control(at)?;
             moved |= self.records(at, site);
@@ -356,6 +303,49 @@ impl State {
             moved |= flushed;
         }
         Ok(moved)
+    }
+
+    /// Never wait for a file while other streams have work to do.
+    fn file_answers(
+        &mut self,
+        site: &Site<'_>,
+        files: &Channel<Kernel>,
+        remote: &Fetches,
+    ) -> Result<bool, &'static str> {
+        let mut moved = false;
+        if let Some(done) = remote.poll(
+            now(),
+            |id, ticket| self.endpoint.waiting_file(id, ticket),
+            |request| files.write(request).is_ok(),
+        ) {
+            self.file_ready(site, done);
+            return Ok(true);
+        }
+        for _ in 0..16 {
+            let Some((length, _)) = read(files, &mut self.message)? else {
+                break;
+            };
+            moved = true;
+            if let Some(done) = remote.receive(self.message.get(..length).unwrap_or_default()) {
+                self.file_ready(site, done);
+                break;
+            }
+        }
+        Ok(moved)
+    }
+
+    fn file_ready(&mut self, site: &Site<'_>, done: Completion) {
+        let answer = self
+            .endpoint
+            .fetched(done.id, done.ticket, done.file, site, &date_now());
+        if let Some(peer) = self
+            .owners
+            .get(&done.id.connection)
+            .and_then(|at| self.peers.get_mut(*at))
+        {
+            peer.waiting.extend(answer.records);
+            send(&peer.plain, &answer.control);
+        }
     }
 
     /// fg-proxy's answers: each, once whole, written on its connection.

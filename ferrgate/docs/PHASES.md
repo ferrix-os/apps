@@ -140,7 +140,10 @@ bodies delayed by window credit share a 2 MiB limit with buffered request bodies
 Stream stalls, incomplete headers, unacknowledged SETTINGS and idle connections have deadlines.
 The opt-in curl check in `proc/http/src/tests/h2_curl.rs` exercises the post-TLS boundary.
 
-**Left for A3:** make file fetch asynchronous by stream, cancel upstream work on reset, bound
+File fetch now runs through a bounded queue keyed by stream and by a separate ticket on
+the files link. HTTP/2 resets drop the waiter. Late replies cannot satisfy another fetch.
+
+**Left for A3:** cancel upstream work on reset, bound
 aggregate memory and queued control replies across peers, complete minimum-rate and graceful
 drain handling, and exercise the app test and its negative controls with h2spec
 (VERIFICATION.md §4). Keep `plan::SERVED.h2` off until then. HTTP/2 upstreams remain separate.

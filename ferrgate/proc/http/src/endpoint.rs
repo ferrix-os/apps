@@ -267,6 +267,36 @@ impl Endpoint {
         answer
     }
 
+    /// True only for the precise request still waiting on this ticket.
+    #[must_use]
+    pub fn waiting_file(&self, id: StreamId, ticket: u64) -> bool {
+        self.connections
+            .get(&id.connection)
+            .is_some_and(|open| match &open.http {
+                Codec::Http1(http) => http.waiting_file(id.stream, ticket),
+                Codec::H2(http) => http.waiting_file(id.stream, ticket),
+            })
+    }
+
+    /// A complete file response. Ignore late replies even when connection
+    /// and stream numbers have already been reused.
+    pub fn fetched(
+        &mut self,
+        id: StreamId,
+        ticket: u64,
+        file: ferrgate_files::Fetched,
+        site: &Site<'_>,
+        date: &HttpDate,
+    ) -> Answer {
+        if !self.waiting_file(id, ticket) {
+            return Answer::default();
+        }
+        self.complete(id, site, |codec, here, out| match codec {
+            Codec::Http1(http) => http.fetched(file, here, date, out),
+            Codec::H2(http) => http.fetched(id.stream, file, here, date, out),
+        })
+    }
+
     /// `fg-proxy`'s answer to request `id`: written on its connection, and
     /// the connection's held bytes read after it. An answer to a request the
     /// connection no longer awaits is dropped.
@@ -278,6 +308,18 @@ impl Endpoint {
         site: &Site<'_>,
         date: &HttpDate,
     ) -> Answer {
+        self.complete(id, site, |codec, here, out| match codec {
+            Codec::Http1(http) => http.proxy_answer(id.stream, bytes, close, here, date, out),
+            Codec::H2(http) => http.answered(id.stream, bytes, here, date, out),
+        })
+    }
+
+    fn complete(
+        &mut self,
+        id: StreamId,
+        site: &Site<'_>,
+        finish: impl FnOnce(&mut Codec, &Site<'_>, &mut Vec<u8>) -> After,
+    ) -> Answer {
         let mut answer = Answer::default();
         let connection = id.connection;
         let Some(open) = self.connections.get_mut(&connection) else {
@@ -285,10 +327,7 @@ impl Endpoint {
         };
         let mut out = Vec::new();
         let here = here(open, connection, site);
-        let after = match &mut open.http {
-            Codec::Http1(http) => http.proxy_answer(id.stream, bytes, close, &here, date, &mut out),
-            Codec::H2(http) => http.answered(id.stream, bytes, &here, date, &mut out),
-        };
+        let after = finish(&mut open.http, &here, &mut out);
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records
