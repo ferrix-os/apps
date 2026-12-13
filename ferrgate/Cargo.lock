@@ -439,6 +439,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-quic"
+version = "0.1.0"
+
+[[package]]
+name = "ferrgate-quic-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-bundle",
+ "ferrgate-crypto",
+ "ferrgate-http",
+ "ferrgate-http1",
+ "ferrgate-http3",
+ "ferrgate-keyproto",
+ "ferrgate-keys",
+ "ferrgate-proto",
+ "ferrgate-provider-a",
+ "ferrgate-quic",
+ "ferrgate-tls",
+ "ferrgate-tlsglue",
+ "rustls",
+]
+
+[[package]]
 name = "ferrgate-ring"
 version = "0.1.0"
 

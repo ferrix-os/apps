@@ -1,0 +1,24 @@
+[package]
+name = "ferrgate-quic-unit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(not(target_os = "none"))'.dependencies]
+ferrgate-quic.workspace = true
+ferrgate-crypto.workspace = true
+ferrgate-tlsglue.workspace = true
+ferrgate-http.workspace = true
+ferrgate-http1.workspace = true
+ferrgate-http3.workspace = true
+ferrgate-proto.workspace = true
+rustls = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+ferrgate-bundle.workspace = true
+ferrgate-keyproto.workspace = true
+ferrgate-keys = { workspace = true, features = ["test-source"] }
+ferrgate-provider-a.workspace = true
+ferrgate-tls.workspace = true

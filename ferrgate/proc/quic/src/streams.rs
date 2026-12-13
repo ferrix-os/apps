@@ -1,0 +1,143 @@
+//! HTTP/3 stream admission, ordering and per-direction flow limits.
+use super::{Error, params::Credit};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
+use ferrgate_http::{
+    Site, StreamId,
+    h3::{Outcome, Request},
+};
+use ferrgate_http1::HttpDate;
+use ferrgate_http3::{CriticalStreams, Event, Settings, UniStream, writer};
+use ferrgate_quic::{put, reassembly::Buffer};
+
+struct Inbound {
+    buffer: Buffer,
+    uni: UniStream,
+    done: bool,
+    limit: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Streams {
+    requests: BTreeMap<u64, Request>,
+    inbound: BTreeMap<u64, Inbound>,
+    critical: CriticalStreams,
+    peer: Settings,
+    pub credit: Credit,
+}
+
+impl Streams {
+    fn get(&mut self, id: u64) -> Result<&mut Inbound, Error> {
+        // Count implied lower-numbered streams too. Their fixed windows
+        // sum to exactly the advertised connection-level receive window.
+        if id & 1 != 0 || id / 4 >= if id & 2 == 0 { 8 } else { 3 } {
+            return Err(Error::Limit);
+        }
+        Ok(self.inbound.entry(id).or_insert_with(|| Inbound {
+            buffer: Buffer::new(65536),
+            uni: UniStream::default(),
+            done: false,
+            limit: self.credit.bidi,
+        }))
+    }
+    pub fn increase(&mut self, id: u64, limit: u64) -> Result<(), Error> {
+        if id == 3 {
+            self.credit.uni = self.credit.uni.max(limit)
+        } else if id & 3 == 0 {
+            let s = self.get(id)?;
+            s.limit = s.limit.max(limit)
+        } else {
+            return Err(Error::Framing);
+        }
+        Ok(())
+    }
+    pub fn control(&mut self) -> Result<Vec<Vec<u8>>, Error> {
+        self.write(3, self.credit.uni, &writer::server_control(), false)
+    }
+    fn write(
+        &mut self,
+        id: u64,
+        limit: u64,
+        data: &[u8],
+        fin: bool,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let size = data.len() as u64;
+        if size > 65536 || size > limit || size > self.credit.total.saturating_sub(self.credit.sent)
+        {
+            return Err(Error::Limit);
+        }
+        self.credit.sent += size;
+        let mut frames = Vec::new();
+        let mut offset = 0;
+        for chunk in data.chunks(1024) {
+            let next = offset + chunk.len() as u64;
+            let mut frame = vec![0x0e | u8::from(fin && next == size)];
+            for n in [id, offset, chunk.len() as u64] {
+                put(&mut frame, n)?;
+            }
+            frame.extend_from_slice(chunk);
+            frames.push(frame);
+            offset = next;
+        }
+        Ok(frames)
+    }
+    pub fn receive(
+        &mut self,
+        site: &Site<'_>,
+        date: HttpDate,
+        id: u64,
+        offset: u64,
+        fin: bool,
+        data: &[u8],
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        let s = self.get(id)?;
+        let bytes = s
+            .buffer
+            .insert(offset, data, fin)
+            .map_err(|_| Error::Framing)?;
+        if s.done {
+            return Ok(Vec::new());
+        }
+        let finished = s.buffer.finished();
+        s.done = finished;
+        if id & 2 != 0 {
+            let mut uni = core::mem::take(&mut s.uni);
+            uni.feed(&mut self.critical, &bytes, |e| {
+                if let Event::Settings(settings) = e {
+                    self.peer = settings
+                }
+            })
+            .map_err(|_| Error::Http)?;
+            if finished {
+                uni.finish().map_err(|_| Error::Http)?
+            } else {
+                self.get(id)?.uni = uni
+            }
+            return Ok(Vec::new());
+        }
+        let limit = s.limit;
+        let stream = self
+            .requests
+            .entry(id)
+            .or_insert(Request::new(id).map_err(|_| Error::Http)?);
+        stream.feed(&bytes).map_err(|_| Error::Http)?;
+        if !finished {
+            return Ok(Vec::new());
+        }
+        let request = self.requests.remove(&id).ok_or(Error::Http)?;
+        let key = StreamId {
+            connection: site.connection,
+            stream: (id / 4 + 1) as u32,
+        };
+        let Outcome::Ready(mut response) = request
+            .finish(key, site, date, self.peer)
+            .map_err(|_| Error::Http)?
+        else {
+            return Err(Error::Http);
+        };
+        if response.body.len() > 65536 {
+            return Err(Error::Limit);
+        }
+        response.prefix.extend_from_slice(&response.body);
+        self.write(id, limit, &response.prefix, true)
+    }
+}

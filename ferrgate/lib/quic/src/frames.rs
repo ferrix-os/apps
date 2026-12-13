@@ -216,7 +216,8 @@ fn ack<'a>(input: &mut &'a [u8], ecn: bool) -> Result<Frame<'a>, Error> {
     Ok(Frame::Ack { largest })
 }
 
-fn block<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], Error> {
+/// Consume a variable-length prefixed byte string.
+pub fn block<'a>(input: &mut &'a [u8]) -> Result<&'a [u8], Error> {
     let len = usize::try_from(integer(input)?).map_err(|_| Error::Truncated)?;
     take(input, len)
 }
@@ -227,7 +228,8 @@ fn take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], Error> {
     Ok(data)
 }
 
-fn integer(input: &mut &[u8]) -> Result<u64, Error> {
+/// Consume one QUIC variable-length integer.
+pub fn integer(input: &mut &[u8]) -> Result<u64, Error> {
     let (&first, rest) = input.split_first().ok_or(Error::Truncated)?;
     *input = rest;
     let width = 1_usize << (first >> 6);
