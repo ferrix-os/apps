@@ -27,7 +27,11 @@ type Wire = Channel<Kernel>;
 fn clock() -> u64 {
     lift_calls::clock_read(Kernel, 0).unwrap_or_default()
 }
-fn render(data: &[u8; 32], seq: u64) -> Option<Vec<u8>> {
+fn render(
+    data: &[u8; 32],
+    seq: u64,
+    writer: ferrix_rt::native::channel::Writer,
+) -> Option<Vec<u8>> {
     let (status, protocol, method, route, reason, count, at) = wire::decode(data)?;
     let wall = lift_calls::clock_read(Kernel, 1)
         .unwrap_or_default()
@@ -35,7 +39,7 @@ fn render(data: &[u8; 32], seq: u64) -> Option<Vec<u8>> {
     let mut r = Record::new(
         if status >= 500 {
             3
-        } else if status >= 400 || (status == 0 && data[9] != 10) {
+        } else if status >= 400 || (status == 0 && !matches!(data[9], 10 | 15 | 16)) {
             4
         } else {
             6
@@ -45,7 +49,9 @@ fn render(data: &[u8; 32], seq: u64) -> Option<Vec<u8>> {
     );
     r.seqnum = seq;
     r.push("_TRANSPORT", b"ferrgate");
-    r.push("_COMM", b"web");
+    r.push("FG_CHANNEL", b"web");
+    r.push("_FERRIX_PROCESS", writer.process.to_string().as_bytes());
+    r.push("_FERRIX_JOB", writer.job.to_string().as_bytes());
     r.push(
         "MESSAGE_ID",
         if status != 0 {
@@ -115,14 +121,16 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             continue;
         };
         let mut data = [0; 32];
-        match rx.read(&mut data, &mut []) {
-            Ok(m) if m.bytes == 32 => {
+        match rx.read_attested(&mut data, &mut []) {
+            Ok((m, writer)) if m.bytes == 32 => {
                 seq = seq.saturating_add(1);
-                if let Some(line) = render(&data, seq) {
+                if let Some(line) = render(&data, seq, writer) {
                     pending.push_back(line);
+                } else {
+                    return 5;
                 }
             }
-            Ok(_) => {}
+            Ok(_) => return 6,
             Err(ReadError::Failed(Error::ShouldWait)) => {
                 let _ = rx.wait_one(
                     Signals::READABLE | Signals::PEER_CLOSED,
@@ -133,7 +141,7 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
                     },
                 );
             }
-            Err(ReadError::Failed(Error::PeerClosed)) => input = None,
+            Err(ReadError::Failed(Error::PeerClosed)) => return 0,
             _ => return 4,
         }
     }

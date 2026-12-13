@@ -121,13 +121,13 @@ impl H3 {
                 conn.access().enable();
                 let result = conn.receive(peer, body, &site, date);
                 log.drain(2, conn.access());
+                self.replies += conn.replies().saturating_sub(old) as u64;
+                self.failed += conn.failed_replies().saturating_sub(failed);
+                for (sum, n) in self.detail.iter_mut().zip(conn.take_detail()) {
+                    *sum = sum.saturating_add(n);
+                }
                 match result {
                     Ok(out) => {
-                        self.replies += conn.replies().saturating_sub(old) as u64;
-                        self.failed += conn.failed_replies().saturating_sub(failed);
-                        for (sum, n) in self.detail.iter_mut().zip(conn.take_detail()) {
-                            *sum = sum.saturating_add(n);
-                        }
                         frames = out;
                         self.peers.insert(
                             peer,
@@ -141,6 +141,8 @@ impl H3 {
                             ),
                         );
                     }
+                    Err(ferrgate_quic_unit::Error::Closed) => log.event(2, 15, 1),
+                    Err(ferrgate_quic_unit::Error::Cancelled) => log.event(2, 16, 1),
                     Err(why) => {
                         log.event(2, 2, 1);
                         self.errors += 1;

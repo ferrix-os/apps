@@ -47,6 +47,10 @@ pub enum Error {
     Limit,
     /// Peer closed the connection.
     Closed,
+    /// Stream reset or cancellation by the peer.
+    Cancelled,
+    /// Connection closed with an error code.
+    PeerError,
 }
 impl From<ferrgate_quic::Error> for Error {
     fn from(_: ferrgate_quic::Error) -> Self {
@@ -326,6 +330,7 @@ impl Connection {
                     }
                 }
                 Frame::Close => return Err(Error::Closed),
+                Frame::FailedClose => return Err(Error::PeerError),
                 Frame::MaxData(n) => self.streams.credit.total = self.streams.credit.total.max(n),
                 Frame::MaxStreamData { id, limit } => self.streams.increase(id, limit)?,
                 Frame::PathChallenge(token) => {
@@ -333,7 +338,7 @@ impl Connection {
                     response.extend_from_slice(&token);
                     self.send(level, response)?;
                 }
-                Frame::Reset { .. } | Frame::Stop { .. } => return Err(Error::Closed),
+                Frame::Reset { .. } | Frame::Stop { .. } => return Err(Error::Cancelled),
                 _ => (),
             }
         }

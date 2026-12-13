@@ -1,6 +1,6 @@
 # Reading Ferrgate logs on the Linux-free BIOS image
 
-The `--linuxless-web` build packages `net`, `web`, `signer` and `fg-lode` together. The kernel starts the receiver before web. There is no runtime switch. Rebuild the guest with the pinned apps revision and publish the matching dashboard and gateway together. Older guests have no log channel. The [managed service design](LOGS-AND-LODE.md) describes the separate max profile.
+The `--linuxless-web` build packages `net`, `web`, `signer` and `fg-lode` together. The supervisor starts web first. Logging attaches asynchronously and can miss early events. There is no runtime switch. Rebuild the guest with the pinned apps revision and publish the matching dashboard and gateway together. Older guests have no log channel. The [managed service design](LOGS-AND-LODE.md) describes the separate max profile.
 
 ## Collect the stream
 
@@ -27,6 +27,7 @@ The native receiver uses `ferrix-lode-core` records and its JSON formatter. The 
 - `ferrgate.access` records a prepared HTTP/1 or HTTP/3 reply. `FG_STATUS` is the final code. Delivery to the client can still fail. Gateway-generated replies do not reach the guest.
 - `FG_METHOD` distinguishes GET, HEAD, other and unknown. `FG_ROUTER` is a fixed category derived from the first canonical path segment. It distinguishes root, static, metrics, health, control, other and unknown. Raw URLs, query strings, peer addresses, headers, bodies and key material never enter this format.
 - `ferrgate.ops` reports web startup, TLS and QUIC failures, lost records and packet discard deltas. Group by `FG_REASON` and sum `FG_COUNT`. A backlog or allocation refusal warrants investigation separately from unmatched TCP or unbound UDP. Packets may arrive without any HTTP request.
+- `FG_CHANNEL` names the configured input. Only `_FERRIX_PROCESS` and `_FERRIX_JOB` come from kernel sender metadata. Normal QUIC closes and stream cancellations have separate reason codes.
 - `FG_MONOTONIC_US` is the producer timestamp in microseconds since guest boot. Lode stamps receipt separately. Sequence numbers restart with the receiver. This version does not measure individual request duration or assign distributed trace IDs.
 
 ## Delivery and recovery
@@ -35,4 +36,4 @@ The supervisor hands web a write-only channel tagged `FX-LODE1`. Its peer goes t
 
 Web buffers up to 32 replies per connection dispatch. Its normal budget is 16 records per second, with the last three slots withheld from replies below 500. A separate loss summary retries after a failed send. The receiver buffers up to 64 formatted lines in addition to the bounded kernel channels. Web continues on a full pipe. On the dashboard, `logDropped` counts web-side losses since web started. It cannot detect records lost later in the receiver or by the host console. Use the HTTP counters for unsampled totals.
 
-The supervisor retries a terminated receiver after five seconds with the retained channel. A web restart gets a fresh pipe. Check the Lode row for uptime and restarts. If records stop, inspect the console for receiver errors, compare web and Lode uptimes, and check loss counts before interpreting silence as a lack of traffic.
+The supervisor replaces both channels after receiver exit, a malformed channel head or web replacement. It waits five seconds and limits launch attempts to three per minute. `logResets` counts retired generations since boot. Queued records can be lost at each reset, and this counter cannot tell how many were lost. Check the Lode row for uptime and restarts. If records stop, inspect the console for receiver errors, compare web and Lode uptimes, and check loss counts before interpreting silence as a lack of traffic.

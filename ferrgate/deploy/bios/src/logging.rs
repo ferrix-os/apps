@@ -3,7 +3,7 @@ use super::{Wire, now};
 #[path = "logwire.rs"]
 mod wire;
 pub struct Log {
-    wire: Wire,
+    wire: Option<Wire>,
     pub lost: u64,
     pending: u64,
     last: [u64; 10],
@@ -11,9 +11,9 @@ pub struct Log {
     budget: u32,
 }
 impl Log {
-    pub fn new(wire: Wire) -> Self {
+    pub fn new() -> Self {
         Self {
-            wire,
+            wire: None,
             lost: 0,
             pending: 0,
             last: [0; 10],
@@ -21,9 +21,16 @@ impl Log {
             budget: 16,
         }
     }
+    // The supervisor alone sends handles on this per-web FIFO.
+    pub fn attach(&mut self, wire: Wire) {
+        self.wire = Some(wire);
+        self.event(0, 10, 1);
+    }
     fn send(&self, protocol: u8, status: u16, labels: [u8; 2], reason: u8, count: u64) -> bool {
         let b = wire::encode(protocol, status, labels, reason, count, now() / 1000);
-        self.wire.write(&b).is_ok()
+        self.wire
+            .as_ref()
+            .is_some_and(|wire| wire.write(&b).is_ok())
     }
     fn drop_n(&mut self, n: u64) {
         self.pending = self.pending.saturating_add(n);

@@ -53,6 +53,8 @@ pub fn decode(data: &[u8; 32]) -> Option<Fields> {
         "not_ours",
         "driver_queue",
         "tx_queue",
+        "quic_close",
+        "stream_cancel",
     ]
     .get(usize::from(data[9]))?;
     if (data[9] == 0 && !(200..600).contains(&status)) || (data[9] != 0 && status != 0) {

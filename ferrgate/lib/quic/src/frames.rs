@@ -60,6 +60,8 @@ pub enum Frame<'a> {
     },
     /// Transport or application CONNECTION_CLOSE.
     Close,
+    /// Peer reported an error rather than a normal close.
+    FailedClose,
     /// PATH_CHALLENGE nonce.
     PathChallenge([u8; 8]),
     /// Connection-level credit.
@@ -167,12 +169,16 @@ pub fn next<'a>(input: &mut &'a [u8]) -> Result<Frame<'a>, Error> {
             Frame::Other
         }
         0x1c | 0x1d => {
-            integer(&mut rest)?;
+            let code = integer(&mut rest)?;
             if kind == 0x1c {
                 integer(&mut rest)?; // Triggering frame type.
             }
             block(&mut rest)?;
-            Frame::Close
+            if (kind == 0x1c && code == 0) || (kind == 0x1d && code == 0x100) {
+                Frame::Close
+            } else {
+                Frame::FailedClose
+            }
         }
         0x1e => Frame::Other,
         _ => return Err(Error::Encoding),
@@ -294,8 +300,8 @@ mod tests {
                 Frame::PathChallenge([8, 7, 6, 5, 4, 3, 2, 1]),
             ),
             (&[0x1b, 8, 7, 6, 5, 4, 3, 2, 1], Frame::Other),
-            (&[0x1c, 1, 2, 2, 65, 66], Frame::Close),
-            (&[0x1d, 1, 1, 65], Frame::Close),
+            (&[0x1c, 1, 2, 2, 65, 66], Frame::FailedClose),
+            (&[0x1d, 1, 1, 65], Frame::FailedClose),
             (&[0x1e], Frame::Other),
         ];
         for &(wire, frame) in cases {
