@@ -1,7 +1,7 @@
 name: CI
 
 # This repository is a component of Ferrix (https://github.com/ferrix-os/ferrix): xtask builds
-# and gates it from a checkout of Ferrix's main with this repository at
+# and gates it from a checkout of Ferrix's develop with this repository at
 # src/user/apps (components.toml). So CI checks out exactly that.
 
 on:
@@ -40,6 +40,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: ferrix-os/ferrix
+          # The [[test]] manifest parser landed on develop in 4e4b46fea.
+          ref: develop
       - uses: actions/checkout@v6
         with:
           path: src/user/apps
