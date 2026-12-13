@@ -3,6 +3,21 @@
 #![no_main]
 #![forbid(unsafe_code)]
 extern crate alloc;
+#[cfg(lode_live)]
+#[path = "../../../../../system/linux/lode-net/src/provider.rs"]
+mod provider;
+#[cfg(lode_live)]
+mod random {
+    pub fn fill(buf: &mut [u8]) -> Result<(), ()> {
+        ferrix_rt::native::lift_calls::random_fill(ferrix_rt::Kernel, buf).map_err(|_| ())
+    }
+}
+#[cfg(lode_live)]
+mod identity;
+#[cfg(lode_live)]
+mod remote;
+#[cfg(lode_live)]
+mod session;
 #[path = "../../bios/src/logwire.rs"]
 mod wire;
 use alloc::{collections::VecDeque, string::ToString, vec::Vec};
@@ -31,7 +46,7 @@ fn render(
     data: &[u8; 32],
     seq: u64,
     writer: ferrix_rt::native::channel::Writer,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, Option<ferrix_lode_core::live::Frame>)> {
     let (status, protocol, method, route, reason, count, at) = wire::decode(data)?;
     let wall = lift_calls::clock_read(Kernel, 1)
         .unwrap_or_default()
@@ -76,7 +91,11 @@ fn render(
     while line.last() == Some(&10) {
         line.pop();
     }
-    (line.len() <= 1024).then_some(line)
+    #[cfg(lode_live)]
+    let projection = ferrix_lode_core::live::project(&r);
+    #[cfg(not(lode_live))]
+    let projection = None;
+    (line.len() <= 1024).then_some((line, projection))
 }
 fn main(boot: ferrix_rt::Bootstrap) -> i32 {
     let Some(control) = boot else { return 1 };
@@ -84,6 +103,8 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
     let mut pending = VecDeque::new();
     let mut seq = 0u64;
     let mut retry = 0;
+    #[cfg(lode_live)]
+    let mut live = remote::Remote::open();
     loop {
         let mut tag = [0; 8];
         let mut h = [Handle::INVALID];
@@ -91,8 +112,19 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             Ok(msg) if msg.bytes == 8 && msg.handles == 1 && tag == *b"FX-LODE1" => {
                 input = Some(Wire::from_owned(OwnedHandle::from_raw(Kernel, h[0])));
             }
+            #[cfg(lode_live)]
+            Ok(msg) if msg.bytes == 8 && msg.handles == 1 && tag == *b"FX-LIVE1" => {
+                let wire = Wire::from_owned(OwnedHandle::from_raw(Kernel, h[0]));
+                if let Some(l) = live.as_mut() {
+                    l.attach(wire);
+                }
+            }
             Err(ReadError::Failed(Error::ShouldWait)) => {}
             _ => return 2,
+        }
+        #[cfg(lode_live)]
+        if let Some(l) = live.as_mut() {
+            l.pump(&control);
         }
         // Ask to suspend successful access samples ahead of the backlog.
         // Never block a record on delivery of this hint.
@@ -133,7 +165,11 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
         match rx.read_attested(&mut data, &mut []) {
             Ok((m, writer)) if m.bytes == 32 => {
                 seq = seq.saturating_add(1);
-                if let Some(line) = render(&data, seq, writer) {
+                if let Some((line, _frame)) = render(&data, seq, writer) {
+                    #[cfg(lode_live)]
+                    if let (Some(l), Some(f)) = (live.as_mut(), _frame) {
+                        l.observe(f);
+                    }
                     pending.push_back(line);
                 } else {
                     return 5;
@@ -141,9 +177,13 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             }
             Ok(_) => return 6,
             Err(ReadError::Failed(Error::ShouldWait)) => {
+                #[cfg(lode_live)]
+                if pending.is_empty() && live.as_mut().is_some_and(|l| l.wait(rx)) {
+                    continue;
+                }
                 let _ = rx.wait_one(
                     Signals::READABLE | Signals::PEER_CLOSED,
-                    if pending.is_empty() {
+                    if pending.is_empty() && !cfg!(lode_live) {
                         Deadline::Never
                     } else {
                         Deadline::At(clock().saturating_add(100_000_000))

@@ -7,6 +7,27 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=index.html");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-env-changed=FERRGATE_LODE_ADDR");
+    let dest = env::var("FERRGATE_LODE_ADDR")
+        .map(|s| {
+            let endpoint = s.parse::<std::net::SocketAddrV4>().expect("Lode IPv4:port");
+            let ip = *endpoint.ip();
+            assert!(
+                endpoint.port() != 0
+                    && !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !ip.is_broadcast()
+            );
+            let mut bytes = [0u8; 16];
+            bytes[..4].copy_from_slice(&ip.octets());
+            format!(
+                "Some(ferrgate_proto::Endpoint{{address:{bytes:?},v6:false,port:{}}})",
+                endpoint.port()
+            )
+        })
+        .unwrap_or_else(|_| "None".into());
+    fs::write(out.join("relay.rs"), dest).unwrap();
     println!("cargo:rerun-if-env-changed=FERRGATE_CIDR");
     println!("cargo:rerun-if-env-changed=FERRGATE_GATEWAY");
     let cidr = env::var("FERRGATE_CIDR").expect("set the assigned public IPv4 address and prefix");

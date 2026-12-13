@@ -15,6 +15,22 @@ ferrix-rt = { path = "../../../../system/native/rt" }
 ferrix-native-abi = { path = "../../../../../lib/proto/native-abi" }
 ferrgate-heap = { path = "../../proc/heap" }
 
+rustls = { optional = true, version = "0.23.46", default-features = false }
+time = { optional = true, version = "0.3", default-features = false }
+chacha20poly1305 = { optional = true, version = "0.10.1", default-features = false }
+x25519-dalek = { optional = true, version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { optional = true, version = "2.2.0", default-features = false, features = ["alloc", "pkcs8", "zeroize"] }
+sha2 = { optional = true, version = "0.10.9", default-features = false, features=["force-soft"] }
+hmac = { optional = true, version = "0.12.1", default-features = false }
+zeroize = { optional = true, version = "1.8.1", default-features = false }
+
+[features]
+live = ["dep:rustls", "dep:time", "dep:chacha20poly1305", "dep:x25519-dalek", "dep:ed25519-dalek", "dep:sha2", "dep:hmac", "dep:zeroize"]
+
+[build-dependencies]
+webpki = { package="rustls-webpki", version="0.103.16", default-features=false }
+rustls-pki-types = {version="1",default-features=false}
+
 [profile.dev]
 panic = "abort"
 opt-level = 2

@@ -626,12 +626,20 @@ impl Net {
     /// held a place in its listener's and its address's counts until then.
     /// Answers their ids, for the process to tell their peers.
     pub fn idle(&mut self, now: Millis, limit: Millis) -> Vec<u32> {
+        self.idle_except(now, limit, None)
+    }
+
+    /// The caller enforces a separate deadline for one outbound TLS stream.
+    pub fn idle_except(&mut self, now: Millis, limit: Millis, stream: Option<u32>) -> Vec<u32> {
         self.clock = self.clock.max(now);
         let clock = self.clock;
         let quiet: Vec<u32> = self
             .connections
             .iter()
-            .filter(|(_, record)| {
+            .filter(|(id, record)| {
+                if record.listener == OUTBOUND && stream == Some(**id) {
+                    return false;
+                }
                 let quiet = clock.saturating_sub(record.active);
                 // A keep-alive connection the server answered last waits its
                 // listener's idle timeout; any other, `limit`.

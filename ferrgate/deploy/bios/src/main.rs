@@ -7,6 +7,7 @@ mod counters;
 mod h3;
 mod logging;
 mod metrics;
+mod uplink;
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use ferrgate_bundle::Bundle;
 use ferrgate_heap as _;
@@ -85,6 +86,7 @@ fn run(link: &Wire) -> Result<(), i32> {
         Kernel, handles[0],
     ))));
     let mut log = logging::Log::new();
+    let mut live = uplink::Pump::default();
     ferrgate_provider_a::self_test(&ferrgate_provider_a::PROVIDER).map_err(|_| 25)?;
     let raw = keys.call(&[0]).map_err(|_| 26)?;
     let active = raw.as_slice() == [1];
@@ -135,7 +137,7 @@ fn run(link: &Wire) -> Result<(), i32> {
                 idle: 30000,
             },
         ],
-        upstreams: vec![],
+        upstreams: uplink::DEST.into_iter().collect(),
     };
     let mut net = Net::new(plan, seed).map_err(|_| 16)?;
     let lease = include!(concat!(env!("OUT_DIR"), "/address.rs"));
@@ -264,8 +266,9 @@ fn run(link: &Wire) -> Result<(), i32> {
         for id in net.reclaimed() {
             clients.remove(&id);
         }
+        live.step(&mut net, t);
         if sweep <= t {
-            for id in net.idle(t, 15_000) {
+            for id in net.idle_except(t, 15_000, live.id()) {
                 clients.remove(&id);
             }
             sweep = t + 1000;
@@ -282,7 +285,10 @@ fn run(link: &Wire) -> Result<(), i32> {
                     Ok(m) if m.handles == 1 => {
                         let owned = OwnedHandle::from_raw(Kernel, slot[0]);
                         if m.bytes == 8 && &sample[..8] == b"FX-LODE1" {
+                            live.detach(&mut net);
                             log.attach(Wire::from_owned(owned));
+                        } else if m.bytes == 8 && &sample[..8] == b"FX-LIVE1" {
+                            live.attach(&mut net, Wire::from_owned(owned));
                         }
                     }
                     Ok(m) if m.bytes == 8 => {
@@ -433,6 +439,7 @@ fn run(link: &Wire) -> Result<(), i32> {
             .min(sample_check)
             .min(retry_tx)
             .min(log.deadline())
+            .min(live.deadline())
             .min(sweep)
             .min(next)
             .min(quic.as_ref().and_then(h3::H3::deadline).unwrap_or(u64::MAX))
