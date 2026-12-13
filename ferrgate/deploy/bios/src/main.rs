@@ -212,6 +212,12 @@ fn run(link: &Wire) -> Result<(), i32> {
             ..files
         },
     ];
+    // One outstanding one-shot registration per channel. If the port
+    // cannot be created or armed, preserve the bounded link-only wait.
+    let mut events = ferrix_rt::native::port::create(Kernel).ok();
+    let mut packet_armed = false;
+    let mut report_armed = false;
+    let mut report_retry = 0;
     let mut sample_check = 0;
     loop {
         let t = now() / 1_000_000;
@@ -237,8 +243,10 @@ fn run(link: &Wire) -> Result<(), i32> {
         if net.poll_at().is_some_and(|deadline| deadline <= t) {
             net.on_timer(t);
         }
+        let mut accepts = 0;
         for _ in 0..24 {
             let Some(client) = net.accept() else { break };
+            accepts += 1;
             let tls = if client.listener == 1 {
                 let Some(tls) = config
                     .as_ref()
@@ -263,10 +271,10 @@ fn run(link: &Wire) -> Result<(), i32> {
             sweep = t + 1000;
         }
         let date = HttpDate::from_unix(lift_calls::clock_read(Kernel, 1).map_err(|_| 21)?);
-        // The kernel reports once a second. Avoid a syscall on every
-        // trip through the packet loop, even when the channel is empty.
+        // An event sets sample_check to zero. A one-second deadline
+        // also recovers a delayed report or failed handle transfer.
         if t >= sample_check {
-            sample_check = t.saturating_add(50);
+            sample_check = t.saturating_add(if events.is_some() { 1000 } else { 50 });
             for _ in 0..8 {
                 let mut sample = [0; 33 * 8];
                 let mut slot = [Handle::INVALID];
@@ -283,6 +291,7 @@ fn run(link: &Wire) -> Result<(), i32> {
                     // Retry at most once per second while HTTP keeps running.
                     _ => {
                         sample_check = t.saturating_add(1000);
+                        report_retry = sample_check;
                         break;
                     }
                 }
@@ -316,8 +325,9 @@ fn run(link: &Wire) -> Result<(), i32> {
             redirect: false,
             connection: 0,
         };
+        let mut more = received >= 32 || accepts == 24;
         if let Some(h3) = quic.as_mut() {
-            h3.step(&mut net, t, &site, date, &report, &mut log)?;
+            more |= h3.step(&mut net, t, &site, date, &report, &mut log)?;
         }
         clients.retain(|&id, c| {
             c.http.access.enable();
@@ -328,6 +338,7 @@ fn run(link: &Wire) -> Result<(), i32> {
             };
             let before = tls_failed(c);
             let keep = c.step(&mut net, id, &site, t, &date);
+            more |= keep && c.progress;
             if !before && tls_failed(c) {
                 log.event(3, 1, 1);
             }
@@ -346,18 +357,16 @@ fn run(link: &Wire) -> Result<(), i32> {
             }
         });
         let mut sent = false;
+        let mut retry_tx = u64::MAX;
         for _ in 0..2 {
             packets.clear();
             let mut size = 0;
             while !packets.full() {
-                let Some(bytes) = net.frame_out(t) else {
+                let n = net.frame_into(t, |len| packets.reserve(len)).ok_or(20)?;
+                if n == 0 {
                     break;
-                };
-                packets
-                    .reserve(bytes.len())
-                    .ok_or(20)?
-                    .copy_from_slice(&bytes);
-                size += bytes.len() as u64;
+                }
+                size += n as u64;
             }
             if packets.count() == 0 {
                 break;
@@ -370,6 +379,9 @@ fn run(link: &Wire) -> Result<(), i32> {
                 }
                 Err(Error::ShouldWait) => {
                     public.counters.tx_drops += packets.count() as u64;
+                    // WRITABLE cannot be watched. A later batch may still
+                    // be queued after the refused one was accounted for.
+                    retry_tx = t.saturating_add(5);
                     break;
                 }
                 Err(_) => return Err(20),
@@ -404,23 +416,63 @@ fn run(link: &Wire) -> Result<(), i32> {
                 );
             }
         }
-        if !sent {
-            // Incoming frames wake the channel. Bound idle waits by the next
-            // TCP timer, telemetry read, client sweep and report deadline.
-            let deadline = net
-                .poll_at()
-                .unwrap_or(u64::MAX)
-                .min(sample_check)
-                .min(sweep)
-                .min(next);
-            let remaining = deadline.saturating_mul(1_000_000).saturating_sub(now());
-            let cap = if clients.is_empty() {
+        if more || (sent && retry_tx == u64::MAX) {
+            continue;
+        }
+        let deadline = net
+            .poll_at()
+            .unwrap_or(u64::MAX)
+            .min(sample_check)
+            .min(retry_tx)
+            .min(log.deadline())
+            .min(sweep)
+            .min(next)
+            .min(quic.as_ref().and_then(h3::H3::deadline).unwrap_or(u64::MAX))
+            .min(
+                clients
+                    .values()
+                    .map(|c| c.deadline)
+                    .min()
+                    .unwrap_or(u64::MAX),
+            );
+        let at = deadline.saturating_mul(1_000_000);
+        if at <= now() {
+            continue;
+        }
+        if let Some(port) = events.as_ref() {
+            let signals = Signals::READABLE | Signals::PEER_CLOSED;
+            if !packet_armed {
+                packet_armed = link.wait_async(port, signals, 1).is_ok();
+            }
+            if !report_armed && t >= report_retry {
+                report_armed = report.wait_async(port, signals, 2).is_ok();
+            }
+            if packet_armed && (report_armed || t < report_retry) {
+                match port.wait(Deadline::At(at)) {
+                    Ok(p) if p.key == 1 => {
+                        packet_armed = false;
+                        continue;
+                    }
+                    Ok(p) if p.key == 2 => {
+                        report_armed = false;
+                        sample_check = report_retry;
+                        continue;
+                    }
+                    Err(Error::TimedOut) => continue,
+                    _ => {}
+                }
+            }
+            events = None;
+        }
+        // Under allocation pressure HTTP continues without port delivery.
+        idle(
+            link,
+            at.saturating_sub(now()).min(if clients.is_empty() {
                 50_000_000
             } else {
                 5_000_000
-            };
-            idle(link, remaining.clamp(100_000, cap));
-        }
+            }),
+        );
     }
 }
 
@@ -428,6 +480,7 @@ struct Client {
     tls: Option<TlsConnection>,
     http: Connection,
     deadline: u64,
+    progress: bool,
     pending: Vec<u8>,
     offset: usize,
     end: bool,
@@ -442,12 +495,14 @@ impl Client {
             },
             tls,
             deadline: t + 15_000,
+            progress: false,
             pending: Vec::new(),
             offset: 0,
             end: false,
         }
     }
     fn step(&mut self, net: &mut Net, id: u32, site: &Site<'_>, t: u64, date: &HttpDate) -> bool {
+        self.progress = false;
         if t >= self.deadline {
             return false;
         }
@@ -455,6 +510,7 @@ impl Client {
             let mut input = [0; 2048];
             match net.read(id, &mut input) {
                 Read::Bytes(n) => {
+                    self.progress = n != 0;
                     if let Some(tls) = self.tls.as_mut() {
                         tls.receive(&input[..n]);
                         let plain = tls.take_plaintext();
@@ -511,6 +567,7 @@ impl Client {
         let Some(n) = net.write(id, &self.pending[self.offset..], t) else {
             return false;
         };
+        self.progress |= n != 0;
         self.offset += n;
         if self.offset == self.pending.len() {
             self.pending.clear();

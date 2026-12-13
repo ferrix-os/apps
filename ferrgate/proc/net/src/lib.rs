@@ -371,6 +371,15 @@ impl Net {
         self.stack.poll_transmit(now).map(|outgoing| outgoing.frame)
     }
 
+    /// Emit a frame into an exact-sized private batch slot, or zero when idle.
+    pub fn frame_into<'a>(
+        &mut self,
+        now: Millis,
+        reserve: impl FnOnce(usize) -> Option<&'a mut [u8]>,
+    ) -> Option<usize> {
+        self.stack.poll_transmit_into(now, reserve)
+    }
+
     /// When the stack next needs [`Net::on_timer`].
     #[must_use]
     pub fn poll_at(&self) -> Option<Millis> {

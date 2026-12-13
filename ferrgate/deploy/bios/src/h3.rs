@@ -50,6 +50,9 @@ impl H3 {
             detail: [0; 4],
         })
     }
+    pub fn deadline(&self) -> Option<u64> {
+        self.peers.values().map(|(expiry, _)| *expiry).min()
+    }
     pub fn step(
         &mut self,
         net: &mut Net,
@@ -58,7 +61,7 @@ impl H3 {
         date: HttpDate,
         report: &super::Wire,
         log: &mut super::logging::Log,
-    ) -> Result<(), i32> {
+    ) -> Result<bool, i32> {
         self.peers.retain(|_, (expiry, _)| *expiry > t);
         let site = Site {
             routes: &[],
@@ -77,7 +80,7 @@ impl H3 {
                 .to_quic(&mut self.writer, &mut ring, &mut self.buffer, t)
                 .map_err(|_| 36)?
             {
-                break;
+                return Ok(false);
             }
             let Some(record) = self
                 .reader
@@ -165,6 +168,6 @@ impl H3 {
                 self.sent += 1;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

@@ -55,6 +55,9 @@ impl Log {
         });
         self.drop_n(missed);
     }
+    pub fn deadline(&self) -> u64 {
+        self.next
+    }
     pub fn tick(&mut self, t: u64, c: &super::counters::Counters) {
         if t < self.next {
             return;
