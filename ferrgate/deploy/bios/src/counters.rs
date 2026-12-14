@@ -45,11 +45,8 @@ impl Counters {
     pub fn render(&self, now: u64) -> Option<String> {
         let c = self;
         let mut w = [0u64; 34];
-        for (v, b) in w.iter_mut().zip(c.sample.chunks_exact(8)) {
-            let Ok(bytes) = b.try_into() else {
-                return None;
-            };
-            *v = u64::from_le_bytes(bytes);
+        for (v, b) in w.iter_mut().zip(c.sample.as_chunks::<8>().0) {
+            *v = u64::from_le_bytes(*b);
         }
         let [managed, free, load, sampled_ms, switches, peak, ..] = w;
         let sampled = sampled_ms / 1000;
@@ -60,7 +57,7 @@ impl Counters {
         let mut services = String::new();
         for (name, row) in ["net", "web", "signer", "lode"]
             .iter()
-            .zip(w[12..].chunks_exact(5))
+            .zip(w[12..].as_chunks::<5>().0)
         {
             if !services.is_empty() {
                 services.push(',');
