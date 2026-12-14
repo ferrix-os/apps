@@ -1,9 +1,8 @@
 //! Public counters only. A fresh edge nonce authenticates a sample across HTTP.
 use alloc::{format, string::String};
-use core::fmt::Write;
 use ferrgate_bundle::Bundle;
 use ferrgate_files::{Fetch, Fetched, Files, quoted_etag};
-use ferrix_sha256::{Sha256, digest};
+use ferrix_sha256::digest;
 
 pub use crate::counters::Counters;
 pub struct Public<'a> {
@@ -13,37 +12,27 @@ pub struct Public<'a> {
     pub activation: Activation,
 }
 
-// RFC 2104, fixed-size random 256-bit key. Only the edge verifies the tag.
-fn tag(key: &[u8; 32], nonce: &str, body: &str) -> String {
-    mac(key, b"ferrix-stats-v1\n", nonce, body)
-}
-fn mac(key: &[u8; 32], domain: &[u8], nonce: &str, body: &str) -> String {
-    let mut inner = Sha256::new();
-    let mut outer = Sha256::new();
-    for (state, pad) in [(&mut inner, 0x36), (&mut outer, 0x5c)] {
-        let mut block = [pad; 64];
-        for (byte, k) in block.iter_mut().zip(key) {
-            *byte ^= k;
-        }
-        state.update(&block);
+// IPC carries public inputs and proofs only. Never accept a short/error reply as a tag.
+fn request(
+    keys: &dyn ferrgate_keyproto::KeyChannel,
+    op: u8,
+    fields: &[&[u8]],
+) -> Option<alloc::vec::Vec<u8>> {
+    let mut frame = alloc::vec![op];
+    for field in fields {
+        frame.extend_from_slice(field);
     }
-    inner.update(domain);
-    inner.update(nonce.as_bytes());
-    inner.update(b"\n");
-    inner.update(body.as_bytes());
-    outer.update(&inner.finish());
-    let mut hex = String::with_capacity(64);
-    for b in outer.finish() {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
+    keys.call(&frame).ok()
 }
 
 impl Files for Public<'_> {
     fn fetch(&self, f: &Fetch<'_>) -> Fetched {
         if let Some(first) = f.segments.first() {
             if first == "acme-ticket" || first == ".well-known" {
-                return self.challenge.answer(f).unwrap_or(Fetched::NotFound);
+                return self
+                    .challenge
+                    .answer(f, self.activation.keys.as_ref())
+                    .unwrap_or(Fetched::NotFound);
             }
         }
         if matches!(
@@ -68,13 +57,17 @@ impl Files for Public<'_> {
             return Fetched::Unavailable;
         };
         let (content_type, contents) = if let Some(n) = nonce {
-            let key = include_bytes!(concat!(env!("OUT_DIR"), "/metrics.key"));
-            let Ok(key) = <&[u8; 32]>::try_from(&key[..]) else {
-                return Fetched::NotFound;
+            let Some(tag) = request(
+                self.activation.keys.as_ref(),
+                b'M',
+                &[n.as_bytes(), &digest(body.as_bytes())],
+            )
+            .filter(|t| t.len() == 32) else {
+                return Fetched::Unavailable;
             };
             (
                 "text/plain",
-                format!("{}\n{body}", tag(key, n, &body)).into_bytes(),
+                format!("{}\n{body}", super::hex(&tag)).into_bytes(),
             )
         } else {
             ("application/json", body.into_bytes())
@@ -99,7 +92,7 @@ fn token_ok(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 impl Challenge {
-    fn answer(&self, f: &Fetch<'_>) -> Option<Fetched> {
+    fn answer(&self, f: &Fetch<'_>, keys: &dyn ferrgate_keyproto::KeyChannel) -> Option<Fetched> {
         if f.directory {
             return None;
         }
@@ -119,18 +112,14 @@ impl Challenge {
                 if expiry <= time || expiry > time.saturating_add(900) {
                     return None;
                 }
-                let key = include_bytes!(concat!(env!("OUT_DIR"), "/metrics.key"));
-                let expected = mac(
-                    <&[u8; 32]>::try_from(&key[..]).ok()?,
-                    b"ferrix-acme-v1\n",
-                    token,
-                    until,
-                );
-                let mut mismatch = 0u8;
-                for (a, b) in expected.bytes().zip(proof.bytes()) {
-                    mismatch |= a ^ b;
-                }
-                if core::hint::black_box(mismatch) != 0 {
+                if request(
+                    keys,
+                    b'C',
+                    &[token.as_bytes(), until.as_bytes(), proof.as_bytes()],
+                )?
+                .as_slice()
+                    != [1]
+                {
                     return None;
                 }
                 self.0
@@ -167,15 +156,13 @@ impl Activation {
         if self.ready.get() || f.directory {
             return None;
         }
-        let key = include_bytes!(concat!(env!("OUT_DIR"), "/metrics.key"));
-        let key = <&[u8; 32]>::try_from(&key[..]).ok()?;
         let body = match f.segments {
             [p, n] if p == "boot" && n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                format!(
-                    "{}\n{}",
-                    mac(key, b"ferrix-boot-v1\n", n, &self.public),
-                    self.public
-                )
+                let tag = request(self.keys.as_ref(), b'B', &[n.as_bytes()])?;
+                if tag.len() != 32 {
+                    return None;
+                }
+                format!("{}\n{}", super::hex(&tag), self.public)
             }
             [p, ct, proof]
                 if p == "activate"
@@ -183,19 +170,9 @@ impl Activation {
                     && ct.bytes().all(|b| b.is_ascii_hexdigit())
                     && proof.len() == 64 =>
             {
-                let expected = mac(key, b"ferrix-activate-v1\n", &self.public, ct);
-                let mismatch = expected
-                    .bytes()
-                    .zip(proof.bytes())
-                    .fold(0u8, |acc, (a, b)| acc | (a ^ b));
-                if core::hint::black_box(mismatch) != 0 {
-                    return None;
-                }
-                let mut packet = [0; 96];
-                for (dst, s) in packet.iter_mut().zip(ct.as_bytes().chunks_exact(2)) {
-                    *dst = u8::from_str_radix(core::str::from_utf8(s).ok()?, 16).ok()?;
-                }
-                if self.keys.call(&packet).ok()?.as_slice() != [1] {
+                if request(self.keys.as_ref(), b'A', &[ct.as_bytes(), proof.as_bytes()])?.as_slice()
+                    != [1]
+                {
                     return None;
                 }
                 self.ready.set(true);

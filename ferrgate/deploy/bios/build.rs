@@ -52,18 +52,32 @@ fn main() {
     );
     fs::write(out.join("address.rs"), settings).unwrap();
     println!("cargo:rerun-if-env-changed=FERRGATE_SITE");
-    println!("cargo:rerun-if-env-changed=FERRGATE_METRICS_KEY");
-    let key = env::var_os("FERRGATE_METRICS_KEY")
-        .map(|path| {
+    // No credentials is a diagnostics-only image. Partial configurations fail closed.
+    let mut keys = Vec::new();
+    for purpose in ["metrics", "boot", "activate", "acme"] {
+        let name = format!("FERRGATE_{}_KEY", purpose.to_ascii_uppercase());
+        println!("cargo:rerun-if-env-changed={name}");
+        let bytes = if let Some(path) = env::var_os(&name) {
             let path = PathBuf::from(path);
             assert!(path.is_absolute());
             println!("cargo:rerun-if-changed={}", path.display());
-            let bytes = fs::read(path).unwrap();
-            assert_eq!(bytes.len(), 32);
+            let bytes = fs::read(path).expect("read signer credential");
+            assert!(
+                bytes.len() == 32 && bytes.iter().any(|b| *b != 0),
+                "invalid {name}"
+            );
+            assert!(!keys.contains(&bytes), "signer credentials must differ");
+            keys.push(bytes.clone());
             bytes
-        })
-        .unwrap_or_default();
-    fs::write(out.join("metrics.key"), key).unwrap();
+        } else {
+            Vec::new()
+        };
+        fs::write(out.join(format!("{purpose}.key")), bytes).unwrap();
+    }
+    assert!(
+        matches!(keys.len(), 0 | 4),
+        "set all four Ferrgate signer credentials or none"
+    );
     println!("cargo:rerun-if-env-changed=FERRGATE_ACME_ACCOUNT");
     let account = env::var_os("FERRGATE_ACME_ACCOUNT")
         .map(|file| {

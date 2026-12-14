@@ -1,9 +1,10 @@
-//! Single-boot TLS key holder. The disk contains only the public SPKI.
+//! Single-boot TLS key holder. The TLS scalar is RAM-only. Protect this image as secret.
 //! No NIC, clock setting, filesystem, console or other process handles.
 #![no_std]
 #![no_main]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod auth;
 use alloc::{boxed::Box, vec};
 use ferrgate_crypto::Random;
 use ferrgate_heap as _;
@@ -27,6 +28,11 @@ use ferrix_rt::{
 use zeroize::Zeroizing as Z;
 
 ferrix_rt::entry!(main);
+
+const METRICS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metrics.key"));
+const BOOT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.key"));
+const ACTIVATE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/activate.key"));
+const ACME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/acme.key"));
 
 const KEM: &[u8] = b"KEM\x00\x20";
 const HPKE: &[u8] = b"HPKE\x00\x20\x00\x01\x00\x03";
@@ -115,7 +121,7 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
         return 3;
     }
     let public = P.x25519.public(&secret);
-    let mut packet = [0; 96];
+    let mut packet = [0; 257];
     let Some(mut link) = attach(&control) else {
         return 4;
     };
@@ -131,8 +137,12 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             let _ = link.write(&public);
             continue;
         }
-        if n == 96
-            && let Some(key) = unwrap_key(&secret, &public, &packet)
+        if let Some(reply) = auth::reply(&packet[..n], Some(&public)) {
+            let _ = link.write(&reply);
+            continue;
+        }
+        if let Some(ciphertext) = auth::authorized(&packet[..n], &public)
+            && let Some(key) = unwrap_key(&secret, &public, &ciphertext)
         {
             break key;
         }
@@ -164,6 +174,8 @@ fn main(boot: ferrix_rt::Bootstrap) -> i32 {
             let result = if n == 1 && packet[0] == 0 {
                 // A fresh worker learns only whether the signer is active.
                 link.write(&[1])
+            } else if let Some(reply) = auth::reply(&packet[..n], None) {
+                link.write(&reply)
             } else {
                 link.write(&holder.serve(client, now(), &packet[..n]))
             };
