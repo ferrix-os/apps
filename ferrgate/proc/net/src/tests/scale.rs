@@ -274,7 +274,8 @@ fn worker(start: Instant, connections: usize) -> (usize, u64, Vec<usize>) {
         128220, 127000, 9530, 16500, 92240, 1220, 1, 1, 0, 0, 0, 2, 14501, 8342152921, 194, 194, 0,
         14502, 2311098431, 614, 614, 0, 14503, 71235618, 153, 153, 0,
     ];
-    for (v, b) in values.iter().zip(files.counters.sample.chunks_exact_mut(8)) {
+    let (words, _) = files.counters.sample.as_chunks_mut::<8>();
+    for (v, b) in values.iter().zip(words) {
         b.copy_from_slice(&v.to_le_bytes());
     }
     let cfg = common::server(common::LEAF, common::LEAF_KEY).0.unwrap();
