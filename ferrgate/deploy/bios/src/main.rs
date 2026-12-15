@@ -39,7 +39,10 @@ fn configure(keys: Arc<dyn KeyChannel>) -> Result<Arc<rustls::ServerConfig>, i32
             .map(rustls::pki_types::CertificateDer::from)
             .collect(),
         key: 1,
-        versions: ferrgate_tls::Versions::HTTP1,
+        versions: ferrgate_tls::Versions {
+            http1: true,
+            h2: true,
+        },
     };
     let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
     ferrgate_tls::server_config(provider, Arc::new(KernelClock), &site, keys).map_err(|_| 28)
@@ -356,9 +359,14 @@ fn run(link: &Wire) -> Result<(), i32> {
             if !before && tls_failed(c) {
                 log.event(3, 1, 1);
             }
-            log.drain(1, &mut c.http.access);
-            let [good, bad] = c.http.take_results();
-            for (sum, n) in detail.iter_mut().zip(c.http.take_detail()) {
+            let ([good, bad], detail_delta) = if let Some(h2) = c.h2.as_mut() {
+                log.drain(5, &mut h2.access);
+                h2.take_counts()
+            } else {
+                log.drain(1, &mut c.http.access);
+                (c.http.take_results(), c.http.take_detail())
+            };
+            for (sum, n) in detail.iter_mut().zip(detail_delta) {
                 *sum = sum.saturating_add(n);
             }
             served = served.saturating_add(good).saturating_add(bad);
@@ -494,6 +502,7 @@ fn run(link: &Wire) -> Result<(), i32> {
 struct Client {
     tls: Option<TlsConnection>,
     http: Connection,
+    h2: Option<alloc::boxed::Box<ferrgate_http::H2>>,
     deadline: u64,
     progress: bool,
     pending: Vec<u8>,
@@ -503,6 +512,7 @@ struct Client {
 impl Client {
     fn new(t: u64, tls: Option<TlsConnection>) -> Self {
         Self {
+            h2: None,
             http: if cfg!(feature = "extended-http1") && tls.is_some() {
                 Connection::with_request_limit(Options::default(), 10_000)
             } else {
@@ -523,60 +533,81 @@ impl Client {
         }
         if self.pending.is_empty() {
             let mut input = [0; 2048];
-            match net.read(id, &mut input) {
-                Read::Bytes(n) => {
-                    self.progress = n != 0;
-                    if let Some(tls) = self.tls.as_mut() {
-                        tls.receive(&input[..n]);
-                        let plain = tls.take_plaintext();
-                        if !plain.is_empty() {
-                            let mut answer = Vec::new();
-                            let secure = Site {
-                                tls: true,
-                                routes: &[],
-                                sni: ferrgate_proto::Name::new(b"live.ferrix-os.org"),
-                                policy: Policy {
-                                    hsts: None,
-                                    ..Policy::DEFAULT
-                                },
-                                ..*site
-                            };
-                            self.end = self.http.receive(&plain, &secure, date, &mut answer)
-                                == After::Close;
-                            if !answer.is_empty() {
-                                // Only advertise an active QUIC listener, only over TLS.
-                                if let Some(pos) = answer.windows(4).position(|w| w == b"\r\n\r\n")
-                                {
-                                    answer.splice(
-                                        pos..pos,
-                                        b"\r\nalt-svc: h3=\":443\"; ma=300".iter().copied(),
-                                    );
-                                }
-                                if tls.send(&answer).is_err() {
-                                    return false;
-                                }
-                            }
-                            if self.end {
-                                tls.close();
-                            }
-                        }
-                        self.end |= tls.is_over();
-                        self.pending = tls.take_outgoing();
-                        if self.pending.is_empty() {
-                            return !self.end;
-                        }
+            let n = match net.read(id, &mut input) {
+                Read::Bytes(n) => n,
+                Read::Empty if self.h2.is_some() => 0,
+                Read::Empty => return true,
+                _ => return false,
+            };
+            self.progress = n != 0;
+            if let Some(tls) = self.tls.as_mut() {
+                if n != 0 {
+                    tls.receive(&input[..n]);
+                }
+                let plain = tls.take_plaintext();
+                let mut answer = Vec::new();
+                // Send SETTINGS as soon as ALPN settles, even if the peer waits
+                // for our settings before sending its connection preface.
+                if self.h2.is_none()
+                    && tls.alpn() == Some(ferrgate_tls::ALPN_H2)
+                    && matches!(tls.phase(), ferrgate_tls::conn::Phase::Open)
+                {
+                    let Some(mut h2) = ferrgate_http::H2::appliance(t, &mut answer) else {
+                        return false;
+                    };
+                    h2.access.enable();
+                    self.h2 = Some(alloc::boxed::Box::new(h2));
+                }
+                if let Some(h2) = self.h2.as_mut() {
+                    self.end = h2.tick(t, &mut answer) == After::Close;
+                }
+                if !plain.is_empty() && !self.end {
+                    let secure = Site {
+                        tls: true,
+                        routes: &[],
+                        sni: ferrgate_proto::Name::new(b"live.ferrix-os.org"),
+                        policy: Policy {
+                            hsts: None,
+                            ..Policy::DEFAULT
+                        },
+                        ..*site
+                    };
+                    if let Some(h2) = self.h2.as_mut() {
+                        self.end =
+                            h2.receive(&plain, &secure, date, t, &mut answer) == After::Close;
                     } else {
-                        self.end = self
-                            .http
-                            .receive(&input[..n], site, date, &mut self.pending)
-                            == After::Close;
-                        if self.pending.is_empty() {
-                            return true;
+                        if tls.alpn() == Some(ferrgate_tls::ALPN_H2) {
+                            return false;
+                        }
+                        self.end =
+                            self.http.receive(&plain, &secure, date, &mut answer) == After::Close;
+                        if let Some(pos) = answer.windows(4).position(|w| w == b"\r\n\r\n") {
+                            answer.splice(
+                                pos..pos,
+                                b"\r\nalt-svc: h3=\":443\"; ma=300".iter().copied(),
+                            );
                         }
                     }
                 }
-                Read::Empty => return true,
-                _ => return false,
+                // A multiplexed reply can exceed the TLS plaintext queue.
+                for chunk in answer.chunks(ferrgate_tls::conn::MAX_SEND_QUEUE) {
+                    if tls.send(chunk).is_err() {
+                        return false;
+                    }
+                }
+                if self.end {
+                    tls.close();
+                }
+                self.end |= tls.is_over();
+                self.pending = tls.take_outgoing();
+            } else {
+                self.end = self
+                    .http
+                    .receive(&input[..n], site, date, &mut self.pending)
+                    == After::Close;
+            }
+            if self.pending.is_empty() {
+                return !self.end;
             }
         }
         let Some(n) = net.write(id, &self.pending[self.offset..], t) else {

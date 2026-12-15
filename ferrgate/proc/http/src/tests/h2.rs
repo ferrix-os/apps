@@ -471,3 +471,44 @@ fn http1_file_wait_resumes_a_pipeline_in_order() {
         assert_eq!(payload.ends_with(b"contents"), stream == 1);
     }
 }
+
+#[test]
+fn appliance_settings_multiplex_alt_svc_and_accounting() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut out = Vec::new();
+    let mut h2 = crate::H2::appliance(0, &mut out).unwrap();
+    h2.access.enable();
+    assert_eq!(out[3], 4);
+    let mut wire = preface(None);
+    request(&mut wire, 1, "GET", "/", &[], true);
+    request(&mut wire, 3, "HEAD", "/missing", &[], true);
+    for chunk in wire.chunks(3) {
+        assert_eq!(
+            h2.receive(chunk, &here, &HttpDate::from_unix(0), 1, &mut out),
+            After::Open
+        );
+    }
+    let frames = frames(Records {
+        records: vec![(5, Kind::Data, out)],
+        ..Records::default()
+    });
+    let mut decoder = Decoder::new(ferrgate_hpack::Limits::DEFAULT);
+    let mut headers = frames.iter().filter(|f| f.0 == 1);
+    for id in [1, 3] {
+        let header = headers.next().unwrap();
+        assert_eq!(header.2, id);
+        assert_eq!(
+            field(&mut decoder, header, "alt-svc"),
+            br#"h3=":443"; ma=300"#
+        );
+    }
+    assert!(frames.iter().any(|f| f.0 == 0 && f.2 == 1));
+    assert!(!frames.iter().any(|f| f.0 == 0 && f.2 == 3));
+    assert_eq!(h2.take_counts(), ([1, 1], [1, 1, 0, 0]));
+    assert_eq!(h2.take_counts(), ([0; 2], [0; 4]));
+    let mut results = Vec::new();
+    h2.access
+        .drain(|status, labels| results.push((status, labels)));
+    assert_eq!(results, [(200, [1, 1]), (404, [2, 6])]);
+}

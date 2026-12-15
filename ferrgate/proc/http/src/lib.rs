@@ -79,6 +79,7 @@ impl Access {
 pub mod exchange;
 pub mod fetches;
 mod h2;
+pub use h2::H2;
 pub mod h3;
 pub mod multiplex;
 pub mod proxy_response;
@@ -382,20 +383,7 @@ impl Connection {
                 if written.is_ok() && ready.response.status >= 200 {
                     let status = ready.response.status;
                     self.access.push(status, core::mem::take(&mut self.labels));
-                    for (total, matches) in self.detail.iter_mut().zip([
-                        (400..500).contains(&status),
-                        status == 404,
-                        status == 500,
-                        status == 503,
-                    ]) {
-                        *total = total.saturating_add(u64::from(matches));
-                    }
-                    if let Some(slot) = self
-                        .results
-                        .get_mut(usize::from(ready.response.status >= 400))
-                    {
-                        *slot = slot.saturating_add(1);
-                    }
+                    count_reply(status, &mut self.detail, &mut self.results);
                 }
                 self.finish(written.is_ok(), persist);
             }
@@ -529,6 +517,20 @@ fn set_fields(out: &mut Vec<u8>, start: usize, fields: &[(String, String)]) {
         let field = alloc::format!("{name}: {value}\r\n");
         let _ = out.splice(at..at, field.bytes());
         at = at.saturating_add(field.len());
+    }
+}
+
+fn count_reply(status: u16, detail: &mut [u64; 4], results: &mut [u64; 2]) {
+    for (total, matches) in detail.iter_mut().zip([
+        (400..500).contains(&status),
+        status == 404,
+        status == 500,
+        status == 503,
+    ]) {
+        *total = total.saturating_add(u64::from(matches));
+    }
+    if let Some(slot) = results.get_mut(usize::from(status >= 400)) {
+        *slot = slot.saturating_add(1);
     }
 }
 

@@ -31,7 +31,7 @@ pub fn decode(data: &[u8; 32]) -> Option<Fields> {
         return None;
     }
     let status = u16::from_le_bytes([data[4], data[5]]);
-    let protocol = *["ops", "http1", "h3", "tls", "ip"].get(usize::from(data[6]))?;
+    let protocol = *["ops", "http1", "h3", "tls", "ip", "h2"].get(usize::from(data[6]))?;
     let method = *["unknown", "GET", "HEAD", "other"].get(usize::from(data[7]))?;
     let route = *[
         "unknown", "root", "static", "metrics", "health", "control", "other",

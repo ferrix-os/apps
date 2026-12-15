@@ -35,7 +35,14 @@ struct Output {
     offset: usize,
 }
 
-pub(crate) struct H2 {
+/// One negotiated HTTP/2 session. Feed only decrypted h2 records.
+pub struct H2 {
+    appliance: bool,
+    /// Access records for the synchronous appliance transport.
+    pub access: crate::Access,
+    results: [u64; 2],
+    detail: [u64; 4],
+    labels: [u8; 2],
     reader: FrameReader,
     writer: FrameWriter,
     streams: Streams,
@@ -84,6 +91,21 @@ fn compression(error: ferrgate_hpack::Error) -> Fault {
 }
 
 impl H2 {
+    /// Start the synchronous BIOS listener, with HTTP/3 on the same origin.
+    pub fn appliance(now: u64, out: &mut Vec<u8>) -> Option<Self> {
+        let mut h2 = Self::open(8, 262_144, now, out)?;
+        h2.appliance = true;
+        Some(h2)
+    }
+
+    /// Consume the same counter deltas as the HTTP/1 transport.
+    pub fn take_counts(&mut self) -> ([u64; 2], [u64; 4]) {
+        (
+            core::mem::take(&mut self.results),
+            core::mem::take(&mut self.detail),
+        )
+    }
+
     pub(crate) fn open(limit: u32, window: u32, now: u64, out: &mut Vec<u8>) -> Option<Self> {
         let limits = Limits {
             max_concurrent_streams: limit,
@@ -102,6 +124,11 @@ impl H2 {
                 .ok()?;
         }
         Some(Self {
+            appliance: false,
+            access: crate::Access::default(),
+            results: [0; 2],
+            detail: [0; 4],
+            labels: [0; 2],
             reader: FrameReader::new(limits),
             writer,
             streams,
@@ -169,7 +196,7 @@ impl H2 {
 
     // Called even on turns with no input. A trickle of PINGs cannot
     // extend a header deadline or keep an idle connection alive.
-    pub(crate) fn tick(&mut self, now: u64, out: &mut Vec<u8>) -> After {
+    pub fn tick(&mut self, now: u64, out: &mut Vec<u8>) -> After {
         self.now = now;
         if !self.acked && now.saturating_sub(self.started) >= 10_000 {
             return self.stop(Code::SETTINGS_TIMEOUT, out);
@@ -211,7 +238,7 @@ impl H2 {
         After::Open
     }
 
-    pub(crate) fn receive(
+    pub fn receive(
         &mut self,
         mut input: &[u8],
         site: &Site<'_>,
@@ -486,6 +513,9 @@ impl H2 {
                 return Ok(());
             }
         }
+        if self.appliance {
+            self.labels = crate::labels(&head);
+        }
         self.answer(id, answer, date, out)
     }
 
@@ -557,8 +587,11 @@ impl H2 {
         let Answer::Ready(ready) = answer else {
             return Err(stream(id, Code::INTERNAL_ERROR));
         };
-        let fields =
+        let mut fields =
             multiplex::response(&ready, *date).map_err(|_| stream(id, Code::INTERNAL_ERROR))?;
+        if self.appliance {
+            fields.push(Field::new("alt-svc", r#"h3=":443"; ma=300"#));
+        }
         let bytes = match ready.body {
             Payload::Bytes(bytes) if !ready.head_only => bytes,
             _ => Vec::new(),
@@ -569,6 +602,11 @@ impl H2 {
         }
         self.activity = self.now;
         self.fields_out(id, fields.iter().map(Field::as_ref), bytes.is_empty(), out)?;
+        if self.appliance {
+            let status = ready.response.status;
+            self.access.push(status, core::mem::take(&mut self.labels));
+            crate::count_reply(status, &mut self.detail, &mut self.results);
+        }
         if bytes.is_empty() {
             self.streams.sent(id, 0, true)?;
             return Ok(());
