@@ -119,3 +119,4 @@ base=base.replace(needle,needle+"""
                     return quiet>=listener.idle;
                 }""")
 (Path('relay')/net).write_text(base)
+

@@ -22,3 +22,4 @@ for service,path in [('userdata','accounts'),('permissions','lib'),('moderation'
     assert code.count('Migration::new(')==(2 if service=='userdata' else 1)
     schemas.append(code.replace('const SCHEMA:',f'const {service.upper()}:'))
 (db/'migrations.rs').write_text('\n'.join(schemas))
+

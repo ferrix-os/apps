@@ -3,7 +3,7 @@ diff --git a/deploy/bios/Cargo.toml b/deploy/bios/Cargo.toml
 +++ b/deploy/bios/Cargo.toml
 @@ -20,6 +20,7 @@
  required-features = ["native-container"]
-
+ 
  [features]
 +native-starling = ["native-vhost"]
  native-container = []

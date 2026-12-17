@@ -35,3 +35,4 @@ sudo grep -qF 'serial=FXPAGE001' "$bin/demand-launch.sh"
 sudo restorecon "$dest" "$bin/demand-launch.sh" "$bin/pages-v1.raw"
 sudo -u ferrixdemo bash -n "$bin/demand-launch.sh"
 sudo -u ferrixdemo qemu-img info -f raw "$bin/pages-v1.raw"
+

@@ -109,3 +109,4 @@ impl<T:AsSocket> AsSocket for &T {
     fn fx_id(&self)->u64{T::fx_id(*self)}
     fn fx_udp(&self)->io::Result<&UdpSocket>{T::fx_udp(*self)}
 }
+

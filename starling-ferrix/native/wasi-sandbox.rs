@@ -293,3 +293,4 @@ impl Host for super::WasiCtxView<'_>{
 fn resolve_addresses( &mut self, network: wasmtime::component::Resource<Network>, name: String, ) -> wasmtime::Result< Result<wasmtime::component::Resource<ResolveAddressStream>, ErrorCode>, >{Ok(Err(ErrorCode::AccessDenied))}
 }
 }
+

@@ -42,3 +42,4 @@ impl Library{
 }
 pub struct Symbol<'a,T>(T,PhantomData<&'a Library>);
 impl<T> Deref for Symbol<'_,T>{type Target=T;fn deref(&self)->&T{&self.0}}
+

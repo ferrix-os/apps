@@ -53,3 +53,4 @@ pub(super) fn page_controller()->bool{
 with (d/'arch/x86_64/mod.rs').open('a') as f:f.write("""
 pub(crate) fn page_controller()->bool{diagnostic::page_controller()}
 """)
+

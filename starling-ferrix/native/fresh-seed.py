@@ -27,3 +27,4 @@ if __name__=='__main__':
     payload=database(verifier(password,os.urandom(16)))
     if password in payload:raise RuntimeError('Unexpected plaintext')
     with Path(sys.argv[1]).open('xb') as f:f.write(payload)
+

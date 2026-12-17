@@ -61,3 +61,4 @@ cargo build -j6 --manifest-path db/Cargo.toml --release -Zbuild-std=std,panic_ab
 bash "$W/volume-pack.sh" >"$L/pack.log" 2>&1 || { tail -12 "$L/pack.log"; exit 1; }; python3 "$W/volume-sql.py"
 grep -E 'PAL stage|isolated app started|build .*linux_abi=off|VirtIO block' "$FX/build/x86_64/volume-test/wal-recover.log"
 sha256sum "$FX"/build/x86_64/volume-test/native/{starling-blk,native-app} "$L/deploy/ferrix/private/KERNEL.ELF"
+

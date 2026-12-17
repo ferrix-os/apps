@@ -35,3 +35,4 @@ s=s.replace('    if !crate::random::ready_for_signing()', '''    prepare_cache()
 s=s.replace('mm::with_initrd(|a|ferrix_cpio::file_named(a,b"test-fault").and_then(|b|b.first().copied())).flatten()', 'boot_file(b"test-fault", |b|b.first().copied()).flatten()')
 assert 'mm::with_initrd' not in s and s.count('prepare_cache()')==1
 p.write_text(s+'\n'+Path('image-catalog.rs').read_text())
+

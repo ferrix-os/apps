@@ -40,3 +40,4 @@ for name,op,ty,imports in [('listener','bind','TcpListener','bind, listen, new_f
 
 for file,ty,arg in [('tcp/listener','TcpListener','listener'),('tcp/stream','TcpStream','stream'),('udp','UdpSocket','socket')]:
     body('net/'+file+'.rs','impl From<'+ty+'> for net::'+ty+' {\n    fn from(',f'        {arg}.inner.into_inner()')
+

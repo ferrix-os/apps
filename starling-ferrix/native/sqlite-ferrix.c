@@ -153,3 +153,4 @@ static sqlite3_vfs vfs={
 };
 int sqlite3_os_init(void) { return sqlite3_vfs_register(&vfs,1); }
 int sqlite3_os_end(void) { return sqlite3_vfs_unregister(&vfs); }
+

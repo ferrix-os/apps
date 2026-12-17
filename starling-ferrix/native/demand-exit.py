@@ -14,3 +14,4 @@ with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
     s=s.replace("vm=sp.Popen(args,", "vm=sp.Popen(args+extra,")
     exec(compile(s,'check-exits.py','exec'))
     assert 'DEMAND reads=' in log.read_text(errors='replace')
+

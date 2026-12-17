@@ -67,3 +67,4 @@ p.write_text(s)
 shutil.copytree(reg/'tonic-0.14.6','tonic',dirs_exist_ok=True)
 p=Path('tonic/src/transport/channel/uds_connector.rs')
 p.write_text(p.read_text().replace('target_os = "windows"','any(target_os = "windows",target_os = "none")').replace('uds connections are not allowed on windows','no Unix domain socket transport on this platform'))
+

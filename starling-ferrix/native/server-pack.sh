@@ -13,3 +13,4 @@ sed -i '/^cp .*rooms.*web,signer/c\for bin in signer web;do objcopy --strip-all 
 sed -i '/^(cd .*native/i objcopy --strip-all "$W/relay/target/x86_64-unknown-none/debug/native-app" "$out/native/starling-counter"' "$out/pack.sh"
 sed -i 's/native-app starling-block-v1/native-app starling-counter starling-block-v1/' "$out/pack.sh"
 bash "$out/pack.sh" >"$out/pack.log" 2>&1 || { tail -12 "$out/pack.log";exit 1; }
+

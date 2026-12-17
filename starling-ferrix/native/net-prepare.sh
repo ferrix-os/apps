@@ -17,3 +17,4 @@ fi
 sed '/^pub mod ferrix {/,$ { /^\(    \)\?pub /i\#[unstable(feature="ferrix_net",issue="none")]
 }' "$W/ferrix-net.rs" > "$p/sys/net/connection/ferrix_net.rs"
 sed -i '/^#\[cfg_attr(target_os="none",unstable(feature="ferrix_net",issue="none"))\]/d;s|^pub use connection::\*;|#[cfg_attr(target_os="none",unstable(feature="ferrix_net",issue="none"))]\npub use connection::*;|' "$p/sys/net/mod.rs"
+

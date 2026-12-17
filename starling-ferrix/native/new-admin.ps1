@@ -39,3 +39,4 @@ try {
     if ($readback) {$readback.Dispose()}
     Remove-Variable text -ErrorAction SilentlyContinue
 }
+

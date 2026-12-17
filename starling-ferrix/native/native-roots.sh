@@ -25,3 +25,4 @@ if [[ -f full/Cargo.toml ]]; then
         printf 'ring={path="../ring-fx"}\n' >>full/Cargo.toml
     fi
 fi
+

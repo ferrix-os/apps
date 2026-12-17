@@ -16,9 +16,8 @@ and connects to Ferrgate via HTTPS on 127.0.0.1:39454 with a dedicated
 trust file. The dashboard HTML comes from the guest. The gateway updates
 the location and counter hostname. Browser protocol and round trip times
 describe the public connection to Caddy. Guest request counters and
-handshake statistics describe the internal connection. The [Starling service](starling-edge.service)
-forwards public TCP and UDP 64738 to the private guest. Live Doc and the
-unlock interface remain private.
+handshake statistics describe the internal connection. Starling, Live
+Doc and the unlock interface remain private.
 
 Both hostnames passed external HTTPS validation and HTTP redirects.
 Brave displayed live HTTP/3 samples. The gateway obtained Let's Encrypt
@@ -32,9 +31,15 @@ before expiry. Native fg-acme remains a Ferrgate design item.
 ## Guest instrumentation and rollback
 
 [Service samples](service-metrics-verified.txt) cover private KVM boots,
-the status frame, exits and reattachment.
-The live guest now uses `demand-v1.raw` and a read-only paging file on the
-existing host filesystem. See the [deployment record](DEMAND-STUDY.md).
-The earlier `cache-v2.raw` remains available for rollback. Stop new writes
-and preserve the current data partition before reverting. Older snapshots
-do not contain data written since their respective cutovers.
+the status frame, exits and reattachment. The running guest uses
+/var/lib/ferrix-starling/metrics-v1.raw. Its initial 512 MiB data partition
+matched the offline original byte for byte. Verified administrator login,
+private messaging, two-way authenticated voice and replay rejection
+after the switch. The logger still cycles through its restart cooldown.
+
+To withdraw the websites, stop and disable ferrix-edge, then remove only
+the three new web ingress rules and their runtime and permanent host
+firewall entries. Retain the SSH rule. To roll back the guest, preserve
+any post-switch data first. Stop ferrix-starling, move its metrics-v1.conf
+drop-in outside the unit directory, reload systemd and start it on the
+retained test.raw. That original disk predates later user changes.

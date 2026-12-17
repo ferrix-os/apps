@@ -56,3 +56,4 @@ for case in cases:
         (work/('fault-'+case+'.log')).write_text(log.read_text(errors='replace'))
     assert digest()==before
     print('PASS',case,'both sites served, disk unchanged, no Starling login')
+

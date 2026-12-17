@@ -14,9 +14,9 @@ Program Headers:
 
  Section to Segment mapping:
   Segment Sections...
-   00     .text
-   01     .rodata
-   02     .data .got .init_array .fini_array .bss
+   00     .text 
+   01     .rodata 
+   02     .data .got .init_array .fini_array .bss 
 
 There is no dynamic section in this file.
                  w OPENSSL_memory_alloc

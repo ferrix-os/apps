@@ -17,3 +17,4 @@ pub fn futex_wake(word:&Futex)->bool {
 pub fn futex_wake_all(word:&Futex) {
     unsafe{fx_notify((word as *const Futex).addr(),true);}
 }
+

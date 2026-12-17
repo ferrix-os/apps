@@ -82,3 +82,4 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
         boot(disk,'wal-reopen',['PAL stage 86','PAL stage 3'])
         assert original==digest(f,start+4096)
         print('PASS committed account, ACL, ban rollback, integrity check, checkpoint, reopen and boot partition unchanged')
+

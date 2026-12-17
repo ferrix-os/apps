@@ -42,3 +42,4 @@ with disk.open('r+b') as f, mmap.mmap(f.fileno(),0) as mem:
             if vm.poll() is None:vm.terminate()
             vm.wait(timeout=10)
             mem[pos:pos+len(old)]=old
+

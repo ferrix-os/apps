@@ -1,28 +1,19 @@
 # Starling and Ferrgate without the Linux ABI
 
 The [Oracle deployment](CUTOVER.md) uses `demo.ferrix-os.org` and
-`container.demo.ferrix-os.org`. Both sites are public. The [Starling relay](oracle-edge.py) also serves TCP
-and UDP 64738. Live Doc and the unlock interface remain on loopback.
-See the [sealed image study](CACHE-STUDY.md) and [demand paging results](DEMAND-STUDY.md).
+`container.demo.ferrix-os.org`. Both sites are public. Starling remains private.
 
-These optional build overlays run in a prepared lab tree. They leave the
-default Ferrix image and upstream Starling checkout unchanged. Source inputs,
-certificates, local secrets and generated guest images must be supplied or
-built separately. The Oracle scripts record successive one-time migrations
-on one host. They assume the corresponding previous disk and pinned hashes.
-Do not run them as a generic installer.
-
-The [initial private Oracle deployment](ORACLE.md) ran the [full server](#full-server-status).
+The [private Oracle deployment](ORACLE.md) runs the [full server](#full-server-status).
 Its [KVM and software emulation results](park-verified.txt) and
 [service exit controls](exit-verified.txt) are separate from the earlier demo.
 
 ## Historical guest-only build
 
-The private x86-64 lab image `cohost.qcow2` boots the same
+The private x86-64 lab image [cohost.qcow2](cohost.qcow2) boots the same
 BIOS kernel and network driver as the DigitalOcean web build. The boot
 record says `profile=none`, `personality=none`, `fs=none`, `linux_abi=off`.
 This is a development appliance. The named Max profile uses a different
-kernel configuration. The native executable `starling.elf` requires the
+kernel configuration. The [native executable](starling.elf) requires the
 Ferrix bootstrap channels and cannot launch as a desktop process.
 
 ### What ran in the guest-only build
@@ -86,7 +77,7 @@ durability and torn writes remain unverified.
 
 The private lab needs the existing Starling lab in `BASE`, its PAL-enabled
 Ferrix source in `FX`, the SQLx 0.9.0 registry cache and the fixtures
-used by the PAL lab. [The PAL source snapshot](pal-sources/) preserves the adapter and the
+used by the PAL lab. `pal-sources.tar.gz` preserves the adapter and the
 previous runtime patch. It excludes credentials and build products.
 Run in this directory on the lab host.
 

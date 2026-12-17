@@ -35,14 +35,14 @@ diff --git a/crates/crypto/src/cipher.rs b/crates/crypto/src/cipher.rs
 +pub trait VoiceCipherSpec: ::core::fmt::Debug + Send + Sync {
      /// Human-readable name, for logs and the admin API.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/crypto/src/keys.rs b/crates/crypto/src/keys.rs
 --- a/crates/crypto/src/keys.rs
 +++ b/crates/crypto/src/keys.rs
 @@ -31,7 +31,13 @@
  //! the seam reports what it can do rather than assuming murmur's answer works
  //! everywhere.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::boxed::Box;
 +#[cfg(target_os = "none")]
@@ -56,7 +56,7 @@ diff --git a/crates/crypto/src/keys.rs b/crates/crypto/src/keys.rs
 @@ -49,8 +55,8 @@
      server_salt: [u8; SALT_LEN],
  }
-
+ 
 -impl std::fmt::Debug for VoiceKeys {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl ::core::fmt::Debug for VoiceKeys {
@@ -75,7 +75,7 @@ diff --git a/crates/crypto/src/keys.rs b/crates/crypto/src/keys.rs
 @@ -375,8 +382,8 @@
  /// AES-128's key length, and OCB2's nonce length.
  pub const OCB2_KEY_LEN: usize = 16;
-
+ 
 -impl std::fmt::Debug for LegacyKeys {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl ::core::fmt::Debug for LegacyKeys {
@@ -111,7 +111,7 @@ diff --git a/crates/crypto/src/lib.rs b/crates/crypto/src/lib.rs
 @@ -45,11 +47,16 @@
  //! legacy branch, [`modern`] and [`voice`] for the Fancy one, with the TLS
  //! floor enforced either way.
-
+ 
 +#[cfg(target_os = "none")]
 +extern crate alloc;
 +
@@ -142,13 +142,13 @@ diff --git a/crates/crypto/src/modern.rs b/crates/crypto/src/modern.rs
  use crate::voice::Direction;
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  /// Bytes a packet grows by: the wire counter plus the tag.
  pub const OVERHEAD: usize = crate::voice::WIRE_COUNTER_BYTES + crate::session::TAG_LEN;
 @@ -128,9 +130,9 @@
      }
  }
-
+ 
 -impl std::fmt::Debug for XChaCha20Voice {
 +impl ::core::fmt::Debug for XChaCha20Voice {
      /// Prints no key material; both halves are already opaque.
@@ -163,7 +163,7 @@ diff --git a/crates/crypto/src/ocb2/block.rs b/crates/crypto/src/ocb2/block.rs
 @@ -176,12 +176,12 @@
      }
  }
-
+ 
 -impl std::fmt::Debug for BlockCipher {
 +impl ::core::fmt::Debug for BlockCipher {
      /// Prints no key material.
@@ -180,18 +180,18 @@ diff --git a/crates/crypto/src/ocb2/core.rs b/crates/crypto/src/ocb2/core.rs
 +++ b/crates/crypto/src/ocb2/core.rs
 @@ -22,6 +22,8 @@
  //! the pair a mitigation rather than an obfuscation.
-
+ 
  use super::block::{BLOCK_LEN, Block, BlockCipher};
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  /// The three-byte authentication tag, truncated from a full block.
  ///
 diff --git a/crates/crypto/src/ocb2/iv.rs b/crates/crypto/src/ocb2/iv.rs
 --- a/crates/crypto/src/ocb2/iv.rs
 +++ b/crates/crypto/src/ocb2/iv.rs
 @@ -158,7 +158,7 @@
-
+ 
          let (restore, arrival) = match (wire.cmp(&expected), diff) {
              // Late, no wrap: an older packet caught up.
 -            (std::cmp::Ordering::Less, d) if (-LATE_TOLERANCE..0).contains(&d) => (
@@ -201,7 +201,7 @@ diff --git a/crates/crypto/src/ocb2/iv.rs b/crates/crypto/src/ocb2/iv.rs
                      lost: 0,
 @@ -167,7 +167,7 @@
              ),
-
+ 
              // Late, across a wrap: the high bytes must come *down*.
 -            (std::cmp::Ordering::Greater, d) if (-LATE_TOLERANCE..0).contains(&d) => {
 +            (::core::cmp::Ordering::Greater, d) if (-LATE_TOLERANCE..0).contains(&d) => {
@@ -210,7 +210,7 @@ diff --git a/crates/crypto/src/ocb2/iv.rs b/crates/crypto/src/ocb2/iv.rs
                      true,
 @@ -179,7 +179,7 @@
              }
-
+ 
              // A gap, no wrap.
 -            (std::cmp::Ordering::Greater, d) if d > 0 => (
 +            (::core::cmp::Ordering::Greater, d) if d > 0 => (
@@ -219,7 +219,7 @@ diff --git a/crates/crypto/src/ocb2/iv.rs b/crates/crypto/src/ocb2/iv.rs
                      lost: u32::from(wire - expected - 1),
 @@ -188,7 +188,7 @@
              ),
-
+ 
              // A gap across a wrap.
 -            (std::cmp::Ordering::Less, d) if d > 0 => {
 +            (::core::cmp::Ordering::Less, d) if d > 0 => {
@@ -227,12 +227,12 @@ diff --git a/crates/crypto/src/ocb2/iv.rs b/crates/crypto/src/ocb2/iv.rs
                  (
                      false,
 @@ -201,7 +201,7 @@
-
+ 
              // The byte just accepted, arriving again: the immediate replay,
              // and the only one the fast path above cannot catch.
 -            (std::cmp::Ordering::Equal, _) => return Err(NonceError::Replay),
 +            (::core::cmp::Ordering::Equal, _) => return Err(NonceError::Replay),
-
+ 
              // Further away than loss or reordering explains.
              _ => return Err(NonceError::OutOfRange),
 diff --git a/crates/crypto/src/ocb2/mod.rs b/crates/crypto/src/ocb2/mod.rs
@@ -241,7 +241,7 @@ diff --git a/crates/crypto/src/ocb2/mod.rs b/crates/crypto/src/ocb2/mod.rs
 @@ -25,6 +25,8 @@
  //! ciphertext       as long as the plaintext
  //! ```
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
  mod block;
@@ -250,7 +250,7 @@ diff --git a/crates/crypto/src/ocb2/mod.rs b/crates/crypto/src/ocb2/mod.rs
 @@ -222,9 +224,9 @@
      }
  }
-
+ 
 -impl std::fmt::Debug for Ocb2 {
 +impl ::core::fmt::Debug for Ocb2 {
      /// Prints no key or nonce material.
@@ -264,13 +264,13 @@ diff --git a/crates/crypto/src/policy.rs b/crates/crypto/src/policy.rs
 +++ b/crates/crypto/src/policy.rs
 @@ -1,5 +1,9 @@
  //! Choosing a suite for a peer (Abstract Factory).
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::boxed::Box;
 +#[cfg(target_os = "none")]
 +use alloc::string::ToString;
  use tracing::debug;
-
+ 
  use starling_gate::{Capability, Gate};
 @@ -17,7 +21,7 @@
  ///    announced capabilities only (never on a guess) is what guarantees this.
@@ -280,18 +280,18 @@ diff --git a/crates/crypto/src/policy.rs b/crates/crypto/src/policy.rs
 +pub trait SecurityPolicy: ::core::fmt::Debug + Send + Sync {
      /// A short name for logs and the admin API.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/crypto/src/profile.rs b/crates/crypto/src/profile.rs
 --- a/crates/crypto/src/profile.rs
 +++ b/crates/crypto/src/profile.rs
 @@ -21,6 +21,8 @@
  //! a combination the wire can express, and a factory that returned the two
  //! separately would let a caller build it. [`VoiceProfile::new`] cannot.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::boxed::Box;
  use starling_gate::{CipherChoice, Gate, MumbleVersion, UdpFormat};
-
+ 
  use crate::cipher::{Ocb2Aes128Spec, VoiceCipherSpec, XChaCha20Poly1305Spec};
 @@ -183,7 +185,7 @@
  ///
@@ -301,14 +301,14 @@ diff --git a/crates/crypto/src/profile.rs b/crates/crypto/src/profile.rs
 +pub trait ProfileFactory: ::core::fmt::Debug + Send + Sync {
      /// A short name for logs and the admin API.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/crypto/src/session.rs b/crates/crypto/src/session.rs
 --- a/crates/crypto/src/session.rs
 +++ b/crates/crypto/src/session.rs
 @@ -18,6 +18,8 @@
  //! Splitting it this way is what moves `HChaCha20` off the per-packet path
  //! without inventing a construction that needs its own analysis.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
  use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -317,7 +317,7 @@ diff --git a/crates/crypto/src/session.rs b/crates/crypto/src/session.rs
 @@ -85,9 +87,9 @@
      stats: crate::stream::CryptStats,
  }
-
+ 
 -impl std::fmt::Debug for VoiceSession {
 +impl ::core::fmt::Debug for VoiceSession {
      /// Hand-written so key material cannot reach a log through a derive.
@@ -331,11 +331,11 @@ diff --git a/crates/crypto/src/stream.rs b/crates/crypto/src/stream.rs
 +++ b/crates/crypto/src/stream.rs
 @@ -20,6 +20,8 @@
  //! here. Those are per-implementation tests, not shared ones.
-
+ 
  use crate::session::VoiceError;
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  /// Cumulative receive-side counters: murmur's `CryptState` statistics.
  ///
 @@ -72,7 +74,7 @@
@@ -346,7 +346,7 @@ diff --git a/crates/crypto/src/stream.rs b/crates/crypto/src/stream.rs
 +pub trait VoiceCipher: ::core::fmt::Debug + Send {
      /// A short name for logs and the admin API.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/crypto/src/suite.rs b/crates/crypto/src/suite.rs
 --- a/crates/crypto/src/suite.rs
 +++ b/crates/crypto/src/suite.rs
@@ -358,7 +358,7 @@ diff --git a/crates/crypto/src/suite.rs b/crates/crypto/src/suite.rs
 +pub trait SecuritySuite: ::core::fmt::Debug + Send + Sync {
      /// Human-readable name, for logs and the admin API.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/gate/src/lib.rs b/crates/gate/src/lib.rs
 --- a/crates/gate/src/lib.rs
 +++ b/crates/gate/src/lib.rs
@@ -377,7 +377,7 @@ diff --git a/crates/gate/src/lib.rs b/crates/gate/src/lib.rs
 +extern crate alloc;
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  pub mod version;
  pub mod voice;
 diff --git a/crates/gate/src/version.rs b/crates/gate/src/version.rs
@@ -386,7 +386,7 @@ diff --git a/crates/gate/src/version.rs b/crates/gate/src/version.rs
 @@ -42,8 +42,8 @@
      }
  }
-
+ 
 -impl std::fmt::Display for FancyVersion {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl core::fmt::Display for FancyVersion {
@@ -400,7 +400,7 @@ diff --git a/crates/gate/src/voice.rs b/crates/gate/src/voice.rs
 @@ -129,8 +129,8 @@
      }
  }
-
+ 
 -impl std::fmt::Display for MumbleVersion {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl core::fmt::Display for MumbleVersion {
@@ -414,7 +414,7 @@ diff --git a/crates/proto/classic/Cargo.toml b/crates/proto/classic/Cargo.toml
 @@ -7,10 +7,15 @@
  license.workspace = true
  publish.workspace = true
-
+ 
 -[dependencies]
 +[target.'cfg(not(target_os = "none"))'.dependencies]
  bytes.workspace = true
@@ -425,7 +425,7 @@ diff --git a/crates/proto/classic/Cargo.toml b/crates/proto/classic/Cargo.toml
 +bytes = { version = "1", default-features = false }
 +prost = { version = "0.14.4", features = ["derive"], default-features = false }
 +thiserror = { version = "2", default-features = false }
-
+ 
  [build-dependencies]
  prost-build.workspace = true
 diff --git a/crates/proto/classic/src/codec.rs b/crates/proto/classic/src/codec.rs
@@ -445,7 +445,7 @@ diff --git a/crates/proto/classic/src/error.rs b/crates/proto/classic/src/error.
 +++ b/crates/proto/classic/src/error.rs
 @@ -22,4 +22,4 @@
  }
-
+ 
  /// Convenience alias for wire results.
 -pub type Result<T> = std::result::Result<T, Error>;
 +pub type Result<T> = core::result::Result<T, Error>;
@@ -464,7 +464,7 @@ diff --git a/crates/proto/classic/src/version.rs b/crates/proto/classic/src/vers
 @@ -96,8 +96,8 @@
  /// nothing fails on. Both paths encode *this*.
  pub const MUMBLE_VERSION: Version = Version::new(1, 6, 0);
-
+ 
 -impl std::fmt::Display for Version {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl core::fmt::Display for Version {
@@ -478,7 +478,7 @@ diff --git a/crates/proto/fancy/Cargo.toml b/crates/proto/fancy/Cargo.toml
 @@ -7,7 +7,7 @@
  license.workspace = true
  publish.workspace = true
-
+ 
 -[dependencies]
 +[target.'cfg(not(target_os = "none"))'.dependencies]
  starling-proto.workspace = true
@@ -487,7 +487,7 @@ diff --git a/crates/proto/fancy/Cargo.toml b/crates/proto/fancy/Cargo.toml
 @@ -17,6 +17,14 @@
  # body once it reaches 128 bytes (`Mumble.proto`, ChannelState field 10).
  sha1.workspace = true
-
+ 
 +[target.'cfg(target_os = "none")'.dependencies]
 +starling-proto.workspace = true
 +bitflags.workspace = true
@@ -498,13 +498,13 @@ diff --git a/crates/proto/fancy/Cargo.toml b/crates/proto/fancy/Cargo.toml
 +
  [build-dependencies]
  tonic-prost-build.workspace = true
-
+ 
 diff --git a/crates/proto/fancy/build.rs b/crates/proto/fancy/build.rs
 --- a/crates/proto/fancy/build.rs
 +++ b/crates/proto/fancy/build.rs
 @@ -88,9 +88,13 @@
          .compile_protos(&primitives, &includes)?;
-
+ 
      files.sort();
 +    let native = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none");
      let mut config = tonic_prost_build::configure()
@@ -524,11 +524,11 @@ diff --git a/crates/proto/fancy/src/channel.rs b/crates/proto/fancy/src/channel.
 @@ -8,6 +8,8 @@
  //! Services may not link each other (`docs/ARCHITECTURE.md`), and this is
  //! proto-level anyway - a `Channel` in, a `ChannelState` out.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::{borrow::ToOwned, vec::Vec};
  use starling_proto::proto::tcp;
-
+ 
  use crate::metadata::Channel;
 diff --git a/crates/proto/fancy/src/lib.rs b/crates/proto/fancy/src/lib.rs
 --- a/crates/proto/fancy/src/lib.rs
@@ -546,7 +546,7 @@ diff --git a/crates/proto/fancy/src/lib.rs b/crates/proto/fancy/src/lib.rs
 +
 +#[cfg(target_os = "none")]
 +extern crate alloc;
-
+ 
  pub mod channel;
  pub mod identity;
 diff --git a/crates/proto/fancy/src/page.rs b/crates/proto/fancy/src/page.rs
@@ -554,11 +554,11 @@ diff --git a/crates/proto/fancy/src/page.rs b/crates/proto/fancy/src/page.rs
 +++ b/crates/proto/fancy/src/page.rs
 @@ -5,6 +5,8 @@
  //! duplicating live here instead, including the one they all got wrong.
-
+ 
  use crate::fancy::wire::{Cursor, PageInfo};
 +#[cfg(target_os = "none")]
 +use alloc::string::String;
-
+ 
  /// How many entries to return for a requested `limit`.
  ///
 diff --git a/crates/proto/fancy/src/perm.rs b/crates/proto/fancy/src/perm.rs
@@ -567,11 +567,11 @@ diff --git a/crates/proto/fancy/src/perm.rs b/crates/proto/fancy/src/perm.rs
 @@ -10,6 +10,8 @@
  //! engine to do it. The engine that evaluates these stays in
  //! `starling-permissions`.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::{borrow::ToOwned, string::String, vec::Vec};
  use bitflags::bitflags;
-
+ 
  bitflags! {
 diff --git a/crates/runtime/Cargo.toml b/crates/runtime/Cargo.toml
 --- a/crates/runtime/Cargo.toml
@@ -579,7 +579,7 @@ diff --git a/crates/runtime/Cargo.toml b/crates/runtime/Cargo.toml
 @@ -7,7 +7,10 @@
  license.workspace = true
  publish.workspace = true
-
+ 
 -[dependencies]
 +[target.'cfg(target_os = "none")'.dependencies]
 +serde = { version = "1", default-features = false, features = ["alloc","derive"] }
@@ -587,21 +587,21 @@ diff --git a/crates/runtime/Cargo.toml b/crates/runtime/Cargo.toml
 +[target.'cfg(not(target_os = "none"))'.dependencies]
  starling-proto.workspace = true
  starling-proto-fancy.workspace = true
-
+ 
 diff --git a/crates/runtime/src/breaker.rs b/crates/runtime/src/breaker.rs
 --- a/crates/runtime/src/breaker.rs
 +++ b/crates/runtime/src/breaker.rs
 @@ -9,8 +9,11 @@
  //! an unhealthy essential service rejects logins, an unhealthy optional one is
  //! invisible.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::sync::Arc;
 +use core::sync::atomic::{AtomicU64, Ordering};
 +#[cfg(not(target_os = "none"))]
  use std::sync::Arc;
 -use std::sync::atomic::{AtomicU64, Ordering};
-
+ 
  /// What a breaker is doing right now.
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 diff --git a/crates/runtime/src/lib.rs b/crates/runtime/src/lib.rs
@@ -619,7 +619,7 @@ diff --git a/crates/runtime/src/lib.rs b/crates/runtime/src/lib.rs
  //! for none of them again.
 +#[cfg(target_os = "none")]
 +extern crate alloc;
-
+ 
  pub mod breaker;
  /// Asking `session-view` about a session a roster has not heard of yet.
 +#[cfg(not(target_os = "none"))]
@@ -695,7 +695,7 @@ diff --git a/crates/runtime/src/lib.rs b/crates/runtime/src/lib.rs
  pub mod trail;
 +#[cfg(not(target_os = "none"))]
  pub mod transport;
-
+ 
  pub use breaker::{Breaker, BreakerState};
 +#[cfg(not(target_os = "none"))]
  pub use channel::{ChannelError, Resolver};
@@ -731,7 +731,7 @@ diff --git a/crates/runtime/src/lib.rs b/crates/runtime/src/lib.rs
  pub use trail::{Record, Trail};
 +#[cfg(not(target_os = "none"))]
  pub use transport::{MalformedEndpoint, Transport};
-
+ 
  /// The server's release version, `Cargo.toml`'s `[workspace.package] version`.
 diff --git a/crates/runtime/src/ratelimit.rs b/crates/runtime/src/ratelimit.rs
 --- a/crates/runtime/src/ratelimit.rs
@@ -739,7 +739,7 @@ diff --git a/crates/runtime/src/ratelimit.rs b/crates/runtime/src/ratelimit.rs
 @@ -14,9 +14,14 @@
  //! * a refusal is **returned**, never swallowed, the caller decides whether to
  //!   tell a Fancy client or keep the silence a legacy client expects
-
+ 
 -use std::fmt;
 -use std::str::FromStr;
 -use std::time::Duration;
@@ -751,16 +751,16 @@ diff --git a/crates/runtime/src/ratelimit.rs b/crates/runtime/src/ratelimit.rs
 +use core::fmt;
 +use core::str::FromStr;
 +use core::time::Duration;
-
+ 
  use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
+ 
 diff --git a/crates/services/permissions/src/evaluate.rs b/crates/services/permissions/src/evaluate.rs
 --- a/crates/services/permissions/src/evaluate.rs
 +++ b/crates/services/permissions/src/evaluate.rs
 @@ -10,9 +10,32 @@
  //! memory: the database is a durable record of the control plane, never a read
  //! path for it (`docs/STORAGE.md` L7).
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::{
 +    borrow::ToOwned,
@@ -776,7 +776,7 @@ diff --git a/crates/services/permissions/src/evaluate.rs b/crates/services/permi
  use std::collections::{HashMap, HashSet};
 +#[cfg(not(target_os = "none"))]
  use std::sync::{Arc, Mutex};
-
+ 
 +#[cfg(target_os = "none")]
 +trait SingleThreadLock<T> {
 +    fn lock(&self) -> Result<core::cell::RefMut<'_, T>, core::cell::BorrowMutError>;
@@ -823,19 +823,19 @@ diff --git a/crates/services/permissions/src/group.rs b/crates/services/permissi
 @@ -31,6 +31,8 @@
  //! grants one, so implementing the lookup would be implementing a read of a
  //! table nothing writes.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::{format, string::String, vec::Vec};
  use starling_proto_fancy::identity;
  use starling_proto_fancy::permissions::{Group, Subject};
-
+ 
 diff --git a/crates/services/permissions/src/presentation.rs b/crates/services/permissions/src/presentation.rs
 --- a/crates/services/permissions/src/presentation.rs
 +++ b/crates/services/permissions/src/presentation.rs
 @@ -7,8 +7,13 @@
  //! An unset field stays absent on the wire, as murmur sends it, so a classic
  //! client reads a styled role exactly as an unstyled one.
-
+ 
 +#[cfg(target_os = "none")]
 +use crate::over_limit;
 +#[cfg(target_os = "none")]
@@ -844,7 +844,7 @@ diff --git a/crates/services/permissions/src/presentation.rs b/crates/services/p
  use starling_proto_fancy::permissions::{AclSet, RoleMetadata, RolePresentation};
 +#[cfg(not(target_os = "none"))]
  use starling_runtime::over_limit;
-
+ 
  /// What `group` says about its looks, or `None` when it says nothing.
 diff --git a/crates/services/text/src/filter.rs b/crates/services/text/src/filter.rs
 --- a/crates/services/text/src/filter.rs
@@ -852,14 +852,14 @@ diff --git a/crates/services/text/src/filter.rs b/crates/services/text/src/filte
 @@ -33,6 +33,11 @@
  //! other text: with HTML off, that audience gets the words of the fallback
  //! ("(edited)" before an edit, a file's name) and none of its markup.
-
+ 
 +#[cfg(target_os = "none")]
 +use crate::over_limit;
 +#[cfg(target_os = "none")]
 +use alloc::{borrow::ToOwned, format, string::String, string::ToString, vec::Vec};
 +#[cfg(not(target_os = "none"))]
  use starling_runtime::over_limit;
-
+ 
  /// What the server decided about one message body.
 diff --git a/crates/services/userdata/src/secret.rs b/crates/services/userdata/src/secret.rs
 --- a/crates/services/userdata/src/secret.rs
@@ -892,7 +892,7 @@ diff --git a/crates/services/userdata/src/secret.rs b/crates/services/userdata/s
 @@ -489,6 +493,7 @@
      binary % 1_000_000
  }
-
+ 
 +#[cfg(not(target_os = "none"))]
  fn fill_random(buffer: &mut [u8]) {
      use rand::Rng as _;
@@ -903,7 +903,7 @@ diff --git a/crates/services/voice/Cargo.toml b/crates/services/voice/Cargo.toml
 @@ -7,7 +7,17 @@
  license.workspace = true
  publish.workspace = true
-
+ 
 -[dependencies]
 +[target.'cfg(target_os = "none")'.dependencies]
 +starling-proto.workspace = true
@@ -925,12 +925,12 @@ diff --git a/crates/services/voice/src/bandwidth.rs b/crates/services/voice/src/
 @@ -16,6 +16,9 @@
  //! And `max_bandwidth` is quoted in **bits** per second, as every Mumble
  //! setting of that name is, so the budget is a *eighth* of it.
-
+ 
 +#[cfg(target_os = "none")]
 +use alloc::collections::BTreeMap as HashMap;
 +#[cfg(not(target_os = "none"))]
  use std::collections::HashMap;
-
+ 
  use starling_runtime::ratelimit::{Rate, TokenBucket};
 diff --git a/crates/services/voice/src/lib.rs b/crates/services/voice/src/lib.rs
 --- a/crates/services/voice/src/lib.rs
@@ -947,13 +947,13 @@ diff --git a/crates/services/voice/src/lib.rs b/crates/services/voice/src/lib.rs
  //! own key.
 +#[cfg(target_os = "none")]
 +extern crate alloc;
-
+ 
  pub mod bandwidth;
  pub mod packet;
 @@ -29,13 +33,19 @@
  pub mod targets;
  pub mod varint;
-
+ 
 +#[cfg(not(target_os = "none"))]
  pub mod service;
 +#[cfg(not(target_os = "none"))]
@@ -964,11 +964,11 @@ diff --git a/crates/services/voice/src/lib.rs b/crates/services/voice/src/lib.rs
  pub mod tunnel;
 +#[cfg(not(target_os = "none"))]
  pub mod view;
-
+ 
  #[cfg(test)]
 +#[cfg(not(target_os = "none"))]
  mod testing;
-
+ 
  pub use bandwidth::Bandwidth;
 @@ -44,9 +54,14 @@
  pub use ports::{AudioSource, ChannelId, ConnId, Datagrams, FrameSink, SessionId, Stuck};
@@ -994,7 +994,7 @@ diff --git a/crates/services/voice/src/packet.rs b/crates/services/voice/src/pac
  //! else's id. Those two fields are the whole reason for this module.
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  use crate::ports::SessionId;
  use bytes::Bytes;
 @@ -221,7 +223,7 @@
@@ -1005,7 +1005,7 @@ diff --git a/crates/services/voice/src/packet.rs b/crates/services/voice/src/pac
 +pub trait AudioCodec: core::fmt::Debug + Send + Sync {
      /// A name for logs.
      fn name(&self) -> &'static str;
-
+ 
 diff --git a/crates/services/voice/src/peer.rs b/crates/services/voice/src/peer.rs
 --- a/crates/services/voice/src/peer.rs
 +++ b/crates/services/voice/src/peer.rs
@@ -1021,13 +1021,13 @@ diff --git a/crates/services/voice/src/peer.rs b/crates/services/voice/src/peer.
 +use alloc::vec::Vec;
 +
 +use core::net::SocketAddr;
-
+ 
  use crate::ports::SessionId;
  use crate::ports::{ConnId, FrameSink};
 @@ -212,9 +216,9 @@
      }
  }
-
+ 
 -impl std::fmt::Debug for VoicePeer {
 +impl core::fmt::Debug for VoicePeer {
      /// Prints no cipher state, which is key material.
@@ -1042,16 +1042,16 @@ diff --git a/crates/services/voice/src/ports.rs b/crates/services/voice/src/port
 @@ -9,7 +9,7 @@
  //! *now* is worthless in a millisecond, so neither awaits and neither hands the
  //! frame back for a retry against a peer that is already not keeping up.
-
+ 
 -use std::net::SocketAddr;
 +use core::net::SocketAddr;
-
+ 
  use bytes::Bytes;
-
+ 
 @@ -23,8 +23,8 @@
  #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
  pub struct SessionId(pub u32);
-
+ 
 -impl std::fmt::Display for SessionId {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl core::fmt::Display for SessionId {
@@ -1062,7 +1062,7 @@ diff --git a/crates/services/voice/src/ports.rs b/crates/services/voice/src/port
 @@ -33,8 +33,8 @@
  #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
  pub struct ChannelId(pub u32);
-
+ 
 -impl std::fmt::Display for ChannelId {
 -    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +impl core::fmt::Display for ChannelId {
@@ -1072,7 +1072,7 @@ diff --git a/crates/services/voice/src/ports.rs b/crates/services/voice/src/port
  }
 @@ -69,7 +69,7 @@
  pub struct Stuck;
-
+ 
  /// Somewhere a datagram can be written.
 -pub trait Datagrams: std::fmt::Debug + Send + Sync {
 +pub trait Datagrams: core::fmt::Debug + Send + Sync {
@@ -1107,7 +1107,7 @@ diff --git a/crates/services/voice/src/router.rs b/crates/services/voice/src/rou
 +#[cfg(not(target_os = "none"))]
  use std::collections::HashMap;
 -use std::net::{IpAddr, SocketAddr};
-
+ 
  use crate::bandwidth::Bandwidth;
  use crate::ports::SessionId;
  use crate::ports::{AudioSource, ConnId, Datagrams};
@@ -1115,7 +1115,7 @@ diff --git a/crates/services/voice/src/router.rs b/crates/services/voice/src/rou
 +#[cfg(not(target_os = "none"))]
  use starling_runtime::ids::now_ms;
  use tracing::debug;
-
+ 
 @@ -148,7 +156,7 @@
              }
              _ => {
@@ -1162,7 +1162,7 @@ diff --git a/crates/services/voice/src/router.rs b/crates/services/voice/src/rou
 +        let _ = self.unbound_since.insert(conn, (self.clock)());
          let _ = self.peers.insert(conn, peer);
      }
-
+ 
 @@ -518,7 +539,7 @@
              return;
          };
@@ -1183,7 +1183,7 @@ diff --git a/crates/services/voice/src/router.rs b/crates/services/voice/src/rou
                      len, suppressed, "tunnelled audio could not be decrypted"
 @@ -595,7 +616,7 @@
              .unwrap_or_default();
-
+ 
          if tried.is_empty() {
 -            if let Some(suppressed) = self.noise_gate.admit(now_ms()) {
 +            if let Some(suppressed) = self.noise_gate.admit((self.clock)()) {
@@ -1193,7 +1193,7 @@ diff --git a/crates/services/voice/src/router.rs b/crates/services/voice/src/rou
 @@ -608,7 +629,7 @@
              return;
          }
-
+ 
 -        if let Some(suppressed) = self.desync_gate.admit(now_ms()) {
 +        if let Some(suppressed) = self.desync_gate.admit((self.clock)()) {
              tracing::warn!(
@@ -1225,7 +1225,7 @@ diff --git a/crates/services/voice/src/routing.rs b/crates/services/voice/src/ro
 +use alloc::collections::{BTreeMap as HashMap, BTreeSet as HashSet};
 +#[cfg(not(target_os = "none"))]
  use std::collections::{HashMap, HashSet};
-
+ 
  use crate::ports::{ChannelId, SessionId};
 diff --git a/crates/services/voice/src/targets.rs b/crates/services/voice/src/targets.rs
 --- a/crates/services/voice/src/targets.rs
@@ -1242,7 +1242,7 @@ diff --git a/crates/services/voice/src/targets.rs b/crates/services/voice/src/ta
 +use alloc::collections::BTreeMap as HashMap;
 +#[cfg(not(target_os = "none"))]
  use std::collections::HashMap;
-
+ 
  use crate::ports::{ChannelId, SessionId};
 diff --git a/crates/services/voice/src/varint.rs b/crates/services/voice/src/varint.rs
 --- a/crates/services/voice/src/varint.rs
@@ -1253,7 +1253,7 @@ diff --git a/crates/services/voice/src/varint.rs b/crates/services/voice/src/var
  //! did not understand would make every subsequent field in the packet garbage.
 +#[cfg(target_os = "none")]
 +use alloc::vec::Vec;
-
+ 
  /// A varint could not be read.
  #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 diff --git a/deploy/native/Cargo.lock b/deploy/native/Cargo.lock

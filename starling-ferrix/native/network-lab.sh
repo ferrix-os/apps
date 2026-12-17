@@ -53,3 +53,4 @@ bash net/guest.sh >boot-net.log 2>&1 || { tail -12 boot-net.log; grep -Ei 'PAL s
 grep -E "PAL stage|build .*linux_abi=off" "$BIOS/build/x86_64/starling-net-1215/console.log"; tail -5 boot-net.log
 sha256sum "$PROBE"
 done
+

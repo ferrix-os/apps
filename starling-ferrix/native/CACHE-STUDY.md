@@ -2,7 +2,7 @@
 
 Private x86_64 KVM trial, 2026-12-16. The opt-in build specializes the split
 appliance in a separate source tree. It makes no Starling source changes.
-Oracle subsequently ran this kernel and then [demand paging](DEMAND-STUDY.md).
+The live Oracle guest continues to run the original kernel.
 
 ## Results
 
@@ -63,3 +63,4 @@ Internal consultant review allowed private measurements only. Before a landing,
 cover allocation failure, seal size bounds, double release, stale mappings and
 repeated restart accounting, then run the repository review and full gates.
 The exit-injection kernel is test-only. Never deploy it.
+

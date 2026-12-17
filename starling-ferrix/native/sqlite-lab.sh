@@ -70,3 +70,4 @@ bash db/guest.sh >boot-db.log 2>&1 || { tail -12 boot-db.log; grep -Ei 'PAL stag
 tail -5 boot-db.log
 grep -E 'PAL stage|isolated app started|build .*linux_abi=off' bios/build/x86_64/starling-sqlite-1215/console.log
 sha256sum "$PROBE" "$W"/sqlite-{ferrix.c,proof.rs}
+

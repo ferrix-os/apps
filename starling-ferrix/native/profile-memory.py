@@ -67,3 +67,4 @@ pub fn lab_memory()->[usize;7] {
     sp.run(['python3','-u','memory-boot.py','session','udp','admin','plugins'],check=True)
 finally:
     for p,data in saved.items():p.write_bytes(data)
+

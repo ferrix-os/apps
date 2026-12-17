@@ -52,3 +52,4 @@ sudo systemctl show "$unit" -p ExecStart --value |grep -qF '/opt/ferrix-starling
 sudo systemctl start ferrix-edge starling-edge
 trap - ERR
 echo 'PASS Oracle demand paging'
+

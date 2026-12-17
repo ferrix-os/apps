@@ -85,3 +85,4 @@ s=s[:s.index('[dependencies.public-cap-primitives]')]+s[s.index('[dependencies.r
 p.write_text(s.replace('default = [\n    "p1",\n    "p2",\n]', 'default = ["p2"]'))
 shutil.copyfile(root/'wasi-pal.rs',d/'src/lib.rs')
 shutil.copyfile(root/'wasi-sandbox.rs',d/'src/sandbox.rs')
+

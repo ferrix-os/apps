@@ -74,3 +74,4 @@ with tempfile.TemporaryDirectory(dir=root) as tmp:
         before=digest(f,end)
         boot(disk,'ambiguous',['disk     offline: no validated disk'],['-drive','if=none,id=other,driver=null-co,size=1G','-device','virtio-blk-pci,drive=other,addr=07.0'])
         assert before==digest(f,end)
+

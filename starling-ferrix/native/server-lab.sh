@@ -12,7 +12,7 @@ echo "Workspace $W"
 export SRC="$BASE/fx85" L="$W/volume"
 export FX="$L/fx" TMPDIR="$L/tmp" RUSTUP_TOOLCHAIN=1.99.1 CARGO_NET_OFFLINE=true
 mkdir -p "$FX" "$TMPDIR" "$L/deploy/rooms" "$L/deploy/ferrix/private"
-cp "$here"/{build-web.sh,release-entry.rs,gateway-ready.rs,admin-check.c,provision.py,fresh-seed.py,userdata-schema.sql,seed-test.py,volume-*,volume.rs,server-*,test-exits.*,check-exits.py,split-kernel.py,service-metrics.py,cache-*.sh,cache-*.py,install-cache.py,sealed-image.rs,image-catalog.rs,demand-*.sh,demand-*.py,demand*.rs,dashboard-metrics.py,bundled.rs,plugin-link.py,catalog.c,catalog-test.sh,aws-lc-ferrix.c,sqlite-ferrix.c,ferrix-*.rs,wasi-*.rs,mumble-probe.rs,net-prepare.sh,mio-port.py,tokio-port.py,plugin-port.py,native-link.sh,native-roots.sh,verify-source.py,starling-port.patch} "$W/"
+cp "$here"/{build-web.sh,release-entry.rs,gateway-ready.rs,admin-check.c,provision.py,fresh-seed.py,userdata-schema.sql,seed-test.py,volume-*,volume.rs,server-*,test-exits.*,check-exits.py,split-kernel.py,service-metrics.py,dashboard-metrics.py,bundled.rs,plugin-link.py,catalog.c,catalog-test.sh,aws-lc-ferrix.c,sqlite-ferrix.c,ferrix-*.rs,wasi-*.rs,mumble-probe.rs,net-prepare.sh,mio-port.py,tokio-port.py,plugin-port.py,native-link.sh,native-roots.sh,verify-source.py,starling-port.patch} "$W/"
 cp -a "$SRC"/{Cargo.toml,Cargo.lock,src,tools,.cargo} "$FX/"
 cp "$BASE/deploy/rooms/kernel.sh" "$L/deploy/rooms/"
 cd "$FX"

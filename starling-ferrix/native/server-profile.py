@@ -30,3 +30,4 @@ try:
 finally:
     vm.terminate();vm.wait(timeout=8)
     (work/'tcg-boot.log').write_bytes(log.read_bytes())
+

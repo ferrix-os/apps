@@ -76,7 +76,7 @@
                                      }),
 @@ -334,7 +343,6 @@
                  }
-
+ 
                  let actor = user.session;
 -                let public = msg.channel_id.contains(&0) || msg.tree_id.contains(&0);
                  let plain = match filter::check(&msg.message, false, 1024, 0) {

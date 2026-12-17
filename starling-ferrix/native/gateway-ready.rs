@@ -6,7 +6,7 @@ fn check_gateway(tcp:std::net::TcpStream)->std::io::Result<()>{
     let cert=CertificateDer::from_pem_slice(&pem).map_err(err)?;
     let mut roots=rustls::RootCertStore::empty();
     roots.add(cert).map_err(std::io::Error::other)?;
-
+    
     let cfg=rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions().map_err(std::io::Error::other)?
         .with_root_certificates(roots).with_no_client_auth();
@@ -15,14 +15,14 @@ fn check_gateway(tcp:std::net::TcpStream)->std::io::Result<()>{
     tcp.set_write_timeout(Some(Duration::from_secs(8)))?;
     let mut tls=rustls::StreamOwned::new(conn,tcp);
     while tls.conn.is_handshaking(){tls.conn.complete_io(&mut tls.sock)?;}
-
+    
     for (id,body) in [(0u16,&[8,0x80,0x88,4][..]),(2,&b"\x0a\x07fxprobe\x28\x01"[..])]{
         tls.write_all(&id.to_be_bytes())?;
         tls.write_all(&(body.len() as u32).to_be_bytes())?;
         tls.write_all(body)?;
     }
     tls.flush()?;
-
+    
     let mut got=[false;4];
     for _ in 0..96{
         let mut h=[0;6];tls.read_exact(&mut h)?;

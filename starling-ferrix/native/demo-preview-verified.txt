@@ -1,5 +1,5 @@
 Private rehearsal only. No public certificate or external forwarding.
-X509v3 Subject Alternative Name:
+X509v3 Subject Alternative Name: 
     DNS:demo.ferrix-os.org, DNS:nginx.demo.ferrix-os.org, DNS:localhost, IP Address:127.0.0.1
 61e6522b6eb08ef8a30853c90d4297b593c7ad3eb60684cb2b007860b13e3652  demo-preview.sh
 378721902b6b664ddac1cfd03fd6da533b828695ce9bd031b02361d94f7cdf4a  demo-preview/netport/full/server.elf

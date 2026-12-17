@@ -16,3 +16,4 @@ d=Path('src/user/system/native/drivers/block/virtio-blk/src/main.rs')
 s=(src/d).read_text()
 s=s[:s.index('fn main(')]+s[s.index('type Device ='):]
 (fx/d).write_text(s+'\n'+(Path(os.environ['W'])/'volume-driver.rs').read_text())
+

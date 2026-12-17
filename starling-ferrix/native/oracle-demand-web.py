@@ -24,3 +24,4 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
     s.send(b'\x01\x08\x2a')
     assert s.recv(1024)==b'\x01\x08\x2a'
 print('PASS UDP discovery')
+

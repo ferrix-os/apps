@@ -30,7 +30,8 @@ bash build-max.sh
 ```
 
 The build stages the app in `$FX/src/user/apps/starling` and creates the
-package and image. The generated package stays outside Git. Rebuild it from the pinned source. See [results.txt](results.txt)
+package and image. The compressed package here is the tested app artifact.
+The build script uses the source tree to regenerate it. See [results.txt](results.txt)
 for the boot flags and checksums.
 
 ## Run and test

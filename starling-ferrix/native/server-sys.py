@@ -36,3 +36,4 @@ needle='if cfg!(any(unix, target_os = "hermit"'
 if needle in s:
     p.write_text(s.replace(needle,'if cfg!(any(unix, target_os = "none", target_os = "hermit"'))
 assert 'target_os = "none"' in p.read_text()
+

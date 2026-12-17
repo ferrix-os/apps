@@ -70,3 +70,4 @@ def verify(invite):
                 break
             else:raise AssertionError('missing sync reply')
     print('PASS Live Doc WSS edit, broadcast and fresh subscriber sync')
+
