@@ -194,8 +194,10 @@ impl H2 {
         After::Open
     }
 
-    // Called even on turns with no input. A trickle of PINGs cannot
-    // extend a header deadline or keep an idle connection alive.
+    /// Advance the connection's clocks to `now`, writing any GOAWAY, reset
+    /// or cancellation they call for into `out`. Called even on turns with
+    /// no input: a trickle of PINGs cannot extend a header deadline or keep
+    /// an idle connection alive.
     pub fn tick(&mut self, now: u64, out: &mut Vec<u8>) -> After {
         self.now = now;
         if !self.acked && now.saturating_sub(self.started) >= 10_000 {
@@ -238,6 +240,9 @@ impl H2 {
         After::Open
     }
 
+    /// Read the frames in `input` at `now`, answering each request against
+    /// `site` and writing the responses and control frames into `out`;
+    /// whether the connection stays open.
     pub fn receive(
         &mut self,
         mut input: &[u8],
