@@ -15,10 +15,11 @@ echo "Lab directory $work"
 cd "$work"
 mkdir tree
 (cd "$DO/tree" && tar --exclude=target --exclude=build --exclude=.git --exclude=private -cf - src tools .cargo Cargo.lock Cargo.toml rust-toolchain.toml) | tar xf - -C tree
+bash "$here/prepare-web.sh" tree
 cp -r "$DO/site" .
 cp -r "$BASE/baseline"/{crates,Cargo.toml,Cargo.lock} .
 git apply "$here/starling-native.patch"
-(cd tree/src/user/apps/ferrgate && git apply "$here/ferrgate-native.patch")
+(cd tree/src/user/apps/.web-source && git apply "$here/ferrgate-native.patch")
 sed "s|@FX@|$work/tree|g" deploy/native/Cargo.toml.in >deploy/native/Cargo.toml
 (
     export CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS='-C relocation-model=static --cfg sha1_backend="soft" --cfg aes_backend="soft" --cfg sha2_backend="soft" --cfg chacha20_backend="soft" --cfg poly1305_backend="soft"'

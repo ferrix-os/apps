@@ -1,6 +1,6 @@
 from pathlib import Path
 import shutil
-src=Path('tree/src/user/apps/ferrgate/deploy/bios/src')
+src=Path('tree/src/user/apps/.web-source/deploy/bios/src')
 dst=Path('relay')/src
 s=(src/'voice.rs').read_text()
 s='''//! Opaque TCP and UDP forwarding. Starling owns Mumble TLS and its identity.
@@ -109,7 +109,7 @@ p.write_text(s)
 
 # A web request's 15-second sweep must not close sockets owned by the
 # Mumble and Live Doc relay. Preserve the plan's dedicated idle policy.
-net=Path('tree/src/user/apps/ferrgate/proc/net/src/lib.rs')
+net=Path('tree/src/user/apps/.web-source/proc/net/src/lib.rs')
 base=net.read_text()
 needle='                let quiet = clock.saturating_sub(record.active);'
 assert base.count(needle)==1

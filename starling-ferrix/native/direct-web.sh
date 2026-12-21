@@ -10,7 +10,7 @@ fi
 cp -a ../relay/site/. site/
 python3 - <<'PY'
 from pathlib import Path
-src=Path('tree/src/user/apps/ferrgate/deploy/bios/src')
+src=Path('tree/src/user/apps/.web-source/deploy/bios/src')
 def names(s):
     return s.replace('nginx.live.ferrix-os.org','container.demo.ferrix-os.org').replace('live.ferrix-os.org','demo.ferrix-os.org')
 for file in ['main.rs','h3.rs','signer.rs']:

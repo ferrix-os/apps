@@ -1,7 +1,7 @@
 """Compile and exercise the release decoder, including rejected lengths/handles."""
 import subprocess,tempfile
 from pathlib import Path
-src=Path('relay/tree/src/user/apps/ferrgate/deploy/bios/src')
+src=Path('relay/tree/src/user/apps/.web-source/deploy/bios/src')
 s=(src/'counters.rs').read_text()
 assert 'sample[m.bytes..].fill(0);' in (src/'main.rs').read_text()
 test=s[s.index('pub const SAMPLE_BYTES:'):s.index('pub struct Counters')]+'''

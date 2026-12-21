@@ -11,10 +11,10 @@ name = "vault-check"
 path = "vault-check.rs"
 [dependencies]
 rustls = { version = "=0.23.48", default-features = false }
-ferrgate-crypto = { path = "../direct-web/tree/src/user/apps/ferrgate/crypto/crypto" }
-ferrgate-tlsglue = { path = "../direct-web/tree/src/user/apps/ferrgate/crypto/tlsglue" }
-ferrgate-provider-a = { path = "../direct-web/tree/src/user/apps/ferrgate/crypto/provider-a" }
-ferrgate-http1 = { path = "../direct-web/tree/src/user/apps/ferrgate/lib/http1" }
+ferrgate-crypto = { path = "../direct-web/tree/src/user/apps/.web-source/crypto/crypto" }
+ferrgate-tlsglue = { path = "../direct-web/tree/src/user/apps/.web-source/crypto/tlsglue" }
+ferrgate-provider-a = { path = "../direct-web/tree/src/user/apps/.web-source/crypto/provider-a" }
+ferrgate-http1 = { path = "../direct-web/tree/src/user/apps/.web-source/lib/http1" }
 sha2 = { version = "=0.10.9", default-features = false, features = ["oid"] }
 sha1 = { version = "=0.10.7", default-features = false }
 rsa = { version = "=0.9.10", default-features = false, features = ["u64_digit"] }
@@ -26,5 +26,5 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 panic = "abort"
 opt-level = 2
 [patch.crates-io]
-libcrux-chacha20poly1305 = { path = "../direct-web/tree/src/user/apps/ferrgate/third_party/libcrux-chacha20poly1305-0.0.12" }
+libcrux-chacha20poly1305 = { path = "../direct-web/tree/src/user/apps/.web-source/third_party/libcrux-chacha20poly1305-0.0.12" }
 ferrix-std = { path = "../direct-web/tree/src/user/system/native/std" }

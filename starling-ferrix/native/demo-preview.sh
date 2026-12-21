@@ -13,7 +13,7 @@ for name in native-upstream deploy; do ln -sfn "$W/$name" "$d/$name"; done
 cp private/unlock.py "$d/relay/private/"
 cp build-web.sh "$d/relay/"
 cp server-pack.sh "$d/"
-sed -i 's/live\.ferrix-os\.org/demo.ferrix-os.org/g;s/nginx\.demo\.ferrix-os\.org/container.demo.ferrix-os.org/g' "$d"/relay/tree/src/user/apps/ferrgate/deploy/bios/src/{main,h3,signer}.rs "$d"/relay/{site/status.html,private/unlock.py,build-web.sh} "$d"/server-{combined,livedoc}.py "$d"/h3/src/main.rs
+sed -i 's/live\.ferrix-os\.org/demo.ferrix-os.org/g;s/nginx\.demo\.ferrix-os\.org/container.demo.ferrix-os.org/g' "$d"/relay/tree/src/user/apps/.web-source/deploy/bios/src/{main,h3,signer}.rs "$d"/relay/{site/status.html,private/unlock.py,build-web.sh} "$d"/server-{combined,livedoc}.py "$d"/h3/src/main.rs
 sed -i "s/alt='nginx\\.'/alt='container.'/" "$d/server-combined.py"
 grep -qF "alt='container.'+site" "$d/server-combined.py"
 sed -i 's/--bin web --bin signer/--bin web --bin signer --bin native-app/' "$d/relay/build-web.sh"

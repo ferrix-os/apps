@@ -25,7 +25,7 @@ cp "$L/deploy/ferrix/private/KERNEL.ELF" "$out/"
 RUSTFLAGS='-C relocation-model=static' cargo build --locked --offline --target x86_64-unknown-none -p ferrix-blk -p ferrix-net-driver
 mkdir -p "$out/native"
 cp "$W/volume/fx/build/x86_64/cached-test/native/"* "$out/native/"
-RUSTFLAGS='-C relocation-model=static' cargo build --locked --offline --target x86_64-unknown-none --manifest-path "$W/relay/tree/src/user/apps/ferrgate/deploy/lode/Cargo.toml" --target-dir "$FX/target" --bin fg-lode
+RUSTFLAGS='-C relocation-model=static' cargo build --locked --offline --target x86_64-unknown-none --manifest-path "$W/relay/tree/src/user/apps/.web-source/deploy/lode/Cargo.toml" --target-dir "$FX/target" --bin fg-lode
 objcopy --strip-all target/x86_64-unknown-none/debug/fg-lode "$out/native/fg-lode"
 objcopy --strip-all target/x86_64-unknown-none/debug/blk "$out/native/starling-blk"
 objcopy --strip-all target/x86_64-unknown-none/debug/net "$out/native/net"

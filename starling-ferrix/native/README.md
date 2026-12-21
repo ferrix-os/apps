@@ -224,3 +224,11 @@ Arbitrary native library loading,
 WebAssembly runtime execution, other plugin workflows and external
 services have not been verified. The [kernel adapter](split-kernel.py)
 is for the private PCI topology. The internal review covers the private test topology only. Further disk durability, DMA and channel isolation evidence is required before a general release.
+
+### Web source in private lab copies
+
+Both lab setup scripts run `bash prepare-web.sh tree` after copying the
+prepared source. The relative `.web-source` link selects the single BIOS
+web service in that copy. For an older disposable lab, run the same
+command with each existing copy (`tree`, `relay/tree`, `direct-web/tree`)
+before using the updated scripts. Never run setup in a live checkout.

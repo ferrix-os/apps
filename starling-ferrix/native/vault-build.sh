@@ -9,7 +9,7 @@ cd "$W"
 mkdir -p "$V"
 cp vault-client.toml "$V/Cargo.toml"
 cp vault-client.rs vault-check.rs hsm-oci.rs "$V/"
-export F="$WEB/tree/src/user/apps/ferrgate"
+export F="$WEB/tree/src/user/apps/.web-source"
 export B="$F/deploy/oci"
 cd "$V"
 openssl x509 -in /usr/share/ca-certificates/mozilla/DigiCert_Global_Root_G2.crt -outform DER -out root.der

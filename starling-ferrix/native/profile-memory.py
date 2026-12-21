@@ -5,7 +5,7 @@ root=Path.cwd()
 pal=root/'netport/src'
 heap=pal/'heap.rs'
 lib=pal/'lib.rs'
-voice=root/'relay/tree/src/user/apps/ferrgate/deploy/bios/src/voice.rs'
+voice=root/'relay/tree/src/user/apps/.web-source/deploy/bios/src/voice.rs'
 saved={p:p.read_bytes() for p in (heap,lib,voice)}
 def edit(s,a,b):
     assert s.count(a)==1,a

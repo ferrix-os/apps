@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 here=$PWD
-cd tree/src/user/apps/ferrgate
+cd tree/src/user/apps/.web-source
 export CARGO_TARGET_DIR="$here/target" FERRGATE_SITE="$here/site"
 export FERRGATE_CIDR=192.0.2.2/24 FERRGATE_GATEWAY=192.0.2.1
 export FERRGATE_CHAIN="$here/private/chain.pem" FERRGATE_SPKI="$here/private/spki.der" FERRGATE_METRICS_KEY="$here/private/metrics"

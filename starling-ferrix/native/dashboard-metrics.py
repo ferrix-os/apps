@@ -1,6 +1,6 @@
 """Adapt the lab web consumer and dashboard to the split status frame."""
 from pathlib import Path
-src=Path('tree/src/user/apps/ferrgate/deploy/bios/src')
+src=Path('tree/src/user/apps/.web-source/deploy/bios/src')
 dst=Path('relay')/src
 def change(s,a,b):
     assert s.count(a)==1,a

@@ -15,7 +15,7 @@ cd direct-web
 export CARGO_TARGET_DIR="$PWD/target" FERRGATE_SITE="$PWD/site" FERRGATE_CIDR=10.0.0.135/24 FERRGATE_GATEWAY=10.0.0.1
 export FERRGATE_CHAIN="$W/direct-public.pem" FERRGATE_SPKI="$out/spki.der" FERRGATE_METRICS_KEY="$out/metrics"
 export FERRGATE_DIAGNOSTICS=on FERRGATE_NET_DIAGNOSTICS=on FERRGATE_NATIVE_VHOST=on
-cd tree/src/user/apps/ferrgate
+cd tree/src/user/apps/.web-source
 cargo build --locked --offline --features native-starling --manifest-path deploy/bios/Cargo.toml --target x86_64-unknown-none --config 'target.x86_64-unknown-none.rustflags=["-C","relocation-model=static"]' --bin web --bin signer
 cp "$l/fx/build/x86_64/direct-test/native/"* "$out/native/"
 for b in web signer;do objcopy --strip-all "$CARGO_TARGET_DIR/x86_64-unknown-none/debug/$b" "$out/native/$b";done

@@ -26,9 +26,10 @@ FX="$SRC" bash net-prepare.sh
 bash catalog-test.sh
 mkdir tree private
 (cd "$DO/tree" && tar --exclude=target --exclude=build --exclude=.git --exclude=private -cf - src tools .cargo Cargo.lock Cargo.toml rust-toolchain.toml) | tar xf - -C tree
+bash "$here/prepare-web.sh" tree
 cp -r "$DO/site" .
 cp "$LAB_UNLOCK" private/unlock.py
-(cd tree/src/user/apps/ferrgate && git apply "$here/ferrgate-native.patch")
+(cd tree/src/user/apps/.web-source && git apply "$here/ferrgate-native.patch")
 # Extract only the host-side Python test client from the old demo patch.
 git apply --include=deploy/native/udp.py "$here/starling-native.patch"
 test -s deploy/native/udp.py
