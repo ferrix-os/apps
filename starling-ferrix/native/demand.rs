@@ -212,12 +212,11 @@ pub mod demand {
             Err("ATAPI timeout")
         }
         fn receive(out: &mut [u8]) {
-            // SAFETY: (DEVICE) bounded even-length resident buffers only. DRQ
-            // covers exactly this many words. The x86 kernel enters with DF clear.
-            unsafe {
-                core::arch::asm!("rep insw",in("dx") 0x1f0u16,
-                inout("rdi") out.as_mut_ptr()=>_,inout("rcx") out.len()/2=>_,
-                options(nostack,preserves_flags));
+            for word in out.chunks_exact_mut(2) {
+                // SAFETY: (DEVICE) sole reader of the primary task file.
+                // DRQ covers the requested number of 16-bit words.
+                let value = unsafe { cpu::inw(0x1f0) };
+                word.copy_from_slice(&value.to_le_bytes());
             }
         }
         fn packet(cmd: [u8; 12], out: &mut [u8]) -> Result<()> {
