@@ -113,7 +113,23 @@ diff --git a/deploy/bios/src/main.rs b/deploy/bios/src/main.rs
              }
              sweep = t + 1000;
          }
-@@ -351,7 +392,14 @@
+@@ -341,6 +382,11 @@
+         let date = HttpDate::from_unix(lift_calls::clock_read(Kernel, 1).map_err(|_| 21)?);
+-        // An event sets sample_check to zero. A one-second deadline
+-        // also recovers a delayed report or failed handle transfer.
+-        if t >= sample_check {
+-            sample_check = t.saturating_add(if events.is_some() { 1000 } else { 50 });
++        // A report event still requests an immediate read. Share the
++        // next sweep (at most one second away) for recovery instead of
++        // starting a second timer just before the next report arrives.
++        if t >= sample_check {
++            sample_check = if events.is_some() {
++                sweep
++            } else {
++                t.saturating_add(50)
++            };
+             for _ in 0..8 {
+@@ -351,7 +397,14 @@
                          let owned = OwnedHandle::from_raw(Kernel, slot[0]);
                          #[cfg(feature = "native-container")]
                          if m.bytes == 8 && &sample[..8] == b"FX-APP01" {
@@ -129,7 +145,7 @@ diff --git a/deploy/bios/src/main.rs b/deploy/bios/src/main.rs
                              continue;
                          }
                          if m.bytes == 8 && &sample[..8] == b"FX-LODE1" {
-@@ -426,6 +474,14 @@
+@@ -426,6 +479,14 @@
          let mut more = received >= 32 || accepts == 24;
          if let Some(h3) = quic.as_mut() {
              more |= h3.step(&mut net, t, &site, &public, date, &report, &mut log)?;
@@ -144,7 +160,7 @@ diff --git a/deploy/bios/src/main.rs b/deploy/bios/src/main.rs
          }
          clients.retain(|&id, c| {
              c.http.access.from_peer(c.peer);
-@@ -542,6 +598,12 @@
+@@ -542,6 +603,12 @@
                      quic = Some(h3::H3::new(configure(Arc::clone(
                          &public.activation.keys,
                      ))?)?);
@@ -157,7 +173,7 @@ diff --git a/deploy/bios/src/main.rs b/deploy/bios/src/main.rs
                      config = Some(cfg);
                      let _ = report.write(b"TLS-READY live.ferrix-os.org:443");
                  }
-@@ -568,6 +630,11 @@
+@@ -568,6 +635,11 @@
          let deadline = net
              .poll_at()
              .unwrap_or(u64::MAX)

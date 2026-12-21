@@ -38,7 +38,17 @@ with tempfile.TemporaryDirectory(dir=pal) as d:
     patch=Path(__file__).resolve().with_name("starling-port.patch")
     sp.run(["git","apply","--no-index","--whitespace=error",str(patch)],cwd=fresh,check=True)
     changed=[name for name in actual if (fresh/name).read_bytes()!=(source/name).read_bytes()]
-    if sorted(changed)!=["crates/plugin-host/plugins/live-doc/src/config.rs","crates/runtime/src/transport/mod.rs"]: raise SystemExit(f"unexpected changes {changed}")
+    expected_delta = [
+        "crates/gateway/src/listener.rs",
+        "crates/plugin-host/plugins/live-doc/src/config.rs",
+        "crates/runtime/src/log/logger.rs",
+        "crates/runtime/src/settings.rs",
+        "crates/runtime/src/transport/mod.rs",
+        "crates/services/metadata/src/lib.rs",
+        "crates/services/metadata/src/tree_actor.rs",
+    ]
+    if sorted(changed) != expected_delta:
+        raise SystemExit(f"unexpected changes {changed}")
     for p in fresh.rglob("*"):
         dest=staged/p.relative_to(fresh)
         if p.is_dir():dest.mkdir(parents=True,exist_ok=True)

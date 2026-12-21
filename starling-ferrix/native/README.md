@@ -153,10 +153,20 @@ an external browser. These tests do not establish production readiness.
 The native target builds the upstream Starling 0.2.22 server and invokes
 `starling --all-in-one`. The [source check](verify-source.py) compares the
 pinned Git tree with the input and verifies the generated entry point.
-The [generated delta](starling-port.patch) adds four lines selecting in-process
-endpoints on targets without Unix sockets or Windows pipes. One changed
-conditional selects the existing slash-based Live Doc data path on Ferrix. Changes to the Rust
-standard library and dependency ports live outside the Starling checkout.
+The [generated delta](starling-port.patch) selects in-process endpoints
+and slash-based Live Doc paths on Ferrix. The logger waits for a record
+when its sink is clean. The gateway subscribes to settings stores before
+reading the initial message limit, including a version-only first write.
+The metadata service parks its single expiry worker when no channel has
+an expiry duration. Loading, creating or updating an expiring channel
+leaves a wake permit. While any such channel exists, the worker keeps
+its one-second scan. The source verifier checks the seven affected paths.
+The pinned upstream checkout stays unchanged.
+
+The Ferrgate overlay uses the existing connection sweep for a missed
+metrics report, still within one second. A report signal continues to
+request an immediate read. The 50 ms fallback when no port is available
+and the backoff for a failed handle transfer are unchanged.
 
 The [private lab script](server-lab.sh) uses the DO, BASE and GRUB_PC_DIR
 fixtures described above, a populated offline Cargo registry, Rust 1.99.1,

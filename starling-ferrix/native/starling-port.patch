@@ -24,3 +24,204 @@
          PathBuf::from(format!("/var/lib/mumble/{plugin_name}"))
      }
  }
+--- a/crates/gateway/src/listener.rs
++++ b/crates/gateway/src/listener.rs
+@@ -493,13 +493,12 @@
+         let mut tasks = settings.watch(&[scope]);
+
+         tasks.push(tokio::spawn(async move {
+-            /// How often the published numbers are re-read. The subscription
+-            /// keeps the snapshot current; this only moves it into the atomics,
+-            /// so it is a poll of local memory rather than of the network.
+-            const TICK: std::time::Duration = std::time::Duration::from_millis(500);
++            // Subscribe before the first read. A store racing the read
++            // leaves a pending change, and the cache holds the newest value.
++            let mut stored = settings.stores();
++            stored.mark_changed();
+             let mut last = None;
+-            loop {
+-                tokio::time::sleep(TICK).await;
++            while stored.changed().await.is_ok() {
+                 let snapshot = settings.get(scope);
+                 // **Only once an operator has configured this server.**
+                 //
+--- a/crates/runtime/src/log/logger.rs
++++ b/crates/runtime/src/log/logger.rs
+@@ -257,7 +257,14 @@
+     /// Serve the queue until stopped, then drain what is left.
+     fn run(mut self, rx: &Receiver<Message>) {
+         loop {
+-            match rx.recv_timeout(FLUSH_INTERVAL) {
++            // An empty sink has no flush deadline. A write, explicit
++            // flush, stop or sender disconnect still wakes this thread.
++            let message = if self.unflushed {
++                rx.recv_timeout(FLUSH_INTERVAL)
++            } else {
++                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
++            };
++            match message {
+                 Ok(Message::Write(event)) => {
+                     self.report_drops();
+                     self.emit(&event);
+--- a/crates/runtime/src/settings.rs
++++ b/crates/runtime/src/settings.rs
+@@ -189,6 +189,8 @@
+     logger: Option<crate::log::Logger>,
+     /// The scope of every snapshot that differed from the one it replaced.
+     changed: tokio::sync::broadcast::Sender<u32>,
++    // Version-only writes also matter to consumers of the first operator write.
++    stored: tokio::sync::watch::Sender<()>,
+ }
+
+ impl Settings {
+@@ -201,7 +203,13 @@
+             cache: Arc::new(RwLock::new(HashMap::new())),
+             logger: None,
+             changed,
++            stored: tokio::sync::watch::channel(()).0,
+         }
++    }
++
++    /// Subscribe before reading the cache. Multiple stores may coalesce.
++    pub fn stores(&self) -> tokio::sync::watch::Receiver<()> {
++        self.stored.subscribe()
+     }
+
+     /// The scopes whose settings change from here on.
+@@ -364,6 +372,7 @@
+             let _ = cache.insert(scope, snapshot);
+             differs
+         });
++        self.stored.send_replace(());
+         if differs {
+             // Nobody listening is the ordinary case, not an error.
+             let _ = self.changed.send(scope);
+@@ -569,8 +578,11 @@
+         // nothing an operator can see must not wake every subscriber.
+         let settings = settings();
+         let mut changes = settings.changes();
++        let mut stores = settings.stores();
+
+         settings.store(defaults(1));
++        assert_eq!(stores.has_changed().ok(), Some(true));
++        drop(stores.borrow_and_update());
+         assert_eq!(
+             changes.try_recv().ok(),
+             Some(1),
+@@ -582,6 +594,8 @@
+             ..defaults(1)
+         });
+         assert!(changes.try_recv().is_err(), "only the version moved");
++        assert_eq!(stores.has_changed().ok(), Some(true));
++        assert_eq!(settings.get(1).version, 7);
+
+         settings.store(Snapshot {
+             version: 8,
+--- a/crates/services/metadata/src/lib.rs
++++ b/crates/services/metadata/src/lib.rs
+@@ -2223,6 +2223,7 @@
+             let scopes = scopes.clone();
+             async move {
+                 loop {
++                    service.trees.wait_for_expiry(&scopes).await;
+                     tokio::time::sleep(TICK).await;
+                     service.sweep_all(&scopes);
+                 }
+--- a/crates/services/metadata/src/tree_actor.rs
++++ b/crates/services/metadata/src/tree_actor.rs
+@@ -224,6 +224,7 @@
+ /// Every server instance's tree.
+ #[derive(Debug, Clone, Default)]
+ pub struct Trees {
++    expiry: Arc<tokio::sync::Notify>,
+     inner: Arc<Mutex<HashMap<u32, TreeState>>>,
+     /// Where each mutation's writes go, once [`Self::journal`] has been asked.
+     ///
+@@ -297,6 +298,23 @@
+         Self {
+             inner: Arc::new(Mutex::new(inner)),
+             journal: Arc::default(),
++            expiry: Arc::default(),
++        }
++    }
++
++    /// One sweeper owns this permit. A store between checking the
++    /// tree and parking leaves a permit for the next iteration.
++    pub(crate) async fn wait_for_expiry(&self, scopes: &[u32]) {
++        loop {
++            let needed = self.inner.lock().map_or(true, |trees| {
++                scopes.iter().filter_map(|scope| trees.get(scope)).any(|state| {
++                    state.channels.values().any(|c| c.id != 0 && c.expiry_duration_s != 0)
++                })
++            });
++            if needed {
++                return;
++            }
++            self.expiry.notified().await;
+         }
+     }
+
+@@ -374,6 +392,9 @@
+                 channel.name = state.root_name.clone();
+             }
+             state.next_id = state.next_id.max(channel.id + 1);
++            if channel.expiry_duration_s != 0 {
++                self.expiry.notify_one();
++            }
+             let _ = state.channels.insert(channel.id, channel);
+         }
+         for row in links {
+@@ -585,6 +606,9 @@
+             }
+             if how.temporary {
+                 channel.flags |= FLAG_TEMPORARY;
++            }
++            if channel.expiry_duration_s != 0 {
++                self.expiry.notify_one();
+             }
+             let _ = state.channels.insert(channel.id, channel.clone());
+             touch(state, channel.id);
+@@ -680,6 +704,9 @@
+                     }
+                     other => tracing::warn!(field = other, "ignoring an unknown channel field"),
+                 }
++            }
++            if channel.expiry_duration_s != 0 {
++                self.expiry.notify_one();
+             }
+             let updated = channel.clone();
+             touch(state, id);
+@@ -1414,6 +1441,33 @@
+         Trees::new(&[(1, "Starling".to_owned())])
+     }
+
++    #[tokio::test]
++    async fn sweep_parks_until_a_channel_can_expire() {
++        let trees = trees();
++        let scopes = [1];
++        let wait = trees.wait_for_expiry(&scopes);
++        tokio::pin!(wait);
++        tokio::select! {
++            biased;
++            () = &mut wait => panic!("empty tree scheduled a sweep"),
++            () = tokio::task::yield_now() => {}
++        }
++        let _ = trees.create(1, Some(Channel {
++            name: "Expiring".to_owned(),
++            parent: Some(0),
++            expiry_mode: EXPIRY_ABSOLUTE,
++            expiry_duration_s: 1,
++            ..Channel::default()
++        }), Creation::default());
++        tokio::time::timeout(std::time::Duration::from_secs(1), wait).await.expect("wake");
++        assert_eq!(trees.reap_expired(1, u64::MAX).channels.len(), 1);
++        tokio::select! {
++            biased;
++            () = trees.wait_for_expiry(&scopes) => panic!("sweeper did not park again"),
++            () = tokio::task::yield_now() => {}
++        }
++    }
++
+     #[test]
+     fn each_instance_names_its_root_after_its_own_server() {
+         // One name for the whole deployment would have called instance 2's root
