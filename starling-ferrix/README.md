@@ -1,5 +1,10 @@
 # Starling 0.2.22 on Ferrix Max
 
+The opt-in `starling-ferrix` package installs the Max build kit under
+`/usr/share/starling-ferrix`. Run its scripts on a Linux build host.
+The separate `starling` package built by `build-max.sh` contains the
+server and BusyBox for the dedicated guest.
+
 For the separate combined **Linux-ABI-off** guest and Ferrgate image,
 see [the native lab](native/README.md). The Max instructions below run
 the upstream all-in-one executable and require the Linux ABI.

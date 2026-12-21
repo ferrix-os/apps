@@ -1,0 +1,24 @@
+# The lab kit carries the recipe for a dedicated guest. build-max.sh
+# stages max/app.toml separately as "starling" with the supplied binaries.
+[package]
+name = "starling-ferrix"
+version = "0.2.22"
+description = "Starling Max guest build kit for Ferrix"
+license = "MIT"
+abi = "linux"
+arches = ["x86_64"]
+depends = []
+
+[[package.files]]
+from = "starling-ferrix"
+to = "usr/share/starling-ferrix"
+tree = true
+
+[build]
+kind = "script"
+
+[image]
+default = false
+
+[check]
+host-tests = false
