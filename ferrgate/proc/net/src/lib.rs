@@ -170,6 +170,34 @@ impl Connection {
     }
 }
 
+/// How long a connection must have been quiet before it may give its place to
+/// a new client. One that was just accepted, or is waiting for its client's
+/// half of a handshake, looks idle for a round trip or two.
+pub const SETTLE: Millis = 2_000;
+/// How long a new client waits for a place before it is refused.
+pub const WAIT: Millis = 5_000;
+
+/// A connection the stack made that has no place yet.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    socket: SocketId,
+    listener: usize,
+    peer: ferrgate_proto::Endpoint,
+    local: ferrgate_proto::Endpoint,
+    since: Millis,
+}
+
+/// Whether there is a place for a new client.
+enum Place {
+    Free,
+    /// If this connection, quiet long enough, is closed.
+    Instead(u32),
+    /// Not before then, unless a connection ends.
+    At(Millis),
+    /// Every connection it could take has a request in flight.
+    Busy,
+}
+
 /// The listener index of an outbound connection.
 const OUTBOUND: usize = usize::MAX;
 
@@ -183,6 +211,9 @@ pub struct Net {
     /// Sources that may receive replies on the QUIC link.
     peers: quic::Peers,
     connections: BTreeMap<u32, Connection>,
+    /// New clients without a place, the oldest first: at most a listener's
+    /// backlog, and its cap per address, of each.
+    waiting: Vec<Waiting>,
     next: u32,
     uplink: Option<u32>,
     /// The latest time the stack was given.
@@ -190,7 +221,7 @@ pub struct Net {
     /// Connections closed to admit a new client at a cap, for the process
     /// to tell their peers.
     reclaimed: Vec<u32>,
-    /// New connections refused because every place was busy.
+    /// New connections refused because no place came free in time.
     refused: u64,
 }
 
@@ -263,6 +294,7 @@ impl Net {
             listening,
             peers: quic::Peers::default(),
             connections: BTreeMap::new(),
+            waiting: Vec::new(),
             next: 1,
             uplink: None,
             clock: 0,
@@ -334,6 +366,9 @@ impl Net {
         for connection in connections.values() {
             self.stack.close(connection.socket);
         }
+        for waiting in core::mem::take(&mut self.waiting) {
+            self.stack.close(waiting.socket);
+        }
         for slot in &mut self.listening {
             if let Some(socket) = slot.take() {
                 self.stack.close(socket);
@@ -380,10 +415,18 @@ impl Net {
         self.stack.poll_transmit_into(now, reserve)
     }
 
-    /// When the stack next needs [`Net::on_timer`].
+    /// When [`Net::on_timer`] and then [`Net::accept`] are next needed.
     #[must_use]
     pub fn poll_at(&self) -> Option<Millis> {
-        self.stack.poll_at()
+        let waiting = self.waiting.iter().map(|waiting| {
+            let place = match self.place(waiting.listener, &waiting.peer.address) {
+                Place::Free | Place::Instead(_) => self.clock,
+                Place::At(at) => at,
+                Place::Busy => Millis::MAX,
+            };
+            place.min(waiting.since.saturating_add(WAIT))
+        });
+        waiting.chain(self.stack.poll_at()).min()
     }
 
     /// Let the clock reach `now`.
@@ -409,9 +452,106 @@ impl Net {
         (all, from)
     }
 
-    /// The next connection a listener accepted within its limits, if any;
-    /// those past a limit are closed at once.
+    /// Where a new client of listener `at` from `address` would go. At the
+    /// cap per address only a connection from there can give way; at the
+    /// listener's, the one quiet the longest. One mid-request never does.
+    fn place(&self, at: usize, address: &[u8; 16]) -> Place {
+        let Some(listener) = self.plan.listeners.get(at) else {
+            return Place::Busy;
+        };
+        let (all, from) = self.counts(at, address);
+        let own = from >= listener.max_per_address;
+        if !own && all < listener.max_connections {
+            return Place::Free;
+        }
+        self.connections
+            .iter()
+            .filter(|(_, record)| {
+                record.listener == at && !record.busy() && (!own || record.address == *address)
+            })
+            .min_by_key(|(_, record)| record.active)
+            .map_or(Place::Busy, |(&id, record)| {
+                let settled = record.active.saturating_add(SETTLE);
+                if settled <= self.clock {
+                    Place::Instead(id)
+                } else {
+                    Place::At(settled)
+                }
+            })
+    }
+
+    /// Give `new` its place, if there is one.
+    fn admit(&mut self, new: Waiting) -> Option<Accepted> {
+        match self.place(new.listener, &new.peer.address) {
+            Place::Free => {}
+            Place::Instead(id) => {
+                self.close(id);
+                self.reclaimed.push(id);
+            }
+            Place::At(_) | Place::Busy => return None,
+        }
+        // Each HTTP write may finish a response. Avoid holding its
+        // short final segment behind the peer's delayed ACK.
+        if let Some(ferrix_net::Socket::Stream(stream)) = self.stack.socket_mut(new.socket) {
+            stream.connection.set_no_delay(true);
+        }
+        let connection = self.next;
+        self.next = self.next.wrapping_add(1).max(1);
+        self.connections.insert(
+            connection,
+            Connection {
+                socket: new.socket,
+                listener: new.listener,
+                address: new.peer.address,
+                connecting: false,
+                active: self.clock,
+                last_in: self.clock,
+                last_out: self.clock,
+            },
+        );
+        Some(Accepted {
+            connection,
+            listener: u16::try_from(new.listener).unwrap_or(u16::MAX),
+            peer: new.peer,
+            local: new.local,
+        })
+    }
+
+    /// Refuse a new client: counted for the log.
+    fn refuse(&mut self, socket: SocketId) {
+        self.refused = self.refused.saturating_add(1);
+        self.stack.close(socket);
+    }
+
+    /// Whether `new` may wait: its listener's backlog, and its address's cap,
+    /// bound how many do.
+    fn may_wait(&self, new: &Waiting, listener: &Listener) -> bool {
+        let there = self
+            .waiting
+            .iter()
+            .filter(|other| other.listener == new.listener);
+        let from = there
+            .clone()
+            .filter(|other| other.peer.address == new.peer.address);
+        there.count() < listener.backlog && from.count() < listener.max_per_address
+    }
+
+    /// The next connection a listener accepted within its limits, if any.
+    /// One past a limit waits up to [`WAIT`] for a place, then is refused.
     pub fn accept(&mut self) -> Option<Accepted> {
+        let mut index = 0;
+        while let Some(&waiting) = self.waiting.get(index) {
+            if let Some(accepted) = self.admit(waiting) {
+                self.waiting.remove(index);
+                return Some(accepted);
+            }
+            if waiting.since.saturating_add(WAIT) <= self.clock {
+                self.waiting.remove(index);
+                self.refuse(waiting.socket);
+            } else {
+                index = index.saturating_add(1);
+            }
+        }
         for at in 0..self.listening.len() {
             let Some(Some(listening)) = self.listening.get(at).copied() else {
                 continue;
@@ -428,42 +568,21 @@ impl Net {
                     self.stack.close(socket);
                     continue;
                 };
-                let peer = endpoint(remote);
-                let (all, from) = self.counts(at, &peer.address);
-                let full = all >= listener.max_connections;
-                if (full || from >= listener.max_per_address)
-                    && !self.reclaim(at, (!full).then_some(peer.address))
-                {
-                    // Every place is busy: refused, and counted for the log.
-                    self.refused = self.refused.saturating_add(1);
-                    self.stack.close(socket);
-                    continue;
-                }
-                // Each HTTP write may finish a response. Avoid holding its
-                // short final segment behind the peer's delayed ACK.
-                if let Some(ferrix_net::Socket::Stream(stream)) = self.stack.socket_mut(socket) {
-                    stream.connection.set_no_delay(true);
-                }
-                let connection = self.next;
-                self.next = self.next.wrapping_add(1).max(1);
-                self.connections.insert(
-                    connection,
-                    Connection {
-                        socket,
-                        listener: at,
-                        address: peer.address,
-                        connecting: false,
-                        active: self.clock,
-                        last_in: self.clock,
-                        last_out: self.clock,
-                    },
-                );
-                return Some(Accepted {
-                    connection,
-                    listener: u16::try_from(at).unwrap_or(u16::MAX),
-                    peer,
+                let new = Waiting {
+                    socket,
+                    listener: at,
+                    peer: endpoint(remote),
                     local: endpoint(local),
-                });
+                    since: self.clock,
+                };
+                if let Some(accepted) = self.admit(new) {
+                    return Some(accepted);
+                }
+                if self.may_wait(&new, &listener) {
+                    self.waiting.push(new);
+                } else {
+                    self.refuse(socket);
+                }
             }
         }
         None
@@ -659,35 +778,12 @@ impl Net {
         quiet
     }
 
-    /// Close the oldest idle connection (no request in flight) of listener
-    /// `at`, from `address` when the per-address cap is the full one, to
-    /// admit a new client: whether one was. A connection mid-request is
-    /// never taken.
-    fn reclaim(&mut self, at: usize, address: Option<[u8; 16]>) -> bool {
-        let oldest = self
-            .connections
-            .iter()
-            .filter(|(_, record)| {
-                record.listener == at
-                    && !record.busy()
-                    && address.is_none_or(|address| record.address == address)
-            })
-            .min_by_key(|(_, record)| record.last_in.max(record.last_out))
-            .map(|(&id, _)| id);
-        let Some(id) = oldest else {
-            return false;
-        };
-        self.close(id);
-        self.reclaimed.push(id);
-        true
-    }
-
     /// The connections closed to admit new clients since last asked.
     pub fn reclaimed(&mut self) -> Vec<u32> {
         core::mem::take(&mut self.reclaimed)
     }
 
-    /// How many new connections were refused, every place busy.
+    /// How many new connections were refused, no place free in time.
     #[must_use]
     pub const fn refused(&self) -> u64 {
         self.refused

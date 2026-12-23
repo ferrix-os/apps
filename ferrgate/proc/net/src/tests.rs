@@ -289,6 +289,7 @@ fn idle_connections_at_a_cap_give_way_to_a_new_client() {
     let second = world.connect(80);
     world.settle();
     assert_eq!(world.net.open(), 2);
+    world.now += SETTLE;
     let third = world.connect(80);
     world
         .client
@@ -327,6 +328,9 @@ fn busy_connections_at_a_cap_refuse_a_new_client() {
         .ok();
     world.settle();
     assert!(world.drain(third).is_empty(), "no place for it");
+    assert_eq!(world.net.refused(), 0, "it waits first");
+    world.now += WAIT;
+    world.settle();
     assert_eq!(world.net.refused(), 1);
     // The busy ones are not taken: they finish and are answered.
     for socket in [first, second] {
@@ -340,6 +344,66 @@ fn busy_connections_at_a_cap_refuse_a_new_client() {
                 .starts_with("HTTP/1.1 200 OK")
         );
     }
+}
+
+#[test]
+fn a_connection_awaiting_its_client_is_not_closed_for_a_new_one() {
+    // A TLS server that has answered the hello waits a round trip for the
+    // client's half. It spoke last, so it once looked idle, and more than a
+    // cap's worth of parallel handshakes from one address reset each other.
+    let mut world = World::new();
+    let first = world.connect(80);
+    let _second = world.connect(80);
+    let id = *world.http.keys().next().unwrap();
+    assert_eq!(world.net.write(id, b"hello", world.now), Some(5));
+    world.settle();
+    let third = world.connect(80);
+    world
+        .client
+        .send(third, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
+        .unwrap();
+    world.settle();
+    assert!(world.net.reclaimed().is_empty());
+    assert_eq!((world.net.open(), world.net.refused()), (2, 0));
+    assert_eq!(world.drain(first), b"hello");
+    assert!(world.drain(third).is_empty(), "it waits");
+    // One ends, and the third has its place at once.
+    world.client.close(first);
+    world.settle();
+    assert!(world.drain(third).starts_with(b"HTTP/1.1 200 OK"));
+    assert_eq!((world.net.open(), world.net.refused()), (2, 0));
+}
+
+#[test]
+fn a_waiting_client_takes_a_place_once_one_has_been_quiet() {
+    let mut world = World::new();
+    let _first = world.connect(80);
+    let _second = world.connect(80);
+    let third = world.connect(80);
+    world
+        .client
+        .send(third, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n", None, world.now)
+        .unwrap();
+    world.settle();
+    let at = world.net.poll_at().unwrap();
+    assert!(at > world.now && at <= world.now + SETTLE, "{at}");
+    world.now = at;
+    world.net.on_timer(at);
+    world.settle();
+    assert_eq!(world.net.reclaimed().len(), 1);
+    assert!(world.drain(third).starts_with(b"HTTP/1.1 200 OK"));
+}
+
+#[test]
+fn no_more_wait_than_the_cap_per_address() {
+    let mut world = World::new();
+    let all: Vec<SocketId> = (0..5).map(|_| world.connect(80)).collect();
+    world.settle();
+    assert_eq!((world.net.open(), world.net.refused()), (2, 1));
+    // Nobody waits past a lease that ended.
+    world.net.lease_gone();
+    assert!(world.net.waiting.is_empty());
+    drop(all);
 }
 
 #[test]
@@ -359,6 +423,7 @@ fn connections_left_open_from_one_address_are_freed_when_idle_and_a_good_client_
     let left: Vec<SocketId> = (0..16).map(|_| world.connect(80)).collect();
     world.settle();
     assert_eq!(world.net.open(), 16);
+    world.now += SETTLE;
     // The seventeenth, a good client, is served at once: the oldest idle
     // connection gives way.
     let good = world.connect(80);

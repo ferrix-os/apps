@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 use alloc::{format, string::String, vec, vec::Vec, sync::Arc};
-use core::time::Duration;
+use core::{sync::atomic::{AtomicU64,Ordering},time::Duration};
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use ferrgate_crypto::Random;
 use rand_chacha::{ChaCha20Rng,rand_core::SeedableRng};
@@ -28,10 +28,18 @@ pub trait Network{
  fn clock(&self)->u64;
  fn random(&self)->&'static dyn Random;
 }
+/// The wall clock certificates are judged by, set before each use.
 #[derive(Debug)]
-struct Clock(u64);
+struct Clock(AtomicU64);
+impl Clock{
+ fn set(&self,now:u64)->Res<()>{
+ if now<1796083200{return Err(10)}
+ self.0.store(now,Ordering::Relaxed);
+ Ok(())
+ }
+}
 impl rustls::time_provider::TimeProvider for Clock{
- fn current_time(&self)->Option<UnixTime>{Some(UnixTime::since_unix_epoch(Duration::from_secs(self.0)))}
+ fn current_time(&self)->Option<UnixTime>{Some(UnixTime::since_unix_epoch(Duration::from_secs(self.0.load(Ordering::Relaxed))))}
 }
 #[derive(Debug)]
 struct Verify(bool);
@@ -46,10 +54,12 @@ impl SignatureVerificationAlgorithm for Verify{
  else{key.verify(Pkcs1v15Sign::new::<Sha256>(),&hash,s)}.map_err(|_|InvalidSignature)
  }
 }
-pub struct Client(Arc<ClientConfig>);
+pub struct Client(Arc<ClientConfig>,Arc<Clock>);
 impl Client{
+ /// Make one and keep it: the provider's tables are leaked, once a call.
  pub fn new(rng:&'static dyn Random,now:u64)->Res<Self>{
- if now<1796083200{return Err(10)}
+ let clock=Arc::new(Clock(AtomicU64::new(0)));
+ clock.set(now)?;
  let mut p=ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER,rng);
  p.signature_verification_algorithms=WebPkiSupportedAlgorithms{
  all:&[&Verify(false),&Verify(true)],
@@ -57,13 +67,15 @@ impl Client{
            (SignatureScheme::RSA_PKCS1_SHA256,&[&Verify(false)])]};
  let mut roots=RootCertStore::empty();
  roots.add(include_bytes!("root.der").to_vec().into()).map_err(|_|11u16)?;
- let mut cfg=ClientConfig::builder_with_details(Arc::new(p),Arc::new(Clock(now)))
+ let mut cfg=ClientConfig::builder_with_details(Arc::new(p),clock.clone())
  .with_protocol_versions(&[&rustls::version::TLS13]).map_err(|_|12u16)?
  .with_root_certificates(roots).with_no_client_auth();
  cfg.resumption=rustls::client::Resumption::disabled();
  cfg.alpn_protocols=vec![b"http/1.1".to_vec()];
- Ok(Self(Arc::new(cfg)))
+ Ok(Self(Arc::new(cfg),clock))
  }
+ /// Judge certificates by `now` from here on.
+ pub fn set_time(&self,now:u64)->Res<()>{self.1.set(now)}
  pub fn exchange(&self,stream:&mut impl Stream,host:&'static str,request:&[u8])->Res<Z<Vec<u8>>>{
  let mut conn=UnbufferedClientConnection::new(self.0.clone(),host.try_into().map_err(|_|13u16)?).map_err(|_|14u16)?;
  let mut input=Z::new(vec![0u8;32768]);

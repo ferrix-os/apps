@@ -7,6 +7,8 @@ struct State {
     wire: &'static Wire,
     mac: [u8; 6],
     session: Option<Session>,
+    /// One for the process: each one made leaks its provider's tables.
+    client: Option<Client>,
     queued: VecDeque<Vec<u8>>,
     attempt: usize,
     window: u64,
@@ -25,6 +27,7 @@ impl Driver {
             wire,
             mac,
             session: None,
+            client: None,
             queued: VecDeque::new(),
             attempt: 0,
             window: 0,
@@ -93,14 +96,20 @@ impl State {
             queued: &mut self.queued,
         };
         let clock = boot.clock();
-        let client = Client::new(&RANDOM, clock)?;
+        let client = match &mut self.client {
+            Some(client) => {
+                client.set_time(clock)?;
+                client
+            }
+            none => none.insert(Client::new(&RANDOM, clock)?),
+        };
         if !self.session.as_ref().is_some_and(|s| s.fresh(clock)) {
-            self.session = Some(federate(&mut boot, &client, |_| {})?);
+            self.session = Some(federate(&mut boot, client, |_| {})?);
         }
         self.session
             .as_mut()
             .ok_or(87u16)?
-            .sign_server(&mut boot, &client, slot, hash)
+            .sign_server(&mut boot, client, slot, hash)
     }
 }
 impl KeyChannel for Driver {
