@@ -24,8 +24,8 @@ fn dest(host:&str,attempt:usize)->Res<Endpoint>{
  }
 }
 struct Boot<'a>{wire:&'a Wire,net:Net,packets:Batch,attempt:usize}
-struct Tcp<'b,'a>{boot:&'b mut Boot<'a>,id:u32,end:u64}
-impl Drop for Tcp<'_, '_>{fn drop(&mut self){self.boot.net.close(self.id)}}
+struct Tcp<'b,'a>{boot:&'b mut Boot<'a>,id:u32,end:u64,keep:bool}
+impl Drop for Tcp<'_, '_>{fn drop(&mut self){if !self.keep{self.boot.net.close(self.id)}}}
 fn ms()->u64{now()/1_000_000}
 impl Boot<'_>{
  fn pump(&mut self,end:u64)->Res<()>{
@@ -80,7 +80,7 @@ impl<'a> Network for Boot<'a>{
  self.pump(end)?;
  if let Some((i,ready))=self.net.connected(){
  if i!=id||ready.is_none(){return Err(78)}
- return Ok(Tcp{boot:self,id,end:ms()+14000})
+ return Ok(Tcp{boot:self,id,end:ms()+14000,keep:false})
  }
  idle(self.wire,2_000_000)
  }

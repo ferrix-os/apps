@@ -26,6 +26,19 @@ s=s[:a]+s[c:d]+'''    let driver=vault_net::Driver::new(link,mac);
 s=s.replace('voice::Voice::attach(Wire::from_owned(owned))','voice::Voice::attach(Wire::from_owned(owned),driver.clone())')
 s=s.replace('        let mut received = 0;', '        driver.drain(&mut net,t);\n        let mut received = 0;')
 s=s.replace('TLS-RESUMED demo.ferrix-os.org:443','TLS-READY demo.ferrix-os.org:443')
+def once(old,new):
+    global s
+    assert s.count(old)==1,old
+    s=s.replace(old,new)
+# The kept KMS connection's frames go to its own stack.
+once('                        net.frame_in(frame, t);','                        if !driver.takes(frame, t) {\n                            net.frame_in(frame, t);\n                        }')
+once('            .min(live.deadline())','            .min(live.deadline())\n            .min(driver.deadline())\n            .min(held)')
+# A hello past the signing budget waits for the next second, unread.
+once('        clients.retain(|&id, c| {\n','        let mut held = u64::MAX;\n        clients.retain(|&id, c| {\n')
+once('            let tls_failed = |c: &Client| {','            if negotiating && !c.signed && t < c.deadline && let Some(at) = driver.spent() {\n                held = at;\n                return true;\n            }\n            let tls_failed = |c: &Client| {')
+once('            let keep = c.step(&mut net, id, &site, &public, t, &date);','            let asked = driver.asked();\n            let keep = c.step(&mut net, id, &site, &public, t, &date);\n            c.signed |= driver.asked() != asked;')
+once('struct Client {\n','struct Client {\n    signed: bool,\n')
+once('        Self {\n            h2: None,','        Self {\n            signed: false,\n            h2: None,')
 assert 'driver.drain' in s and 'driver.clone())' in s
 p.write_text(s)
 p=b/'src/voice.rs'
@@ -44,10 +57,7 @@ s=(w/'vault-net.rs').read_text().split('pub fn activate')[0]
 s=s.replace('VAULT','KMS').replace('KMS,META,retrieve','META').replace('format,vec','vec')
 s=s.replace('KMS=>Ok(endpoint([130,61,[2,0,4][attempt%3], if attempt%3==0{224}else{226}],443)),','KMS=>{let [a,b]=[[2,237],[4,163],[0,234]][attempt%3];Ok(endpoint([130,61,a,b],443))},')
 s=s.replace('packets:Batch,attempt:usize','packets:Batch,attempt:usize,queued:&\'a mut VecDeque<Vec<u8>>')
-s=s.replace('self.net.frame_in(f,t)','''let ip=f.get(26..30);
- let internal=f.get(12..14)==Some(&[8,0]) && f.get(23)==Some(&6)
-    && [META,AUTH,KMS].iter().any(|h|dest(h,self.attempt).is_ok_and(|d|ip==Some(&d.address[..4]) && f.get(34..36)==Some(&d.port.to_be_bytes())));
- if internal || f.get(12..14)==Some(&[8,6]) {self.net.frame_in(f,t)}
+s=s.replace('self.net.frame_in(f,t)','''if internal(f,self.attempt) || f.get(12..14)==Some(&[8,6]) {self.net.frame_in(f,t)}
  else if self.queued.len()<256 {self.queued.push_back(f.to_vec())}''')
 assert '237' in s and 'self.queued.push' in s
 (b/'src/vault_net.rs').write_text(s+'\n'+(w/'hsm-driver.rs').read_text())

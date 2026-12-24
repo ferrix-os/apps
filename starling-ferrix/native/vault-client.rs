@@ -76,16 +76,36 @@ impl Client{
  }
  /// Judge certificates by `now` from here on.
  pub fn set_time(&self,now:u64)->Res<()>{self.1.set(now)}
+ /// A connection of its own for one request.
  pub fn exchange(&self,stream:&mut impl Stream,host:&'static str,request:&[u8])->Res<Z<Vec<u8>>>{
- let mut conn=UnbufferedClientConnection::new(self.0.clone(),host.try_into().map_err(|_|13u16)?).map_err(|_|14u16)?;
- let mut input=Z::new(vec![0u8;32768]);
+ self.link(host)?.request(stream,request)
+ }
+ /// The TLS side of a connection to `host`, which the first request opens.
+ pub fn link(&self,host:&'static str)->Res<Link>{
+ let conn=UnbufferedClientConnection::new(self.0.clone(),host.try_into().map_err(|_|13u16)?).map_err(|_|14u16)?;
+ Ok(Link{conn,input:Z::new(vec![0u8;32768]),n:0,open:false})
+ }
+}
+/// One TLS connection, for one request at a time over the same stream.
+pub struct Link{
+ conn:UnbufferedClientConnection,
+ input:Z<Vec<u8>>,
+ n:usize,
+ open:bool,
+}
+impl Link{
+ /// Whether the last reply left it usable for another request.
+ pub fn is_open(&self)->bool{self.open}
+ pub fn request(&mut self,stream:&mut impl Stream,request:&[u8])->Res<Z<Vec<u8>>>{
+ self.open=false;
  let mut output=Z::new(vec![0u8;32768]);
  let mut response=Z::new(Vec::new());
- let (mut n,mut sent)=(0usize,false);
+ let mut sent=false;
  for _ in 0..1024{
- let state=conn.process_tls_records(&mut input[..n]);
+ let state=self.conn.process_tls_records(&mut self.input[..self.n]);
  let mut discard=state.discard;
  let mut more=false;
+ let mut answer=None;
  match state.state.map_err(|_|15u16)?{
  State::EncodeTlsData(mut t)=>{let count=t.encode(&mut output).map_err(|_|16u16)?;stream.send(&output[..count])?;}
  State::TransmitTlsData(t)=>t.done(),
@@ -95,23 +115,33 @@ impl Client{
  stream.send(&output[..count])?;sent=true;
  }
  State::WriteTraffic(_)=>more=true,
+ // Bytes nobody asked for are not this request's reply.
+ State::ReadTraffic(_) if !sent=>return Err(18),
  State::ReadTraffic(mut t)=>{
  while let Some(record)=t.next_record(){
  let r=record.map_err(|_|18u16)?;discard+=r.discard;
  if response.len()+r.payload.len()>MAX{return Err(19)}
  response.extend_from_slice(r.payload);
  }
- if let Some(body)=parse(&response)?{return Ok(body)}
+ answer=parse(&response)?;
  }
  _=>return Err(20)
  }
- if discard>n{return Err(21)}
- input.copy_within(discard..n,0);n-=discard;
- if more{if n==input.len(){return Err(22)}
- let count=stream.recv(&mut input[n..])?;if count==0{return Err(23)}n+=count}
+ if discard>self.n{return Err(21)}
+ self.input.copy_within(discard..self.n,0);self.n-=discard;
+ if let Some(body)=answer{self.open=persistent(&response);return Ok(body)}
+ if more{if self.n==self.input.len(){return Err(22)}
+ let count=stream.recv(&mut self.input[self.n..])?;if count==0{return Err(23)}self.n+=count}
  }
  Err(24)
  }
+}
+/// Whether a complete reply lets the connection live on.
+fn persistent(data:&[u8])->bool{
+ let Some((head,_))=split(data,b"\r\n\r\n") else{return false};
+ let Ok(head)=core::str::from_utf8(head) else{return false};
+ head.starts_with("HTTP/1.1 ")&&!head.split("\r\n").skip(1).filter_map(|l|l.split_once(':'))
+ .any(|(name,value)|name.eq_ignore_ascii_case("connection")&&value.split(',').any(|v|v.trim().eq_ignore_ascii_case("close")))
 }
 fn split<'a>(data:&'a[u8],sep:&[u8])->Option<(&'a[u8],&'a[u8])>{
  let p=data.windows(sep.len()).position(|w|w==sep)?;

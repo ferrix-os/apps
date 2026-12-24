@@ -44,9 +44,13 @@ cache, target, toolchain and fixture Python environment as vault-build.sh.
 ## Operational limits
 
 A new full handshake requires a regional KMS round trip. Signing runs
-synchronously and temporarily queues up to 256 other frames. Each slot
-admits at most 16 signing attempts per one-second window. An outage or
-rate limit can reject new connections. The service uses fixed Frankfurt
+synchronously and temporarily queues up to 256 other frames. The KMS
+connection is kept for up to 50 seconds without use and 10 minutes in all,
+so a handshake soon after another does not pay for a new one; one that has
+died costs a second attempt, two seconds later at most. Each slot admits at
+most 16 signing attempts per one-second window. A web handshake past that
+waits for the next window, within its own 15 seconds; an HTTP/3 or voice
+handshake past it is rejected. An outage can reject new connections. The service uses fixed Frankfurt
 endpoint addresses and a pinned trust root. Check both when OCI changes
 addresses or certificate chains. KMS signing does not renew certificates.
 Keep the ACME account on the operator PC. Verify the new certificate's

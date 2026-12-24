@@ -37,7 +37,9 @@ fn main() {
             *b = u8::from_str_radix(&args[1][i * 2..i * 2 + 2], 16).unwrap();
         }
         for b in session
-            .sign_digest(&mut Os, &c, slot, &digest)
+            .sign_digest(Os.clock(), slot, &digest, |request| {
+                c.exchange(&mut Os.open(KMS)?, KMS, request)
+            })
             .expect("sign")
         {
             print!("{b:02x}")
