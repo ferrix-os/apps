@@ -211,6 +211,12 @@ estimates and the consultant's conditions (ledger 11563, 11576).
   the MVP `fg-http` waits for each proxied answer as it waits for `fg-files`, and `fg-proxy` closes
   each upstream connection after its request; a body on the proxied route is 413 until the channel
   carries one. The app test `proxy-https` runs eight units (`tests/proxy.rows.toml`).
+* 2026-12-24, live figures: a unit with a `facts-NAME` link says its own counts on it once a second
+  (`proc/unit`'s `facts`: its job's memory, how long it has run, its counters), and `fg-status`
+  (`proc/status-unit`) answers a proxied route with them as JSON, on `fg-http`'s `proxy` link in
+  `fg-proxy`'s place. It has no other link, and a unit without a `facts-` link says nothing.
+  `deploy/oci` uses it, and shows the third key holder beside the TPM's and the BIOS lab's: Oracle's
+  vault, asked for each signature by a unit with a `net` end of its own.
 * `Date` (RFC 9110 §6.6.1): an origin server without a clock it can trust to be reasonably accurate
   must not send `Date`. Until Ferrix's NS-11a a unit's realtime read was refused under `max`
   (d11f-https-2). Since it, `CLOCK_READ` 1 answers the kernel's wall clock in whole seconds: the

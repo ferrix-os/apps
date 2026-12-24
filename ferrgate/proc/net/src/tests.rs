@@ -42,6 +42,7 @@ fn plan() -> Plan {
         steered_udp: vec![],
         listeners: vec![listener(80)],
         upstreams: vec![upstream(8080)],
+        outbound: None,
     }
 }
 
@@ -603,6 +604,45 @@ fn an_outbound_connection_goes_to_a_plan_upstream_alone_and_carries_bytes() {
     };
     assert_eq!(&back[..length], b"HTTP/1.1 204 No Content\r\n\r\n");
     assert_eq!(net.read(id, &mut back), Read::Ended);
+}
+
+#[test]
+fn outbound_connections_leave_from_the_plans_range_and_stop_when_it_is_used_up() {
+    let mut ranged = plan();
+    ranged.outbound = Some((61_000, 61_002));
+    let mut net = Net::new(ranged, 7).unwrap();
+    net.lease(lease());
+    assert!(net.uplink(UPLINK));
+    let (mut up, link, _listening) = upstream_stack();
+    let mut now = 1;
+    let mut from = Vec::new();
+    for _ in 0..3 {
+        let id = net.connect(upstream(8080), now).unwrap();
+        pump(&mut net, &mut up, link, &mut now);
+        let (settled, local) = net.connected().expect("settled");
+        assert_eq!(settled, id);
+        from.push(local.expect("established").port);
+    }
+    from.sort_unstable();
+    assert_eq!(from, [61_000, 61_001, 61_002]);
+    assert_eq!(
+        net.connect(upstream(8080), now),
+        Err(ConnectError::Stack),
+        "a fourth has no port of its own"
+    );
+}
+
+#[test]
+fn new_upstreams_replace_the_plans() {
+    let mut net = Net::new(plan(), 8).unwrap();
+    net.lease(lease());
+    assert!(net.uplink(UPLINK));
+    net.set_upstreams(vec![upstream(8081)]);
+    assert_eq!(
+        net.connect(upstream(8080), 1),
+        Err(ConnectError::NotAnUpstream)
+    );
+    assert!(net.connect(upstream(8081), 1).is_ok());
 }
 
 #[test]

@@ -50,6 +50,7 @@ members = [
     "proc/proxy",
     "proc/tls-unit",
     "proc/proxy-unit",
+    "proc/status-unit",
     "tests/guest-glue",
     "tests/guest-tls",
     "tests/guest-proxy",

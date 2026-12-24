@@ -183,6 +183,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         readings: BTreeMap::new(),
         message: vec![0_u8; 65_536],
     };
+    let mut facts = unit.facts();
     loop {
         let moved = match state.turn(&site, proxy.as_ref(), &files, &remote) {
             Ok(moved) => moved,
@@ -191,6 +192,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 4;
             }
         };
+        facts.tell(&state.endpoint.replies());
         if !moved {
             // A peer that frees room in a full ring rings this bell too.
             let ceiling = CEILING;

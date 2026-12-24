@@ -88,6 +88,13 @@ from = "fg-proxy"
 to = "usr/lib/ferrgate/fg-proxy"
 mode = "755"
 
+# fg-status, the service's own live figures as JSON on a proxied route, in
+# fg-proxy's place; a deployment that shows them has it (deploy/oci).
+[[package.files]]
+from = "fg-status"
+to = "usr/lib/ferrgate/fg-status"
+mode = "755"
+
 # A test image's program, for the app test `serve`: a client unit in netd's
 # place on fg-net's wire. Never a deployment's.
 [[package.files]]
@@ -533,7 +540,7 @@ slot = "0"
 name = "browser"
 guest = "sleep 20"
 expect = ["fg-net: netd's lease:"]
-profiles = ["max"]
+profiles = ["max", "fast"]
 memory = "2048"
 timeout = "900"
 host = "tests/browser.sh"

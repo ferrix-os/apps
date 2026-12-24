@@ -1,0 +1,30 @@
+[package]
+name = "ferrgate-status-unit"
+description = "fg-status: a unit that answers the plan's proxied route with the service's own live figures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The lib target is the page's JSON and the answer, host-tested; the program
+# is native, a unit of the service in fg-proxy's place on fg-http's `proxy`
+# link, with the other units' `facts-` links.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-status"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrgate-http1.workspace = true
+ferrgate-proxy.workspace = true
+ferrgate-proxy-unit.workspace = true
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrix-rt = { path = "../../../../system/native/rt" }
+ferrgate-heap.workspace = true
+ferrgate-unit.workspace = true

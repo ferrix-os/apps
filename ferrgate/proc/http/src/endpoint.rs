@@ -45,6 +45,17 @@ struct Open {
     redirect: bool,
 }
 
+/// Take what `codec` has answered since last asked into `replies`.
+fn count(replies: &mut [u64; 2], codec: &mut Codec) {
+    let given = match codec {
+        Codec::Http1(http) => http.take_results(),
+        Codec::H2(http) => http.take_counts().0,
+    };
+    for (total, given) in replies.iter_mut().zip(given) {
+        *total = total.saturating_add(given);
+    }
+}
+
 /// `fg-http`'s connections, as the rings carry them.
 pub struct Endpoint {
     h2: Vec<bool>,
@@ -55,6 +66,8 @@ pub struct Endpoint {
     connections: BTreeMap<u32, Open>,
     /// Whether each listener, by the plan's index, redirects to https.
     redirects: Vec<bool>,
+    /// Replies given: below status 400, and from it.
+    replies: [u64; 2],
 }
 
 impl Endpoint {
@@ -69,6 +82,7 @@ impl Endpoint {
             now_ms: 0,
             connections: BTreeMap::new(),
             redirects: Vec::new(),
+            replies: [0; 2],
         }
     }
 
@@ -119,6 +133,13 @@ impl Endpoint {
             true
         });
         answer
+    }
+
+    /// Replies given by all connections so far: below status 400, and from
+    /// it. A proxied route's are its upstream's, and not counted.
+    #[must_use]
+    pub const fn replies(&self) -> [u64; 2] {
+        self.replies
     }
 
     /// How many connections are open.
@@ -228,6 +249,7 @@ impl Endpoint {
                     Codec::Http1(http) => http.receive(payload, &here, date, &mut out),
                     Codec::H2(http) => http.receive(payload, &here, date, self.now_ms, &mut out),
                 };
+                count(&mut self.replies, &mut open.http);
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer
                         .records
@@ -328,6 +350,7 @@ impl Endpoint {
         let mut out = Vec::new();
         let here = here(open, connection, site);
         let after = finish(&mut open.http, &here, &mut out);
+        count(&mut self.replies, &mut open.http);
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records

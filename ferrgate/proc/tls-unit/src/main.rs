@@ -121,6 +121,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     };
     let mut message = [0_u8; MOST];
     let mut said: u64 = 0;
+    let mut facts = unit.facts();
+    let mut settled = [0_u64; 2];
     loop {
         let mut moved = false;
         // Control first: an Accepted before its records.
@@ -162,7 +164,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             ring(&cipher);
             ring(&plain);
         }
-        log(&mut child, &mut said);
+        log(&mut child, &mut said, &mut settled);
+        facts.tell(&settled);
         if !moved {
             // A peer that frees room in a full ring rings this bell too.
             bell.wait(&[&cipher, &plain], now().saturating_add(CEILING));
@@ -186,8 +189,12 @@ fn tell(cipher: &Channel<Kernel>, plain: &Channel<Kernel>, out: &Out) {
 }
 
 /// Say what the stage's handshakes settled.
-fn log(child: &mut Child<TlsStage>, said: &mut u64) {
+fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 2]) {
     let stage = child.stage_mut();
+    let [done, refused] = settled;
+    let count = |some: usize| u64::try_from(some).unwrap_or(0);
+    *done = done.saturating_add(count(stage.handshakes.len()));
+    *refused = refused.saturating_add(count(stage.refused.len()));
     for handshake in stage.handshakes.drain(..) {
         // The first, then one in 64: the debug log refuses a process that
         // writes too fast.

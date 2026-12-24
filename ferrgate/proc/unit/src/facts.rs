@@ -1,0 +1,54 @@
+//! What a unit says of itself, once a second, to a unit that shows it
+//! (`fg-status`): counts, never a name, an address or a path. The message is
+//! `FACT`, then up to [`MOST_FACTS`] little-endian `u64`s: the memory its job
+//! holds, its job's limit, how long the unit has run in milliseconds, then its
+//! own counters in an order its reader knows.
+
+use alloc::vec::Vec;
+
+/// The most numbers in a message.
+pub const MOST_FACTS: usize = 16;
+/// The longest message.
+pub const FACTS_BYTES: usize = 4 + 8 * MOST_FACTS;
+/// Every sender's end is a link of this prefix, `facts-net` and so on.
+pub const FACTS_LINK: &str = "facts-";
+
+const MAGIC: [u8; 4] = *b"FACT";
+
+/// The message for `facts`, the ones past [`MOST_FACTS`] left out.
+#[must_use]
+pub fn encode_facts(facts: &[u64]) -> Vec<u8> {
+    let mut out = MAGIC.to_vec();
+    for fact in facts.iter().take(MOST_FACTS) {
+        out.extend_from_slice(&fact.to_le_bytes());
+    }
+    out
+}
+
+/// A message's numbers, or `None` for bytes that are not one.
+#[must_use]
+pub fn decode_facts(bytes: &[u8]) -> Option<Vec<u64>> {
+    let (numbers, rest) = bytes.strip_prefix(&MAGIC)?.as_chunks::<8>();
+    (rest.is_empty() && numbers.len() <= MOST_FACTS)
+        .then(|| numbers.iter().map(|one| u64::from_le_bytes(*one)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn facts_go_and_come_back_and_nothing_else_does() {
+        for facts in [&[][..], &[1, u64::MAX, 3], &[7; MOST_FACTS]] {
+            let message = encode_facts(facts);
+            assert!(message.len() <= FACTS_BYTES);
+            assert_eq!(decode_facts(&message).as_deref(), Some(facts));
+        }
+        let message = encode_facts(&[1, 2]);
+        assert_eq!(decode_facts(&message[..11]), None, "cut short");
+        assert_eq!(decode_facts(b"FACX"), None);
+        let mut long = encode_facts(&[0; MOST_FACTS]);
+        long.extend_from_slice(&[0; 8]);
+        assert_eq!(decode_facts(&long), None, "one too many");
+    }
+}

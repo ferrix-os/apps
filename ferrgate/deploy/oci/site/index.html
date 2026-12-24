@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live host · Ferrix</title>
+<link rel="icon" href="/assets/favicon.svg">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/status.css">
+<script defer src="/status.js"></script>
+</head>
+<body>
+<header><div class="shell"><a href="https://ferrix-os.org/" class="brand"><img src="/assets/logo-mark.svg" width="32" height="28" alt=""> Ferrix</a><a href="https://ferrix-os.org/">← Project home</a></div></header>
+<main class="shell">
+<div class="intro"><div><div class="label">FRANKFURT &nbsp; / &nbsp; Oracle Cloud</div><h1>Live host</h1></div>
+<span id="state" role="status">Connecting</span></div>
+<p class="summary">Ferrgate on Ferrix, <code>fast</code> profile &nbsp;·&nbsp; no Linux underneath &nbsp;·&nbsp; 1 GiB virtual machine</p>
+<noscript>Enable JavaScript to read the live counters.</noscript>
+<section class="cards" aria-label="Current measurements">
+<article><h2>Uptime</h2><strong id="up">—</strong><small>Since Ferrix started</small></article>
+<article><h2>Latency</h2><strong id="lat">—</strong><small>Your browser's round trip</small></article>
+<article><h2>Service memory</h2><strong id="mem">—</strong><small id="limit">All units of the web server</small></article>
+<article><h2>Vault signature</h2><strong id="millis">—</strong><small>Time the latest one took</small></article>
+</section>
+<section class="plot">
+<div><h2>Response time</h2><small id="period">Waiting for samples</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Latency of the latest successful requests in milliseconds">
+<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#ff7a2b" stop-opacity=".36"/><stop offset="1" stop-color="#ff7a2b" stop-opacity="0"/></linearGradient></defs>
+<path d="M0 10H720M0 55H720M0 100H720" stroke="#30363e" stroke-dasharray="4 5"/>
+<path id="area" fill="url(#fade)"/><path id="line" stroke="#ff873f" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
+</svg>
+<div><small id="peak">—</small><small>Now</small></div>
+</section>
+<div class="tables">
+<section><h2>Network</h2><dl>
+<dt>Received</dt><dd id="bytesIn">—</dd><dt>Sent</dt><dd id="bytesOut">—</dd>
+<dt>Frames in / out</dt><dd id="frames">—</dd>
+<dt>Open connections</dt><dd id="open">—</dd><dt>Connections refused</dt><dd id="refused">—</dd></dl></section>
+<section><h2>Requests</h2><dl>
+<dt>Answered · without these figures</dt><dd id="ok">—</dd><dt>Errors · 4xx–5xx</dt><dd id="errors">—</dd>
+<dt>TLS handshakes</dt><dd id="handshakes">—</dd><dt>Failed handshakes</dt><dd id="tlsFailed">—</dd></dl></section>
+</div>
+<section class="plot"><div><h2>Units of the web server</h2><small>One process each</small></div>
+<div class="scroll"><table><thead><tr><th>Unit</th><th>State</th><th>Uptime</th><th>Memory</th><th>Limit</th></tr></thead><tbody id="units"></tbody></table></div>
+<small>The web server is split up. The unit that reads the network has no key, and the one that holds the key's access cannot read a file. When a unit restarts, its counters start at zero.</small>
+</section>
+<section class="plot"><div><h2>Web key</h2><small>Oracle hardware security module</small></div><dl>
+<dt>Signatures made</dt><dd id="signed">—</dd><dt>Failed</dt><dd id="keysFailed">—</dd></dl>
+<p class="summary note">This site's private key never reaches this machine. Each new TLS handshake asks the vault for one signature.</p>
+</section>
+<footer><span id="detail">Sampling every five seconds</span><button type="button" id="toggle">Pause</button></footer>
+</main></body></html>

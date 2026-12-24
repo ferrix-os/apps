@@ -1,0 +1,31 @@
+.shell{width:min(1040px,91%);margin:auto}
+header{border-bottom:1px solid var(--line)}
+header div,.intro,footer,.plot div{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header div{height:66px}
+header a{color:var(--text);text-decoration:none;font-size:14px}
+.intro{margin:44px 0 0}
+.label,small,footer,.summary,dt{color:#a7b1be}
+.label{font:12px var(--mono);letter-spacing:2px;color:var(--rust)}
+h1{font-size:clamp(34px,6vw,56px);line-height:1.08;letter-spacing:-.05em;margin:8px 0}
+.summary{margin:4px 0 26px;font-size:15px}
+#state{display:flex;align-items:center;gap:9px;color:#ffb547;font:14px var(--mono)}
+#state:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 12px currentColor}
+#state.live{color:#77e1b5}
+.cards,.tables{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.tables{grid-template-columns:repeat(2,minmax(0,1fr))}
+article,.plot,.tables section{border:1px solid var(--line);border-radius:14px;padding:22px;background:var(--bg-alt)}
+h2{font-size:16px;letter-spacing:0;margin:0;font-weight:570}
+strong,dd{font-variant-numeric:tabular-nums}
+strong{display:block;font-size:clamp(22px,2.7vw,32px);line-height:1.3;letter-spacing:-.04em;margin:12px 0 4px;overflow-wrap:anywhere}
+small{font-size:13px}
+.plot{margin:14px 0;background:linear-gradient(120deg,#171b21,#101216)}
+.plot svg{display:block;width:100%;height:130px;margin:12px 0 4px}
+dl{display:grid;grid-template-columns:1fr auto;gap:10px;font-size:14px;margin:16px 0 0}
+dd{text-align:right;margin:0;font-family:var(--mono)}
+footer{padding:18px 0 30px;font-size:13px;border:0;margin:0}
+button{color:var(--text);background:var(--surface);border:1px solid #485363;border-radius:8px;padding:7px 14px;cursor:pointer}
+@media(max-width:850px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){.tables{grid-template-columns:1fr}.intro{margin-top:24px}.cards,.tables{gap:9px}article,.plot,.tables section{padding:14px}small{font-size:12px}#state{font-size:12px}.summary{font-size:13px}}
+
+.scroll{overflow-x:auto;margin:14px 0}table{width:100%;border-collapse:collapse;font:14px var(--mono);white-space:nowrap}td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line)}th{color:var(--muted)}td:first-child,th:first-child{text-align:left}
+.note{margin:16px 0 0;line-height:1.55}

@@ -1,4 +1,4 @@
-//! fg-net on the real network (Ferrix's NS-6a, `NATIVE-SERVICES-NET.md`
+//! A unit on the real network (Ferrix's NS-6a, `NATIVE-SERVICES-NET.md`
 //! §2-§5): its `net` end, which the manager hands it as the kernel's pair
 //! with `netd`. It says `UNIT_HELLO`, takes the fresh ring `netd` offers as a
 //! partition's core takes one, and follows the lease: `ADDRESS` brings its
@@ -9,7 +9,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use ferrgate_net::{Lease, Net};
+use crate::{Lease, Net};
 use ferrix_blkclient::{Mapped, Shared, held_mapping};
 use ferrix_native_abi::handle::Handle;
 use ferrix_native_abi::rights::Requested;
@@ -68,6 +68,7 @@ impl RingMemory for Memory {
 /// fg-net's side of `netd`'s ring.
 pub struct Ring {
     end: Channel<Kernel>,
+    who: &'static str,
     side: KernelSide,
     memory: Memory,
     data: Shared,
@@ -79,6 +80,8 @@ pub struct Ring {
     /// Its MTU.
     pub mtu: u32,
     frame: Vec<u8>,
+    /// Frames and bytes in, then out.
+    pub moved: [u64; 4],
     done: [Completed; BUDGET],
     /// Kept: the ring and its memory are mapped for the process's life.
     _mapped: [Mapped<Kernel>; 2],
@@ -86,12 +89,16 @@ pub struct Ring {
 
 impl Ring {
     /// Say `UNIT_HELLO` on `end` and take the ring `netd` answers with,
-    /// its doorbells to `port`.
+    /// its doorbells to `port`; the log calls the unit `who`.
     ///
     /// # Errors
     ///
     /// What failed, for the log.
-    pub fn take(end: Channel<Kernel>, port: &Port<Kernel>) -> Result<Ring, &'static str> {
+    pub fn take(
+        end: Channel<Kernel>,
+        port: &Port<Kernel>,
+        who: &'static str,
+    ) -> Result<Ring, &'static str> {
         end.write(&Said::Hello.encode())
             .map_err(|_| "its UNIT_HELLO was not taken")?;
         let until = Deadline::At(now().saturating_add(PATIENCE));
@@ -138,6 +145,7 @@ impl Ring {
         let slot_bytes = usize::try_from(hello.slot_bytes).unwrap_or(0);
         Ok(Ring {
             end,
+            who,
             side,
             memory,
             data,
@@ -147,6 +155,7 @@ impl Ring {
             mac: hello.interface.mac,
             mtu: hello.interface.mtu,
             frame: vec![0_u8; slot_bytes],
+            moved: [0; 4],
             done: [Completed {
                 slot: 0,
                 op: Op::Receive,
@@ -177,7 +186,7 @@ impl Ring {
                     router,
                 }) => {
                     let [a, b, c, d] = address;
-                    ferrix_rt::notice!("fg-net: netd's lease: {a}.{b}.{c}.{d}/{prefix}");
+                    ferrix_rt::notice!("{}: netd's lease: {a}.{b}.{c}.{d}/{prefix}", self.who);
                     net.lease(Lease {
                         address,
                         prefix,
@@ -185,7 +194,7 @@ impl Ring {
                     });
                 }
                 Some(Said::Gone) => {
-                    ferrix_rt::notice!("fg-net: netd's lease is gone");
+                    ferrix_rt::notice!("{}: netd's lease is gone", self.who);
                     net.lease_gone();
                 }
                 _ => {}
@@ -232,6 +241,9 @@ impl Ring {
                 continue;
             };
             if self.data.copy_out(offset, room) {
+                let [frames, bytes, ..] = &mut self.moved;
+                *frames = frames.saturating_add(1);
+                *bytes = bytes.saturating_add(u64::from(one.length));
                 net.frame_in(room, millis);
                 moved = true;
             }
@@ -253,6 +265,9 @@ impl Ring {
                 .unwrap_or(0)
                 .saturating_mul(self.slot_bytes);
             if frame.len() <= self.slot_bytes && self.data.copy_in(offset, &frame) {
+                let [_, _, frames, bytes] = &mut self.moved;
+                *frames = frames.saturating_add(1);
+                *bytes = bytes.saturating_add(u64::try_from(frame.len()).unwrap_or(0));
                 let _ = self.side.submit(
                     &mut self.memory,
                     slot,

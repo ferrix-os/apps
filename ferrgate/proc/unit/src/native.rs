@@ -8,11 +8,12 @@ use ferrgate_ring::{Reader, Shared, Writer};
 use ferrgate_shm::{Region, size_for};
 use ferrix_rt::native::channel::{Channel, ReadError};
 use ferrix_rt::native::handle::{Deadline, Object as _, OwnedHandle};
+use ferrix_rt::native::job::{Job, Resource};
 use ferrix_rt::native::vmo::Vmo;
 use ferrix_rt::native::{Error, Handle, Requested, Signals};
 use ferrix_rt::{Bootstrap, Kernel};
 
-use crate::{END, HEAD, MOST_ENDS, parse};
+use crate::{END, FACTS_LINK, HEAD, MOST_ENDS, encode_facts, parse};
 
 /// The monotonic clock, in nanoseconds.
 #[must_use]
@@ -48,6 +49,7 @@ pub struct Unit {
     /// The handed files, sealed.
     pub handed: Vec<Vmo<Kernel>>,
     ends: Vec<(String, u8, Option<Channel<Kernel>>)>,
+    job: Option<Job<Kernel>>,
 }
 
 impl Unit {
@@ -74,8 +76,7 @@ impl Unit {
         ferrix_rt::log::use_debug_log(log);
         let layout = parse(bytes.get(..got.bytes).unwrap_or(&[]), got.handles)
             .ok_or("the start is not a unit's")?;
-        // The job is held for the process's life: dropping it would close it.
-        core::mem::forget(take(0));
+        let job = Some(Job::from_owned(take(0)));
         let handed = (0..layout.handed)
             .map(|at| Vmo::from_owned(take(at.saturating_add(2))))
             .collect();
@@ -93,6 +94,7 @@ impl Unit {
             generation: layout.generation,
             handed,
             ends,
+            job,
         })
     }
 
@@ -117,6 +119,73 @@ impl Unit {
             .iter_mut()
             .find(|(each, _, _)| each == name)
             .and_then(|(_, _, end)| end.take())
+    }
+}
+
+impl Unit {
+    /// What this unit says of itself on its `facts-` link, if its service
+    /// gives it one; silent otherwise.
+    pub fn facts(&mut self) -> Facts {
+        let link = self
+            .ends
+            .iter_mut()
+            .find(|(name, side, _)| *side == 0 && name.starts_with(FACTS_LINK))
+            .and_then(|(_, _, end)| end.take());
+        Facts {
+            link,
+            job: self.job.take(),
+            began: now(),
+            next: 0,
+        }
+    }
+
+    /// The other units' ends of their `facts-` links, by what follows it.
+    pub fn facts_of(&mut self) -> Vec<(String, Channel<Kernel>)> {
+        self.ends
+            .iter_mut()
+            .filter(|(_, side, _)| *side == 1)
+            .filter_map(|(name, _, end)| Some((name.strip_prefix(FACTS_LINK)?.into(), end.take()?)))
+            .collect()
+    }
+}
+
+/// A unit's facts, told at most once a second.
+#[derive(Debug)]
+pub struct Facts {
+    link: Option<Channel<Kernel>>,
+    /// Held for the process's life: dropping it would close it.
+    job: Option<Job<Kernel>>,
+    began: u64,
+    next: u64,
+}
+
+impl Facts {
+    /// Whether anybody listens: a unit that sleeps without end wakes for it.
+    #[must_use]
+    pub const fn told(&self) -> bool {
+        self.link.is_some()
+    }
+
+    /// Say this unit's `counters`, if a second has passed. A reader that is
+    /// gone or behind costs nothing: the message is dropped.
+    pub fn tell(&mut self, counters: &[u64]) {
+        let t = now();
+        let Some(link) = self.link.as_ref().filter(|_| t >= self.next) else {
+            return;
+        };
+        self.next = t.saturating_add(1_000_000_000);
+        let memory = self
+            .job
+            .as_ref()
+            .and_then(|job| job.quota(Resource::Memory).ok());
+        let ran = t.saturating_sub(self.began).checked_div(1_000_000);
+        let mut facts = alloc::vec![
+            memory.map_or(0, |quota| quota.used),
+            memory.map_or(0, |quota| quota.limit),
+            ran.unwrap_or(0),
+        ];
+        facts.extend_from_slice(counters);
+        let _ = link.write(&encode_facts(&facts));
     }
 }
 

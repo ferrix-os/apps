@@ -1,0 +1,66 @@
+# fg-keys-oci: ferrgate's key holder for a machine on Oracle's cloud, whose web
+# key never leaves an HSM. A workspace of its own, as deploy/lode and
+# deploy/bios are: Oracle's login needs RSA, which ferrgate itself refuses
+# (deny.toml, D-5), so none of it enters ferrgate's graph.
+[workspace]
+
+[package]
+name = "ferrgate-keys-oci"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# The client: host-tested, with no platform or network code.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fg-keys-oci"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ferrgate-crypto = { path = "../../crypto/crypto" }
+ferrgate-http1 = { path = "../../lib/http1" }
+ferrgate-provider-a = { path = "../../crypto/provider-a" }
+ferrgate-tlsglue = { path = "../../crypto/tlsglue" }
+rustls = { version = "=0.23.48", default-features = false }
+base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
+rand_chacha = { version = "=0.3.1", default-features = false }
+rsa = { version = "=0.9.10", default-features = false, features = ["u64_digit"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
+sha1 = { version = "=0.10.7", default-features = false }
+sha2 = { version = "=0.10.9", default-features = false, features = ["oid"] }
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+ferrgate-heap = { path = "../../proc/heap" }
+ferrgate-keyproto = { path = "../../lib/keyproto" }
+ferrgate-keys = { path = "../../proc/keys" }
+ferrgate-net = { path = "../../proc/net" }
+ferrgate-proto = { path = "../../lib/proto" }
+ferrgate-tls-unit = { path = "../../proc/tls-unit" }
+ferrgate-unit = { path = "../../proc/unit" }
+ferrix-rt = { path = "../../../../system/native/rt" }
+
+[profile.dev]
+panic = "abort"
+strip = "debuginfo"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
+
+[patch.crates-io]
+# As ferrgate's own workspace has them: the QUIC patch's export, and std for
+# the native targets.
+libcrux-chacha20poly1305 = { path = "../../third_party/libcrux-chacha20poly1305-0.0.12" }
+rustls = { path = "../../third_party/rustls-0.23.48" }
+rustls-pki-types = { path = "../../third_party/rustls-pki-types-1.16.0" }
+rustls-webpki = { path = "../../third_party/rustls-webpki-0.103.17" }
+once_cell = { path = "../../third_party/once_cell-1.21.4" }
+ferrix-std = { path = "../../../../system/native/std" }

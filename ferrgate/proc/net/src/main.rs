@@ -28,16 +28,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrgate_heap as _;
+use ferrgate_net::ring::Ring;
 use ferrgate_net::{ConnectError, Lease, Listener, Net, Plan, Read, Uplink};
 use ferrgate_proto::{Alpn, Endpoint, MOST, Message, Name, Why, decode, encode};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
-
-mod ring;
-
-use ring::Ring;
 
 ferrix_rt::entry!(main);
 
@@ -230,6 +227,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             return 1;
         }
     };
+    let mut facts = unit.facts();
     let test_wire = unit.test_wire();
     let config = if test_wire {
         ferrgate_unit::quic_test_plan(&unit, "fg-net")
@@ -282,10 +280,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .into_iter()
         .collect();
     // fg-proxy's outbound connections, when the plan has an upstream.
-    let (sock, uplink) = if upstreams.is_empty() {
+    // With no `sock` link there is no fg-proxy to open one for: another unit
+    // answers the plan's proxied route itself (`fg-status`).
+    let sock = unit.end("sock");
+    let (sock, uplink) = if upstreams.is_empty() || sock.is_none() {
         (None, None)
     } else {
-        match (unit.end("sock"), unit.end("uplink")) {
+        match (sock, unit.end("uplink")) {
             (Some(sock), Some(uplink)) => match Peer::join(sock) {
                 Ok(peer) => (Some(peer), Some(uplink)),
                 Err(why) => {
@@ -294,9 +295,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 }
             },
             _ => {
-                ferrix_rt::notice!(
-                    "fg-net: the plan has an upstream, and no `sock` or `uplink` link"
-                );
+                ferrix_rt::notice!("fg-net: the plan has an upstream, and no `uplink` link");
                 return 2;
             }
         }
@@ -306,7 +305,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // The real network when the service declared ports (its `net` end,
     // netd's), else a test's `wire` in netd's place.
     let wire = match unit.net_end() {
-        Some(end) => match Ring::take(end, bell.port()) {
+        Some(end) => match Ring::take(end, bell.port(), "fg-net") {
             Ok(ring) => Wire::Netd(Box::new(ring)),
             Err(why) => {
                 ferrix_rt::notice!("fg-net: {why}");
@@ -350,6 +349,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             })
             .collect(),
         upstreams,
+        // Its upstreams are on the test's uplink, which nothing steers.
+        outbound: None,
     };
     let ports: Vec<u16> = plan
         .listeners
@@ -414,6 +415,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 6;
             }
         };
+        if let Wire::Netd(ring) = &state.wire {
+            let [frames_in, bytes_in, frames_out, bytes_out] = ring.moved;
+            facts.tell(&[
+                u64::try_from(state.net.open()).unwrap_or(0),
+                state.net.refused(),
+                frames_in,
+                bytes_in,
+                frames_out,
+                bytes_out,
+            ]);
+        }
         if !moved {
             // Until a frame or a peer's bell, the stack's next timer, or the
             // ceiling.

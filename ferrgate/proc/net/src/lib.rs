@@ -24,6 +24,8 @@
 extern crate alloc;
 
 mod quic;
+#[cfg(target_os = "none")]
+pub mod ring;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -74,6 +76,11 @@ pub struct Plan {
     /// The upstreams outbound connections may go to, and nothing else
     /// (`docs/PROCESSES.md` §3.3: an outbound connection is a capability).
     pub upstreams: Vec<ferrgate_proto::Endpoint>,
+    /// The ports outbound connections leave from, first and last: a range the
+    /// image steers to the unit, for `netd` drops a unit's frame from any other
+    /// port (Ferrix's NATIVE-SERVICES-NET §3). `None` leaves the choice to the
+    /// stack: a test's wire, which nothing steers.
+    pub outbound: Option<(u16, u16)>,
 }
 
 /// Why a plan is refused.
@@ -218,6 +225,8 @@ pub struct Net {
     uplink: Option<u32>,
     /// The latest time the stack was given.
     clock: Millis,
+    /// The next port an outbound connection tries, in the plan's range.
+    leaves_from: u16,
     /// Connections closed to admit a new client at a cap, for the process
     /// to tell their peers.
     reclaimed: Vec<u32>,
@@ -281,6 +290,13 @@ impl Net {
                 return Err(PlanError::Limit(listener.port));
             }
         }
+        // Somewhere in the range, not at its start: a unit started again must
+        // not meet its predecessor's connection at the far end.
+        let leaves_from = plan.outbound.map_or(0, |(first, last)| {
+            let ports = u64::from(last.saturating_sub(first)).saturating_add(1);
+            let offset = seed.checked_rem(ports).unwrap_or(0);
+            first.saturating_add(u16::try_from(offset).unwrap_or(0))
+        });
         let mut stack = Stack::new(Config::default());
         stack.seed(seed);
         let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
@@ -297,6 +313,7 @@ impl Net {
             waiting: Vec::new(),
             next: 1,
             uplink: None,
+            leaves_from,
             clock: 0,
             reclaimed: Vec::new(),
             refused: 0,
@@ -699,7 +716,7 @@ impl Net {
         let remote = Endpoint::new(IpAddress::V4(Ipv4::new([a, b, c, d])), to.port);
         self.clock = self.clock.max(now);
         let socket = self.stack.open_tcp(Family::V4);
-        if self.stack.connect(socket, remote, now).is_err() {
+        if !self.bind_outbound(socket) || self.stack.connect(socket, remote, now).is_err() {
             self.stack.close(socket);
             return Err(ConnectError::Stack);
         }
@@ -718,6 +735,33 @@ impl Net {
             },
         );
         Ok(connection)
+    }
+
+    /// Bind `socket` to the next free port of the plan's outbound range:
+    /// whether it has one, or needs none.
+    fn bind_outbound(&mut self, socket: SocketId) -> bool {
+        let Some((first, last)) = self.plan.outbound else {
+            return true;
+        };
+        for _ in first..=last {
+            let port = self.leaves_from.clamp(first, last);
+            self.leaves_from = if port == last {
+                first
+            } else {
+                port.saturating_add(1)
+            };
+            let local = Endpoint::new(IpAddress::V4(Ipv4::UNSPECIFIED), port);
+            if self.stack.bind(socket, local).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The upstreams from here on: a unit that looks its upstream's name up
+    /// learns its address after it started. Open connections stay.
+    pub fn set_upstreams(&mut self, upstreams: Vec<ferrgate_proto::Endpoint>) {
+        self.plan.upstreams = upstreams;
     }
 
     /// An outbound connection that settled: established, with the address

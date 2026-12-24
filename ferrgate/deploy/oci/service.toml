@@ -1,0 +1,139 @@
+# ferrgate on Oracle's cloud, reached by the whole internet: app.toml's
+# [service] with the key holder that keeps its key in Oracle's vault in the TPM
+# holder's place, and no reverse proxy. overlay.py puts it into an image.
+
+[service]
+restart = "up-to 16"
+
+[[service.unit]]
+name = "files"
+image = "usr/lib/ferrgate/fg-files"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "site"]
+
+[[service.unit]]
+name = "http"
+image = "usr/lib/ferrgate/fg-http"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+[[service.unit]]
+name = "keys"
+image = "usr/lib/ferrgate/fg-keys-oci"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["oracle", "chain"]
+
+[[service.unit]]
+name = "tls"
+image = "usr/lib/ferrgate/fg-tls"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain"]
+
+[[service.unit]]
+name = "net"
+image = "usr/lib/ferrgate/fg-net"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config"]
+
+# The page's live figures: each unit says its own on a `facts-` link.
+[[service.unit]]
+name = "status"
+image = "usr/lib/ferrgate/fg-status"
+promise = "4MiB"
+limit = "32MiB"
+
+[[service.image]]
+name = "config"
+file = "etc/ferrgate/ferrgate.toml"
+kind = "data"
+
+[[service.image]]
+name = "site"
+file = "etc/ferrgate/site.fgb"
+kind = "data"
+
+[[service.image]]
+name = "chain"
+file = "etc/ferrgate/chain.pem"
+kind = "public"
+
+[[service.image]]
+name = "oracle"
+file = "etc/ferrgate/oracle.conf"
+kind = "data"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "443"
+
+[[service.port]]
+unit = "net"
+protocol = "tcp"
+port = "80"
+
+# The key holder's own way out: nothing listens on these.
+[[service.port]]
+unit = "keys"
+protocol = "tcp"
+ports = "61100-61199"
+
+[[service.link]]
+from = "net"
+to = "tls"
+name = "cipher"
+
+[[service.link]]
+from = "tls"
+to = "http"
+name = "plain"
+
+[[service.link]]
+from = "net"
+to = "http"
+name = "clear"
+
+[[service.link]]
+from = "tls"
+to = "keys"
+name = "keys"
+
+[[service.link]]
+from = "http"
+to = "files"
+name = "files"
+
+[[service.link]]
+from = "http"
+to = "status"
+name = "proxy"
+
+[[service.link]]
+from = "net"
+to = "status"
+name = "facts-net"
+
+[[service.link]]
+from = "tls"
+to = "status"
+name = "facts-tls"
+
+[[service.link]]
+from = "http"
+to = "status"
+name = "facts-http"
+
+[[service.link]]
+from = "files"
+to = "status"
+name = "facts-files"
+
+[[service.link]]
+from = "keys"
+to = "status"
+name = "facts-keys"

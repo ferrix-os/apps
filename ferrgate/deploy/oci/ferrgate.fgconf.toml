@@ -1,0 +1,47 @@
+# ferrgate's configuration (docs/CONFIG.md) for demo.ferrix-os.org. overlay.py
+# writes the site's digest in.
+
+[ferrgate]
+version = 1
+
+[[listener]]
+name = "http"
+address = "0.0.0.0:80"
+redirect_to_https = true
+max_connections = 32
+max_connections_per_ip = 16
+
+[[listener]]
+name = "https"
+address = "0.0.0.0:443"
+tls = true
+max_connections = 100
+max_connections_per_ip = 16
+
+[[certificate]]
+name = "demo"
+hosts = ["demo.ferrix-os.org"]
+chain = "chain.pem"
+key = "web"
+
+[[service]]
+name = "files"
+kind = "static"
+digest = "@SITE@"
+
+# fg-status answers this itself, in fg-proxy's place: the address is never
+# connected to, and fg-net opens nothing for it.
+[[service]]
+name = "figures"
+kind = "proxy"
+upstream = "127.0.0.1:9"
+
+[[router]]
+name = "figures"
+rule = { host = ["demo.ferrix-os.org"], path_prefix = "/metrics.json" }
+service = "figures"
+
+[[router]]
+name = "demo"
+rule = { host = ["demo.ferrix-os.org"] }
+service = "files"

@@ -141,6 +141,7 @@ fn run(link: &Wire) -> Result<(), i32> {
             },
         ],
         upstreams: uplink::DEST.into_iter().collect(),
+        outbound: None,
     };
     let mut net = Net::new(plan, seed).map_err(|_| 16)?;
     let lease = include!(concat!(env!("OUT_DIR"), "/address.rs"));

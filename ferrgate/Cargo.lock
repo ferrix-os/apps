@@ -496,6 +496,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-status-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-heap",
+ "ferrgate-http1",
+ "ferrgate-proxy",
+ "ferrgate-proxy-unit",
+ "ferrgate-unit",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-super"
 version = "0.1.0"
 dependencies = [
@@ -698,6 +710,7 @@ dependencies = [
  "ferrix-linux-abi",
  "ferrix-native",
  "ferrix-native-abi",
+ "ferrix-sys",
 ]
 
 [[package]]
@@ -714,6 +727,13 @@ dependencies = [
 [[package]]
 name = "ferrix-sync"
 version = "0.1.0"
+
+[[package]]
+name = "ferrix-sys"
+version = "0.3.1"
+dependencies = [
+ "ferrix-errno",
+]
 
 [[package]]
 name = "ferrix-tpmlink"

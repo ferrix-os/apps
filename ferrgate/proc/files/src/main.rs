@@ -56,9 +56,17 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         unit.generation,
         bundle.len()
     );
+    let mut facts = unit.facts();
     let mut message = vec![0_u8; 65_536];
+    let mut fetched_files = 0_u64;
     loop {
-        let _ = link.wait_one(Signals::READABLE | Signals::PEER_CLOSED, Deadline::Never);
+        facts.tell(&[fetched_files]);
+        let until = if facts.told() {
+            Deadline::At(ferrgate_unit::now().saturating_add(1_000_000_000))
+        } else {
+            Deadline::Never
+        };
+        let _ = link.wait_one(Signals::READABLE | Signals::PEER_CLOSED, until);
         let length = match read(&link, &mut message) {
             Ok(Some((length, _))) => length,
             Ok(None) => continue,
@@ -79,6 +87,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }),
             Err(_) => Fetched::NotFound,
         };
+        fetched_files = fetched_files.saturating_add(1);
         for part in wire::answer(&fetched) {
             let Ok(tagged) = wire::tagged(ticket, &part) else {
                 return 5;

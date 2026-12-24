@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-40 -40 693 578" role="img" aria-label="Ferrix">
+<title>Ferrix</title>
+<style>
+.grey { fill: #cbcdd1; } .rust { fill: #ff7a2b; }
+@media (prefers-color-scheme: light) { .grey { fill: #2a2e35; } .rust { fill: #d4520b; } }
+</style>
+<path class="grey" d="M0,0H460L370,98H103V173H300L573,498H434L242,271H103V498H0ZM127.5,414L238,296L295,364L172,498H127.5Z"/>
+<path class="rust" d="M492,0H613L385,246L328,177Z"/>
+</svg>
