@@ -80,7 +80,7 @@ impl Counters {
                 r#""programFrameRefusals":{},"quotaRefusals":{{"memory":{},"objects":{},"tasks":{},"kernel":{},"tables":{}}},"#,
                 r#""httpErrors":{{"client":{},"server":{},"s404":{},"s500":{},"s503":{}}},"#,
                 r#""unmatched":{{"tcp":{},"backlog":{},"charge":{},"udp":{},"icmp":{},"protocol":{}}},"#,
-                r#""drops":{{"noSocket":{},"malformed":{},"notOurs":{},"driverQueue":{},"txQueue":{}}}}}"#
+                r#""drops":{{"noSocket":{},"malformed":{},"notOurs":{},"driverQueue":{},"damaged":{},"txQueue":{}}}}}"#
             ),
             uptime,
             sampled,
@@ -126,7 +126,8 @@ impl Counters {
             c.drops[0],
             c.drops[1],
             c.drops[2],
-            c.driver_drops,
+            c.driver_drops & 0xffff_ffff,
+            c.driver_drops >> 32,
             c.tx_drops
         );
         Some(body)
