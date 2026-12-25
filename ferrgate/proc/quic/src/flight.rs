@@ -220,8 +220,9 @@ impl Flight {
         if arrived.is_empty() {
             return;
         }
-        let known = &mut self.acknowledged[place(level)];
-        *known = Some(known.map_or(largest, |known| known.max(largest)));
+        if let Some(known) = self.acknowledged.get_mut(place(level)) {
+            *known = Some(known.map_or(largest, |known| known.max(largest)));
+        }
         if let Some(newest) = arrived.iter().find(|sent| sent.number == largest) {
             self.measure(now.saturating_sub(newest.at), delay);
         }
@@ -284,15 +285,19 @@ impl Flight {
         }) + self.ack_delay
     }
 
+    fn largest(&self, level: Level) -> Option<u64> {
+        self.acknowledged.get(place(level)).copied().flatten()
+    }
+
     /// When a packet still on its way is lost by time, if a later one arrived.
     fn lost_at(&self, sent: &Sent) -> Option<u64> {
-        self.acknowledged[place(sent.level)]
+        self.largest(sent.level)
             .filter(|&largest| sent.number < largest)
             .map(|_| sent.at + self.patience())
     }
 
     fn is_lost(&self, now: u64, sent: &Sent) -> bool {
-        self.acknowledged[place(sent.level)]
+        self.largest(sent.level)
             .is_some_and(|largest| largest >= sent.number + REORDERING)
             || self.lost_at(sent).is_some_and(|at| at <= now)
     }
