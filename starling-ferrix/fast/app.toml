@@ -1,0 +1,29 @@
+# Starling as a Linux program beside the other services of a `fast` server: README.md.
+[package]
+name = "starling"
+version = "0.2.22"
+description = "Starling, a Mumble server, all in one process, started once the network is up"
+license = "MIT"
+abi = "linux"
+arches = ["x86_64"]
+depends = []
+
+[[package.files]]
+from = "starling"
+to = "bin/starling"
+mode = "755"
+
+[[package.files]]
+from = "online.sh"
+source = "folder"
+to = "etc/ferrix/online.d/starling"
+mode = "755"
+
+[build]
+kind = "script"
+
+[image]
+default = false
+
+[check]
+host-tests = false

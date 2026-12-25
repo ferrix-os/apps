@@ -89,3 +89,25 @@ It adds Lounge below Root, with the same account and access policy. The
 five native test boots exercise account creation, restart, desktop clients,
 UDP and room separation. This patch belongs to the Linux-ABI-off prototype.
 The Max package uses upstream Starling's own channel implementation.
+
+## Beside other services under `fast`
+
+[fast](fast) is the same all-in-one server as a Linux program in an image that
+has more to do, such as Ferrgate's in `ferrgate/deploy/oci`. It starts once the
+network is up and keeps its data in `/var/lib/starling` on the root disk. Build
+the static executable in a throwaway container, stage the app, and add
+`--app starling` to the image's build:
+
+```bash
+docker run --rm -v "$STARLING_SOURCE:/w" -w /w \
+  -e RUSTFLAGS='-C relocation-model=static -C target-feature=+crt-static' rust:alpine sh -c \
+  'apk add musl-dev protoc protobuf-dev cmake make g++ perl linux-headers clang-dev git &&
+   cargo build --locked --release --target x86_64-unknown-linux-musl -p starling --bin starling'
+cp -r fast "$FX/src/user/apps/starling"
+export STARLING_ELF="$STARLING_SOURCE/target/x86_64-unknown-linux-musl/release/starling"
+```
+
+The first start writes the administrator's password to `/var/lib/starling/log`
+and nowhere else. Read it over SSH, then change it with
+`HOME=/var/lib/starling starling set-superuser-password`. Never commit the
+staged `starling` folder. Mumble uses TCP and UDP 64738.
