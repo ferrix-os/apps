@@ -25,6 +25,9 @@ the signer logs in again by itself. It signs at most 16 times a second and
 keeps one connection to the vault. It sends from ports 61100 to 61199, on which
 nothing listens.
 
-The figures at `/metrics.json` are counts each unit made itself, so a unit that
-restarts starts again at zero, and a page fetch of the figures is not counted
-as an answered request.
+The figures at `/metrics/now.json` are counts each unit made itself, so a unit
+that restarts starts again at zero. `/metrics/history.json` has the whole
+uptime in at most 240 moments: when they are full, every second one goes.
+
+HTTP/2 and HTTP/3 are previews here (docs/CONFIG.md). HTTP/3 needs UDP 443 open
+in the cloud's network rules too.

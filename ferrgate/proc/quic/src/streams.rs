@@ -20,7 +20,12 @@ struct Inbound {
 pub(super) struct Streams {
     // Keep only final sizes after completion. Delayed duplicates cannot
     // start a second request or obtain credit twice.
-    pub(super) finished: BTreeMap<u64, u64>,
+    finished: BTreeMap<u64, u64>,
+    /// Every request stream below this id is finished and forgotten.
+    floor: u64,
+    /// Request streams finished, and those of them that got a reply.
+    completed: u64,
+    pub(super) replies: usize,
     consumed: u64,
     pub(super) access: ferrgate_http::Access,
     pub(super) errors: u64,
@@ -36,14 +41,7 @@ impl Streams {
     fn get(&mut self, id: u64) -> Result<&mut Inbound, Error> {
         // Count implied lower-numbered streams too. Their fixed windows
         // sum to exactly the advertised connection-level receive window.
-        if id & 1 != 0
-            || id / 4
-                >= if id & 2 == 0 {
-                    (8 + self.finished.len() as u64).min(1024)
-                } else {
-                    3
-                }
-        {
+        if id & 1 != 0 || id / 4 >= if id & 2 == 0 { 8 + self.completed } else { 3 } {
             return Err(Error::Limit);
         }
         Ok(self.inbound.entry(id).or_insert_with(|| Inbound {
@@ -54,7 +52,7 @@ impl Streams {
         }))
     }
     pub fn increase(&mut self, id: u64, limit: u64) -> Result<(), Error> {
-        if self.finished.contains_key(&id) {
+        if self.is_finished(id) {
             return Ok(());
         }
         if id == 3 {
@@ -106,6 +104,9 @@ impl Streams {
         fin: bool,
         data: &[u8],
     ) -> Result<Vec<Vec<u8>>, Error> {
+        if id & 3 == 0 && id < self.floor {
+            return Ok(Vec::new());
+        }
         if let Some(size) = self.finished.get(&id) {
             let end = offset
                 .checked_add(data.len() as u64)
@@ -172,7 +173,7 @@ impl Streams {
             .ok_or(Error::Http)?
             .buffer
             .highest();
-        self.finished.insert(id, size);
+        self.replies += 1;
         let status = response.status;
         self.access.push(status, labels);
         for (total, matches) in self.detail.iter_mut().zip([
@@ -184,14 +185,46 @@ impl Streams {
             *total = total.saturating_add(u64::from(matches));
         }
         self.errors += u64::from(response.status >= 400);
+        frames.push(self.finish(id, size)?);
+        Ok(frames)
+    }
+
+    fn is_finished(&self, id: u64) -> bool {
+        id & 3 == 0 && id < self.floor || self.finished.contains_key(&id)
+    }
+
+    /// Request stream `id` is over, `size` bytes long: the frame that gives
+    /// its credit back. Eight active request windows plus three critical
+    /// streams remain the memory ceiling. Credit is cumulative, independent
+    /// of order.
+    fn finish(&mut self, id: u64, size: u64) -> Result<Vec<u8>, Error> {
+        self.finished.insert(id, size);
+        self.completed += 1;
         self.consumed += size;
-        // Eight active request windows plus three critical streams remain
-        // the memory ceiling. Credit is cumulative, independent of order.
+        while self.finished.len() > 64 && self.finished.remove(&self.floor).is_some() {
+            self.floor += 4;
+        }
         let mut credit = vec![0x12];
-        put(&mut credit, (8 + self.finished.len() as u64).min(1024))?;
+        put(&mut credit, 8 + self.completed)?;
         credit.push(0x10);
         put(&mut credit, 11 * 65536 + self.consumed)?;
-        frames.push(credit);
-        Ok(frames)
+        Ok(credit)
+    }
+
+    /// The peer gave up sending request `id` at `size` bytes: that request
+    /// ends, the connection does not. A critical stream's end is an error.
+    pub fn reset(&mut self, id: u64, size: u64) -> Result<Vec<Vec<u8>>, Error> {
+        if id & 3 != 0 {
+            return Err(Error::Cancelled);
+        }
+        if self.is_finished(id) {
+            return Ok(Vec::new());
+        }
+        if size > 65536 || size < self.get(id)?.buffer.highest() {
+            return Err(Error::Framing);
+        }
+        self.inbound.remove(&id);
+        self.requests.remove(&id);
+        Ok(vec![self.finish(id, size)?])
     }
 }

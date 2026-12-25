@@ -373,6 +373,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-bundle"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-pathrules",
+ "ferrix-sha256",
+]
+
+[[package]]
 name = "ferrgate-crypto"
 version = "0.1.0"
 
@@ -537,6 +545,7 @@ dependencies = [
 name = "ferrgate-unit"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-bundle",
  "ferrgate-fgconf",
  "ferrgate-proto",
  "ferrgate-ring",
@@ -645,6 +654,10 @@ dependencies = [
  "ferrix-native-abi",
  "ferrix-sys",
 ]
+
+[[package]]
+name = "ferrix-sha256"
+version = "0.1.0"
 
 [[package]]
 name = "ferrix-std"

@@ -23,8 +23,8 @@ bench = false
 ferrgate-http1.workspace = true
 ferrgate-proxy.workspace = true
 ferrgate-proxy-unit.workspace = true
+ferrgate-unit.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
-ferrgate-unit.workspace = true

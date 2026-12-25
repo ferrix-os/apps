@@ -122,7 +122,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut message = [0_u8; MOST];
     let mut said: u64 = 0;
     let mut facts = unit.facts();
-    let mut settled = [0_u64; 2];
+    let mut settled = [0_u64; 4];
     loop {
         let mut moved = false;
         // Control first: an Accepted before its records.
@@ -189,9 +189,12 @@ fn tell(cipher: &Channel<Kernel>, plain: &Channel<Kernel>, out: &Out) {
 }
 
 /// Say what the stage's handshakes settled.
-fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 2]) {
+fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 4]) {
     let stage = child.stage_mut();
-    let [done, refused] = settled;
+    // Handshakes done and failed; of those that failed, the ones whose client
+    // knows no hybrid key exchange, and the ones the key holder gave no
+    // signature for.
+    let [done, refused, classical, unsigned] = settled;
     let count = |some: usize| u64::try_from(some).unwrap_or(0);
     *done = done.saturating_add(count(stage.handshakes.len()));
     *refused = refused.saturating_add(count(stage.refused.len()));
@@ -212,6 +215,12 @@ fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 2]) {
         );
     }
     for (connection, why) in stage.refused.drain(..) {
+        let text = alloc::format!("{why}");
+        if text.contains("NoKxGroupsInCommon") {
+            *classical = classical.saturating_add(1);
+        } else if text.contains("key holder") {
+            *unsigned = unsigned.saturating_add(1);
+        }
         *said = said.wrapping_add(1);
         if !said.wrapping_sub(1).is_multiple_of(64) {
             continue;

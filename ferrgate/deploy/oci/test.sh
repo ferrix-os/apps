@@ -55,10 +55,14 @@ mock=$!
 sleep 12
 # A stand-in started again knows no token of the one before.
 check "and again after it came back" "$(answered 3)" 3
-figures=$(curl -sS --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" "https://$name:$https/metrics.json")
+figures=$(curl -sS --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" "https://$name:$https/metrics/now.json")
 echo "oci: figures: $figures"
-check "every unit's figures are live" "$(python3 -c 'import json,sys; u=json.loads(sys.argv[1])["units"]; print(*sorted(n for n in u if u[n]["live"] and u[n]["memory"]))' "$figures")" "files http keys net tls"
-check "the figures can only be read" "$(curl -sS --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" -o /dev/null -w '%{http_code}' -d x "https://$name:$https/metrics.json")" 405
+check "every unit's figures are live" "$(python3 -c 'import json,sys; u=json.loads(sys.argv[1])["units"]; print(*sorted(n for n in u if u[n]["live"] and u[n]["memory"]))' "$figures")" "files http keys net quic status tls"
+check "the figures can only be read" "$(curl -sS --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" -o /dev/null -w '%{http_code}' -d x "https://$name:$https/metrics/now.json")" 405
+check "no figures by another name" "$(get /metrics/else.json)" 404
+check "the history has rows" "$(curl -sS --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" "https://$name:$https/metrics/history.json" | python3 -c 'import json,sys; h=json.load(sys.stdin); print(len(h["rows"]) > 3 and all(len(r) == len(h["columns"]) for r in h["rows"]))')" True
+check "HTTP/2 to a client that offers it" "$(curl -sS --http2 --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" -o /dev/null -w '%{http_version}' "https://$name:$https/")" 2
+check "and HTTP/3 named in the answer" "$(curl -sSI --max-time 12 --cacert "$lab/root.pem" --resolve "$name:$https:$host" "https://$name:$https/" | grep -ci '^alt-svc: h3=":443"')" 1
 grep -E "Error|assert" "$lab/mock.log" | sort | uniq -c
 sleep "${OCI_HOLD:-0}"
 exit $verdict

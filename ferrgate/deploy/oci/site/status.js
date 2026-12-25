@@ -1,8 +1,10 @@
 'use strict';
-// The page's figures: /metrics.json is fg-status's answer, every number in it
-// one a unit of this server counted itself.
+// The page's figures: fg-status answers /metrics/now.json and
+// /metrics/history.json, and every number in them is one a unit of this
+// server counted itself.
 const el = id => document.getElementById(id);
 const show = (id, value) => { el(id).textContent = value; };
+const whole = n => Number.isSafeInteger(n) && n >= 0;
 const num = n => n.toLocaleString('en-US');
 const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
 function bytes(n) {
@@ -10,88 +12,160 @@ function bytes(n) {
   while (n >= 1024 && index < sizes.length - 1) { n /= 1024; index++; }
   return n.toLocaleString('en-US', {maximumFractionDigits: 1}) + ' ' + sizes[index];
 }
+const flow = n => bytes(Math.round(n)) + '/s';
+const percent = n => n.toFixed(n < 10 ? 2 : 1) + '%';
+const millis = n => (n < 10 ? n.toFixed(1) : num(Math.round(n))) + ' ms';
+const few = n => n.toLocaleString('en-US', {maximumFractionDigits: n < 10 ? 2 : 0});
 function age(ms) {
   const t = Math.floor(ms / 1000);
   return t >= 86400 ? Math.floor(t / 86400) + 'd ' + Math.floor(t / 3600) % 24 + 'h' :
     [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60].map(n => String(n).padStart(2, '0')).join(':');
 }
-const roles = {net: 'net · network', tls: 'tls · encryption', http: 'http · requests', files: 'files · this page', keys: 'keys · vault'};
+const roles = {net: 'net · network', tls: 'tls · encryption', quic: 'quic · HTTP/3', http: 'http · requests', files: 'files · this page', keys: 'keys · vault', status: 'status · these figures'};
 
-const samples = [];
-let timer, pending, paused = false;
-function plot(ms) {
-  samples.push(ms);
-  if (samples.length > 60) samples.shift();
-  const max = Math.max(...samples, 1);
-  const points = samples.map((v, i) => [720 - (samples.length - i - 1) * 12, 100 - 90 * v / max]);
-  if (points.length === 1) points.unshift([708, points[0][1]]);
-  const line = 'M' + points.join(' L');
-  el('area').setAttribute('d', line + ' V110 H' + points[0][0] + ' Z');
-  el('line').setAttribute('d', line);
-  show('period', samples.length + ' of 60 samples');
-  show('peak', 'Peak ' + Math.round(max) + ' ms');
+// A line over `points`, [x, y] each, y null where there is no value: from the
+// first x to the last, from zero to the peak.
+function draw(id, points, as, from) {
+  const known = points.filter(([, y]) => y !== null);
+  if (known.length < 2) return;
+  const first = points[0][0], span = points.at(-1)[0] - first || 1;
+  const peak = Math.max(...known.map(([, y]) => y));
+  const place = ([x, y]) => [(720 * (x - first) / span).toFixed(1), (100 - 90 * y / (peak || 1)).toFixed(1)];
+  const line = 'M' + known.map(place).join(' L');
+  el(id + '-line').setAttribute('d', line);
+  el(id + '-area').setAttribute('d', line + ' V100 H' + place(known[0])[0] + ' Z');
+  show(id + '-now', as(known.at(-1)[1]));
+  show(id + '-peak', 'Peak ' + as(peak));
+  show(id + '-from', from);
+}
+
+const rtts = [];
+let history, last, timer, pending, paused = false, polls = 0;
+
+// What the history holds, as what happened between two of its moments.
+function drawHistory() {
+  if (!history || history.rows.length < 3) return;
+  const at = name => history.columns.indexOf(name);
+  const from = age(history.rows.at(-1)[0] - history.rows[0][0]) + ' ago';
+  const line = (id, as, value) => draw(id, history.rows.slice(1).map((row, i) => [row[0], value(row, history.rows[i])]), as, from);
+  // A counter that went back is a unit that started again.
+  const grown = (row, was, name) => row[at(name)] >= was[at(name)] ? row[at(name)] - was[at(name)] : null;
+  const per = (name, ms) => (row, was) => {
+    const more = grown(row, was, name);
+    return more === null ? null : more * ms / (row[0] - was[0]);
+  };
+  line('h-memory', bytes, row => row[at('memory')]);
+  line('h-awake', percent, per('awakeMs', 100));
+  line('h-out', flow, per('bytesOut', 1000));
+  line('h-visits', n => few(n) + '/min', per('visits', 60000));
+  line('h-replies', n => few(n) + '/min', per('replies', 60000));
+  line('h-sign', millis, (row, was) => {
+    const signed = grown(row, was, 'signed'), took = grown(row, was, 'signMs');
+    return signed && took !== null ? took / signed : null;
+  });
 }
 function render(m, ms) {
-  const whole = n => Number.isSafeInteger(n) && n >= 0;
   if (!whole(m.uptimeMs) || !m.units) throw Error();
   const units = Object.entries(m.units);
   // A figure of a unit that has not been heard is a dash, never a zero.
   const say = (id, n, as = num) => show(id, whole(n) ? as(n) : '—');
-  const {net = {}, tls = {}, http = {}, keys = {}} = m.units;
+  const pair = (id, a, b, as = num) => show(id, whole(a) && whole(b) ? as(a) + ' / ' + as(b) : '—');
+  const {net = {}, tls = {}, quic = {}, http = {}, files = {}, keys = {}, status = {}} = m.units;
+  const sum = (key, of = units) => of.reduce((all, [, u]) => all + (u[key] ?? 0), 0);
+  // Since the sample before, where the same start of the service made both.
+  const seconds = last && last.units.net?.start === net.start ? (m.uptimeMs - last.uptimeMs) / 1000 : 0;
+  const rate = (unit, key) => {
+    const more = seconds > 0 ? m.units[unit]?.[key] - last.units[unit]?.[key] : NaN;
+    return more >= 0 ? more / seconds : NaN;
+  };
+  const maybe = (n, as) => Number.isNaN(n) ? '—' : as(n);
   show('up', age(m.uptimeMs));
+  show('since', 'Since ' + new Date(Date.now() - m.uptimeMs).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'}));
   show('lat', Math.round(ms) + ' ms');
-  const sum = key => units.length ? units.reduce((all, [, u]) => all + u[key], 0) : undefined;
   say('mem', sum('memory'), bytes);
-  say('millis', keys.signed ? keys.millis : undefined, n => num(n) + ' ms');
+  show('limit', 'of ' + bytes(sum('limit')) + ' allowed');
+  const awake = units.reduce((all, [name]) => all + (rate(name, 'awakeMs') || 0), 0) / 10;
+  show('awake', seconds > 0 ? percent(awake) : percent(100 * sum('awakeMs') / Math.max(1, net.uptimeMs)));
+  show('awake-sub', seconds > 0 ? 'Of one processor, last ' + Math.round(seconds) + ' s' : 'Of one processor, on average');
+  say('visits', (tls.handshakes ?? 0) + (quic.connections ?? 0));
+  say('replies', (http.ok ?? 0) + (http.errors ?? 0) + (quic.ok ?? 0) + (quic.errors ?? 0));
+  say('out', net.bytesOut, bytes);
+  show('in', 'Received: ' + (whole(net.bytesIn) ? bytes(net.bytesIn) : '—'));
+  say('millis', keys.signed ? keys.millis : undefined, millis);
+
   say('bytesIn', net.bytesIn, bytes);
   say('bytesOut', net.bytesOut, bytes);
-  show('frames', whole(net.framesIn) && whole(net.framesOut) ? num(net.framesIn) + ' / ' + num(net.framesOut) : '—');
-  say('open', net.open);
-  say('refused', net.refused);
-  say('ok', http.ok);
-  say('errors', http.errors);
+  show('flow', maybe(rate('net', 'bytesIn'), flow) + ' / ' + maybe(rate('net', 'bytesOut'), flow));
+  pair('frames', net.framesIn, net.framesOut);
+  for (const key of ['open', 'accepted', 'refused', 'unmatchedTcp', 'backlogFull', 'unboundUdp', 'icmp', 'otherProtocols', 'malformed', 'notOurs']) say(key, net[key]);
+  for (const key of ['open', 'connections', 'ok', 'errors', 'repeated', 'broken', 'noPlace']) say('q-' + key, quic[key]);
+  pair('q-datagrams', quic.datagramsIn, quic.datagramsOut);
+  for (const key of ['ok', 'client', 'notFound', 'failed', 'unavailable']) say(key, http[key]);
+  for (const key of ['sent', 'current', 'missing']) say(key, files[key]);
+  say('fileBytes', files.bytes, bytes);
+  say('answers', status.answers);
   say('handshakes', tls.handshakes);
   say('tlsFailed', tls.failed);
-  say('signed', keys.signed);
+  say('classical', tls.classical);
+  say('unsigned', tls.unsigned);
+  say('tlsOther', tls.failed - tls.classical - tls.unsigned);
+  for (const key of ['signed', 'limited', 'logins', 'connections']) say(key, keys[key]);
   say('keysFailed', keys.failed);
+  show('signTimes', keys.signed ? [keys.millis, keys.totalMs / keys.signed, keys.slowest].map(n => num(Math.round(n))).join(' / ') + ' ms' : '—');
+
   const table = el('units');
   table.replaceChildren();
   for (const [name, u] of units) {
     const row = table.insertRow();
-    for (const text of [roles[name] ?? name, u.live ? 'Running' : 'Silent', age(u.uptimeMs), bytes(u.memory), bytes(u.limit)]) {
+    const busy = rate(name, 'awakeMs') / 10;
+    for (const text of [roles[name] ?? name, u.live ? 'Running' : 'Silent', age(u.uptimeMs), num(u.start + 1), bytes(u.memory), bytes(u.peak), bytes(u.limit),
+      percent(Number.isNaN(busy) ? 100 * u.awakeMs / Math.max(1, u.uptimeMs) : busy), num(u.wakes), num(u.objects), num(u.quotaRefusals)]) {
       row.insertCell().textContent = text;
     }
   }
-  plot(ms);
+  last = m;
+  rtts.push(ms);
+  if (rtts.length > 60) rtts.shift();
+  draw('rtt', rtts.map((y, x) => [x - rtts.length + 1, y]), millis, rtts.length + ' samples');
   el('state').className = 'live';
   show('state', 'Live');
-  const wire = {h2: 'HTTP/2', 'http/1.1': 'HTTP/1.1'}[performance.getEntriesByName(new URL('/metrics.json', location.href).href).at(-1)?.nextHopProtocol] ?? 'HTTPS';
+  const seen = performance.getEntriesByType('resource').filter(entry => entry.name.endsWith('/metrics/now.json')).at(-1)?.nextHopProtocol;
+  const wire = {h3: 'HTTP/3', h2: 'HTTP/2', 'http/1.1': 'HTTP/1.1'}[seen] ?? 'HTTPS';
   performance.clearResourceTimings();
+  show('wire', wire);
   show('detail', 'Ferrix · ' + wire + ' · ' + new Date().toLocaleTimeString() + ' · 5 s interval');
 }
 function clear(status, message) {
-  for (const node of document.querySelectorAll('strong, dd')) node.textContent = '—';
-  samples.length = 0;
+  for (const node of document.querySelectorAll('strong, dd[id]')) node.textContent = '—';
+  rtts.length = 0;
+  last = undefined;
   el('units').replaceChildren();
-  for (const id of ['line', 'area']) el(id).removeAttribute('d');
   el('state').className = '';
-  show('peak', '—');
-  show('period', 'No live samples');
   show('state', status);
   show('detail', message);
+}
+async function ask(name, signal) {
+  const r = await fetch('/metrics/' + name, {cache: 'no-store', credentials: 'omit', signal});
+  if (!r.ok) throw Error();
+  return r.json();
 }
 async function refresh() {
   clearTimeout(timer);
   if (paused || document.hidden || pending) return;
-  const start = performance.now();
   const controller = pending = new AbortController();
   const cancel = setTimeout(() => controller.abort(), 4000);
   try {
-    const r = await fetch('/metrics.json', {cache: 'no-store', credentials: 'omit', signal: controller.signal});
-    if (!r.ok) throw Error();
-    const m = await r.json();
-    if (!paused && !document.hidden) render(m, performance.now() - start);
+    const start = performance.now();
+    const m = await ask('now.json', controller.signal);
+    const ms = performance.now() - start;
+    if (!paused && !document.hidden) render(m, ms);
+    // The lines are over the whole uptime: once a minute is enough.
+    if (polls++ % 12 === 0) {
+      history = await ask('history.json', controller.signal);
+      drawHistory();
+    }
   } catch {
+    polls = 0;
     if (!paused && !document.hidden) clear('Unavailable', 'No fresh figures. Retrying in five seconds.');
   } finally {
     pending = null;

@@ -2,6 +2,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_ring::{Reader, Shared, Writer};
@@ -32,6 +33,20 @@ pub fn wall_seconds() -> Option<u64> {
     // `CLOCK_REALTIME_SECONDS`, by number: the apps build against kernels
     // older than the constant.
     ferrix_rt::native::lift_calls::clock_read(Kernel, 1).ok()
+}
+
+/// The unit's sleeps so far, and how long they took in nanoseconds: one
+/// program is one unit.
+static WAKES: AtomicU64 = AtomicU64::new(0);
+static ASLEEP: AtomicU64 = AtomicU64::new(0);
+
+/// Sleep by `wait`, counted for the unit's facts.
+pub fn asleep<T>(wait: impl FnOnce() -> T) -> T {
+    let began = now();
+    let woke = wait();
+    let _ = ASLEEP.fetch_add(now().saturating_sub(began), Ordering::Relaxed);
+    let _ = WAKES.fetch_add(1, Ordering::Relaxed);
+    woke
 }
 
 /// Wait `nanos` on a channel nobody writes.
@@ -136,6 +151,8 @@ impl Unit {
             job: self.job.take(),
             began: now(),
             next: 0,
+            peak: 0,
+            generation: self.generation,
         }
     }
 
@@ -157,6 +174,8 @@ pub struct Facts {
     job: Option<Job<Kernel>>,
     began: u64,
     next: u64,
+    peak: u64,
+    generation: u32,
 }
 
 impl Facts {
@@ -166,26 +185,56 @@ impl Facts {
         self.link.is_some()
     }
 
+    /// What every unit says ([`crate::COMMON`]), of this one now.
+    pub fn common(&mut self) -> Vec<u64> {
+        let quota = |resource| self.job.as_ref().and_then(|job| job.quota(resource).ok());
+        let memory = quota(Resource::Memory);
+        let objects = quota(Resource::Objects);
+        let refused = [memory, objects, quota(Resource::Tasks)]
+            .iter()
+            .flatten()
+            .fold(0_u64, |all, quota| all.saturating_add(quota.refused));
+        let held = memory.map_or(0, |quota| quota.used);
+        self.peak = self.peak.max(held);
+        let ran = now().saturating_sub(self.began);
+        let awake = ran.saturating_sub(ASLEEP.load(Ordering::Relaxed));
+        alloc::vec![
+            held,
+            memory.map_or(0, |quota| quota.limit),
+            ran.checked_div(1_000_000).unwrap_or(0),
+            self.peak,
+            objects.map_or(0, |quota| quota.used),
+            refused,
+            WAKES.load(Ordering::Relaxed),
+            awake.checked_div(1_000_000).unwrap_or(0),
+            u64::from(self.generation),
+        ]
+    }
+
     /// Say this unit's `counters`, if a second has passed. A reader that is
     /// gone or behind costs nothing: the message is dropped.
     pub fn tell(&mut self, counters: &[u64]) {
-        let t = now();
-        let Some(link) = self.link.as_ref().filter(|_| t >= self.next) else {
+        if self.link.is_none() {
             return;
-        };
+        }
+        if let Some(message) = self.message(counters)
+            && let Some(link) = &self.link
+        {
+            let _ = link.write(&message);
+        }
+    }
+
+    /// The message [`Self::tell`] sends, once a second: for a unit that has
+    /// another link to who shows it, and says it there.
+    pub fn message(&mut self, counters: &[u64]) -> Option<Vec<u8>> {
+        let t = now();
+        if t < self.next {
+            return None;
+        }
         self.next = t.saturating_add(1_000_000_000);
-        let memory = self
-            .job
-            .as_ref()
-            .and_then(|job| job.quota(Resource::Memory).ok());
-        let ran = t.saturating_sub(self.began).checked_div(1_000_000);
-        let mut facts = alloc::vec![
-            memory.map_or(0, |quota| quota.used),
-            memory.map_or(0, |quota| quota.limit),
-            ran.unwrap_or(0),
-        ];
+        let mut facts = self.common();
         facts.extend_from_slice(counters);
-        let _ = link.write(&encode_facts(&facts));
+        Some(encode_facts(&facts))
     }
 }
 
@@ -253,7 +302,7 @@ impl Bell {
         if waiting {
             return;
         }
-        if let Ok(packet) = self.port.wait(Deadline::At(deadline))
+        if let Ok(packet) = asleep(|| self.port.wait(Deadline::At(deadline)))
             && let Some(armed) = usize::try_from(packet.key)
                 .ok()
                 .and_then(|at| self.armed.get_mut(at))
@@ -409,4 +458,37 @@ pub fn join(link: &Channel<Kernel>, capacity: usize) -> Result<Joined, &'static 
         incoming,
         outgoing,
     })
+}
+
+/// The largest bundle served.
+const MOST_BUNDLE: usize = 268_435_456;
+
+/// The bundle: the sealed data file handed `at` that place, mapped
+/// read-only, cut to the length its header says (the rest of its last page
+/// is zero).
+#[must_use]
+pub fn handed_bundle(unit: &Unit, at: usize, who: &str) -> Option<&'static [u8]> {
+    let Some(file) = unit.handed.get(at) else {
+        ferrix_rt::notice!("{who}: no bundle was handed to it");
+        return None;
+    };
+    let size = file
+        .size()
+        .ok()
+        .and_then(|size| usize::try_from(size).ok())
+        .filter(|&size| size > 0 && size <= MOST_BUNDLE)?;
+    let Ok(pages) = Region::map_read(file, size) else {
+        ferrix_rt::notice!("{who}: the bundle did not map read-only");
+        return None;
+    };
+    let Some(length) = ferrgate_bundle::length(pages) else {
+        ferrix_rt::notice!("{who}: the handed file is not a bundle");
+        return None;
+    };
+    let (bundle, rest) = pages.split_at_checked(length)?;
+    if rest.iter().any(|&byte| byte != 0) {
+        ferrix_rt::notice!("{who}: bytes after the bundle");
+        return None;
+    }
+    Some(bundle)
 }

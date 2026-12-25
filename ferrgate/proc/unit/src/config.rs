@@ -18,9 +18,9 @@ use ferrgate_fgconf::toml::parse;
 
 /// The ports steered to ferrgate, until NS-6a's grant says them.
 pub const STEERED: [u16; 2] = [80, 443];
-/// The UDP ports steered to ferrgate: none until QUIC (PHASES.md A8) puts
-/// UDP 443 in the manifest.
-pub const STEERED_UDP: [u16; 0] = [];
+/// The UDP ports steered to ferrgate where its configuration previews HTTP/3
+/// (PHASES.md A8), whose service then declares UDP 443; none otherwise.
+pub const PREVIEW_UDP: [u16; 1] = [443];
 /// A unit's promise, bytes: its row's `limit_bytes`.
 pub const PROMISE: u64 = 33_554_432;
 /// The longest configuration read.
@@ -31,7 +31,7 @@ pub const MOST_BYTES: usize = 1_048_576;
 pub fn grants() -> Grants {
     Grants {
         steered: STEERED.to_vec(),
-        steered_udp: STEERED_UDP.to_vec(),
+        steered_udp: Vec::new(),
         promise: PROMISE,
     }
 }
@@ -57,14 +57,16 @@ pub(crate) fn read_for(bytes: &[u8], test_wire: bool) -> Result<Plan, Vec<String
     let text = core::str::from_utf8(text)
         .map_err(|_| vec![String::from("the configuration is not UTF-8")])?;
     let root = parse(text).map_err(|error| vec![format!("line {error}")])?;
+    let mut grant = grants();
+    if test_wire || ferrgate_fgconf::plan::previewed(&root).h3 {
+        grant.steered_udp.extend(PREVIEW_UDP);
+    }
     let result = if test_wire {
-        let mut grant = grants();
-        grant.steered_udp.push(443);
         let mut serving = ferrgate_fgconf::plan::SERVED;
         serving.h3 = true;
         ferrgate_fgconf::plan::read_serving(&root, &grant, serving)
     } else {
-        read(&root, &grants())
+        read(&root, &grant)
     };
     result.map_err(|problems| {
         problems
@@ -212,6 +214,36 @@ mod tests {
             !ferrgate_fgconf::plan::SERVED.h3,
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn a_preview_opens_the_protocols_it_names_and_no_other() {
+        let h2 = HTTPS.replacen(
+            "tls = true\n",
+            "tls = true\nprotocols = [\"http1\", \"h2\"]\n",
+            1,
+        );
+        assert!(read_plan(h2.as_bytes()).is_err());
+        let preview = |names: &str| {
+            h2.replacen(
+                "version = 1\n",
+                &format!("version = 1\npreview = {names}\n"),
+                1,
+            )
+        };
+        let plan = read_plan(preview("[\"h2\"]").as_bytes()).unwrap();
+        assert!(plan.listeners.iter().any(|listener| listener.protocols.h2));
+        assert!(read_plan(preview("[\"h3\"]").as_bytes()).is_err());
+        assert!(read_plan(preview("[\"h4\"]").as_bytes()).is_err());
+        let deployed = include_str!("../../../deploy/oci/ferrgate.fgconf.toml")
+            .replace("@SITE@", &"0".repeat(64));
+        let plan = read_plan(deployed.as_bytes()).unwrap();
+        assert!(
+            plan.listeners
+                .iter()
+                .any(ferrgate_fgconf::plan::Listener::udp)
+        );
+        assert_eq!(proxied_prefix(&plan), Some("metrics"));
     }
 
     #[test]

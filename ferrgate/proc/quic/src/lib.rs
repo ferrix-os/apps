@@ -1,6 +1,8 @@
 //! Bounded QUIC v1 and HTTP/3 datagram engine for direct file responses.
 //! The caller owns UDP, time, admission, the site generation and timers.
-//! Experimental host and native test path pending loss recovery.
+//! A packet nobody acknowledged is sent again, as its frames in a new packet,
+//! after a timeout that doubles ([`Connection::tick`]). There is no congestion
+//! control: what one connection may have in flight is bounded instead.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -72,7 +74,24 @@ pub struct Connection {
     ready: bool,
     streams: Streams,
     outgoing: Vec<Vec<u8>>,
+    unacknowledged: Vec<Sent>,
+    repeated: u64,
 }
+
+/// A packet's frames, kept until the peer has them.
+struct Sent {
+    level: Level,
+    number: u64,
+    frame: Vec<u8>,
+    /// When it goes again, once the caller has said the time.
+    due: Option<u64>,
+    tries: u32,
+}
+
+/// How long the first acknowledgement may take, milliseconds; each try
+/// doubles it. A connection ends at the last one unanswered.
+const PATIENCE: u64 = 300;
+const TRIES: u32 = 6;
 
 /// Address validation result.
 pub enum Admission {
@@ -139,6 +158,8 @@ impl Listener {
             ready: false,
             streams: Streams::default(),
             outgoing: Vec::new(),
+            unacknowledged: Vec::new(),
+            repeated: 0,
         })))
     }
 }
@@ -146,7 +167,7 @@ impl Listener {
 impl Connection {
     /// Number of response streams completed by this connection.
     pub fn replies(&self) -> usize {
-        self.streams.finished.len()
+        self.streams.replies
     }
     /// Completed streams that returned HTTP 4xx or 5xx.
     pub fn failed_replies(&self) -> u64 {
@@ -168,7 +189,7 @@ impl Connection {
         }
     }
     fn send(&mut self, level: Level, frame: Vec<u8>) -> Result<(), Error> {
-        if self.outgoing.len() >= 128 {
+        if self.outgoing.len() >= 128 || self.unacknowledged.len() >= 256 {
             return Err(Error::Limit);
         }
         let space = match level {
@@ -176,9 +197,73 @@ impl Connection {
             Level::Handshake => &mut self.handshake,
             Level::Application => &mut self.app,
         };
+        // An acknowledgement alone is never acknowledged.
+        if frame.first() != Some(&2) {
+            self.unacknowledged.push(Sent {
+                level,
+                number: space.sent,
+                frame: frame.clone(),
+                due: None,
+                tries: 0,
+            });
+        }
         self.outgoing
             .push(space.seal(level, &self.client, &self.local, frame)?);
         Ok(())
+    }
+
+    /// Give the packets sent since the last call their time, and return the
+    /// datagrams to send again. Call it after [`Self::receive`]'s datagrams
+    /// went out, and at [`Self::due`].
+    ///
+    /// # Errors
+    ///
+    /// The peer is gone: it acknowledged nothing through every try.
+    pub fn tick(&mut self, now: u64) -> Result<Vec<Vec<u8>>, Error> {
+        let mut again = Vec::new();
+        let mut waiting = Vec::new();
+        for mut sent in core::mem::take(&mut self.unacknowledged) {
+            let space = match sent.level {
+                Level::Initial => &mut self.initial,
+                Level::Handshake => &mut self.handshake,
+                Level::Application => &mut self.app,
+            };
+            // A level whose keys are gone is settled.
+            if space.keys.is_none() {
+                continue;
+            }
+            if sent.due.is_some_and(|due| due <= now) {
+                sent.tries += 1;
+                if sent.tries >= TRIES {
+                    return Err(Error::Closed);
+                }
+                sent.number = space.sent;
+                again.push(space.seal(
+                    sent.level,
+                    &self.client,
+                    &self.local,
+                    sent.frame.clone(),
+                )?);
+                sent.due = None;
+                self.repeated += 1;
+            }
+            let _ = sent.due.get_or_insert(now + (PATIENCE << sent.tries));
+            waiting.push(sent);
+        }
+        self.unacknowledged = waiting;
+        Ok(again)
+    }
+
+    /// When [`Self::tick`] has something to send again.
+    #[must_use]
+    pub fn due(&self) -> Option<u64> {
+        self.unacknowledged.iter().filter_map(|sent| sent.due).min()
+    }
+
+    /// How many packets went more than once.
+    #[must_use]
+    pub const fn repeated(&self) -> u64 {
+        self.repeated
     }
     fn crypto(
         &mut self,
@@ -315,9 +400,12 @@ impl Connection {
             let frame = frames::next(&mut clear)?;
             ack |= !matches!(frame, Frame::Padding | Frame::Ack { .. } | Frame::Close);
             match frame {
-                Frame::Ack { largest } if largest >= self.space(level).sent => {
+                Frame::Ack { largest, .. } if largest >= self.space(level).sent => {
                     return Err(Error::Framing);
                 }
+                Frame::Ack { ranges, .. } => self
+                    .unacknowledged
+                    .retain(|sent| sent.level != level || !ranges.holds(sent.number)),
                 Frame::Crypto { offset, data } => self.crypto(level, offset, data, site)?,
                 Frame::Stream {
                     id,
@@ -338,7 +426,15 @@ impl Connection {
                     response.extend_from_slice(&token);
                     self.send(level, response)?;
                 }
-                Frame::Reset { .. } | Frame::Stop { .. } => return Err(Error::Cancelled),
+                Frame::Reset { id, final_size } => {
+                    for frame in self.streams.reset(id, final_size)? {
+                        self.send(level, frame)?;
+                    }
+                }
+                // A reply is whole when it is sent, so there is nothing to
+                // stop; without the control stream there is no connection.
+                Frame::Stop { id } if id & 3 == 0 => (),
+                Frame::Stop { .. } => return Err(Error::Cancelled),
                 _ => (),
             }
         }

@@ -1,5 +1,6 @@
 //! `fg-status`, a unit of the service (`lib.rs`): it hears the other units'
-//! facts and answers `fg-http`'s requests with them.
+//! facts and answers `fg-http`'s requests with them, and `fg-quic`'s questions
+//! on the `figures` link, which brings that unit's facts too.
 
 #![no_std]
 #![no_main]
@@ -12,7 +13,7 @@ use alloc::vec::Vec;
 use ferrgate_heap as _;
 use ferrgate_http1::HttpDate;
 use ferrgate_proxy_unit::{CHUNK, MOST_REQUEST, answer, chunk, read_request};
-use ferrgate_status_unit::{Heard, closes, figures, respond};
+use ferrgate_status_unit::{Heard, History, asked_name, closes, figures, respond};
 use ferrgate_unit::{Bell, FACTS_BYTES, Unit, decode_facts, now, read, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
@@ -35,6 +36,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
 fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'static str> {
     let mut unit = Unit::start(bootstrap)?;
     let proxy = unit.end("proxy").ok_or("no `proxy` link")?;
+    let direct = unit.end("figures");
     let (names, links): (Vec<_>, Vec<_>) = unit.facts_of().into_iter().unzip();
     let mut units: Vec<Heard> = names
         .into_iter()
@@ -49,7 +51,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
         unit.generation,
         units.len()
     );
-    let mut bell = Bell::new(links.len().saturating_add(1))?;
+    for name in ["quic", "status"] {
+        units.push(Heard {
+            name: name.into(),
+            facts: Vec::new(),
+            at: 0,
+        });
+    }
+    let mut own = unit.facts();
+    let mut history = History::default();
+    let mut bell = Bell::new(links.len().saturating_add(2))?;
     let mut message = vec![0_u8; MOST_REQUEST];
     let mut facts = [0_u8; FACTS_BYTES];
     let mut samples = 0_u64;
@@ -63,6 +74,51 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
                 }
             }
         }
+        let mut questions: Vec<Vec<u8>> = Vec::new();
+        if let Some(direct) = &direct {
+            while let Some((length, _)) = read(direct, &mut message)? {
+                let said = message.get(..length).unwrap_or(&[]);
+                if let Some(facts) = decode_facts(said) {
+                    if let Some(quic) = units.iter_mut().find(|unit| unit.name == "quic") {
+                        quic.facts = facts;
+                        quic.at = millis;
+                    }
+                } else if questions.len() < 16 {
+                    questions.push(said.to_vec());
+                }
+            }
+        }
+        if let Some(this) = units.last_mut() {
+            this.facts = own.common();
+            this.facts.push(samples);
+            this.at = millis;
+        }
+        history.note(&units, millis);
+        let named = |name: &str, samples: u64| match name {
+            "now.json" => Some(figures(&units, millis, samples)),
+            "history.json" => Some(history.json()),
+            _ => None,
+        };
+        // A question is `?`, a number to repeat and a name; nothing after the
+        // number is a name there is no figure for.
+        if let Some(direct) = &direct {
+            for asked in &questions {
+                let Some((id, name)) = asked
+                    .strip_prefix(b"?")
+                    .and_then(|asked| asked.split_first_chunk::<8>())
+                else {
+                    continue;
+                };
+                samples = samples.saturating_add(1);
+                let json = core::str::from_utf8(name)
+                    .ok()
+                    .and_then(|name| named(name, samples))
+                    .unwrap_or_default();
+                let mut answer = id.to_vec();
+                answer.extend_from_slice(json.as_bytes());
+                let _ = direct.write(&answer);
+            }
+        }
         while let Some((length, _)) = read(&proxy, &mut message)? {
             let Ok(asked) = read_request(message.get(..length).unwrap_or(&[])) else {
                 ferrix_rt::notice!("fg-status: a message that is not a request");
@@ -71,11 +127,15 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
             samples = samples.saturating_add(1);
             let reads = asked.bytes.starts_with(b"GET ") || asked.bytes.starts_with(b"HEAD ");
             let date = wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix);
-            let json = figures(&units, millis, samples);
-            let whole = respond(reads, &json, &asked.side, &date).map_err(|_| "no memory")?;
+            let json = named(asked_name(&asked.bytes), samples);
+            let whole =
+                respond(reads, json.as_deref(), &asked.side, &date).map_err(|_| "no memory")?;
             reply(&proxy, asked.id, &whole, closes(&asked.side));
         }
-        let ends: Vec<&Channel<Kernel>> = core::iter::once(&proxy).chain(&links).collect();
+        let ends: Vec<&Channel<Kernel>> = core::iter::once(&proxy)
+            .chain(&direct)
+            .chain(&links)
+            .collect();
         bell.wait(&ends, now().saturating_add(CEILING));
     }
 }

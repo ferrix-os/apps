@@ -17,36 +17,106 @@
 <p class="summary">Ferrgate on Ferrix, <code>fast</code> profile &nbsp;·&nbsp; no Linux underneath &nbsp;·&nbsp; 1 GiB virtual machine</p>
 <noscript>Enable JavaScript to read the live counters.</noscript>
 <section class="cards" aria-label="Current measurements">
-<article><h2>Uptime</h2><strong id="up">—</strong><small>Since Ferrix started</small></article>
+<article><h2>Uptime</h2><strong id="up">—</strong><small id="since">Since Ferrix started</small></article>
 <article><h2>Latency</h2><strong id="lat">—</strong><small>Your browser's round trip</small></article>
-<article><h2>Service memory</h2><strong id="mem">—</strong><small id="limit">All units of the web server</small></article>
+<article><h2>Service memory</h2><strong id="mem">—</strong><small id="limit">of the units' limits</small></article>
+<article><h2>Active time</h2><strong id="awake">—</strong><small id="awake-sub">Share of one processor</small></article>
+<article><h2>Visitors' connections</h2><strong id="visits">—</strong><small>Handshakes since the start</small></article>
+<article><h2>Replies</h2><strong id="replies">—</strong><small id="rate">Pages and files</small></article>
+<article><h2>Data sent</h2><strong id="out">—</strong><small id="in">Received: —</small></article>
 <article><h2>Vault signature</h2><strong id="millis">—</strong><small>Time the latest one took</small></article>
 </section>
-<section class="plot">
-<div><h2>Response time</h2><small id="period">Waiting for samples</small></div>
-<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Latency of the latest successful requests in milliseconds">
-<defs><linearGradient id="fade" x2="0" y2="1"><stop stop-color="#ff7a2b" stop-opacity=".36"/><stop offset="1" stop-color="#ff7a2b" stop-opacity="0"/></linearGradient></defs>
-<path d="M0 10H720M0 55H720M0 100H720" stroke="#30363e" stroke-dasharray="4 5"/>
-<path id="area" fill="url(#fade)"/><path id="line" stroke="#ff873f" fill="none" stroke-width="2.5" vector-effect="non-scaling-stroke"/>
-</svg>
-<div><small id="peak">—</small><small>Now</small></div>
-</section>
+<section class="plot"><div><h2>Response time in your browser</h2><small id="rtt-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Latency of the latest requests in milliseconds"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="rtt-area"/><path class="line" id="rtt-line"/></svg>
+<div><small id="rtt-from">—</small><small id="rtt-peak">—</small><small>Now</small></div></section>
+<h2 class="group">Since the start</h2>
+<div class="tables charts">
+<section class="plot"><div><h2>Memory of all units</h2><small id="h-memory-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Memory over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-memory-area"/><path class="line" id="h-memory-line"/></svg>
+<div><small id="h-memory-from">—</small><small id="h-memory-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>Active time</h2><small id="h-awake-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Share of one processor over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-awake-area"/><path class="line" id="h-awake-line"/></svg>
+<div><small id="h-awake-from">—</small><small id="h-awake-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>Data sent</h2><small id="h-out-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Bytes sent per second over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-out-area"/><path class="line" id="h-out-line"/></svg>
+<div><small id="h-out-from">—</small><small id="h-out-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>New connections</h2><small id="h-visits-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Handshakes per minute over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-visits-area"/><path class="line" id="h-visits-line"/></svg>
+<div><small id="h-visits-from">—</small><small id="h-visits-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>Replies</h2><small id="h-replies-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Replies per minute over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-replies-area"/><path class="line" id="h-replies-line"/></svg>
+<div><small id="h-replies-from">—</small><small id="h-replies-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>Vault signing time</h2><small id="h-sign-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Mean time of a signature over the uptime"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-sign-area"/><path class="line" id="h-sign-line"/></svg>
+<div><small id="h-sign-from">—</small><small id="h-sign-peak">—</small><small>Now</small></div></section>
+</div>
+<h2 class="group">Units of the web server</h2>
+<section class="plot"><div class="scroll"><table><thead><tr><th>Unit</th><th>State</th><th>Uptime</th><th>Start</th><th>Memory</th><th>Peak</th><th>Limit</th><th>Active</th><th>Wake-ups</th><th>Kernel objects</th><th>Refusals</th></tr></thead><tbody id="units"></tbody></table></div>
+<p class="hint">The web server is split into processes that share nothing but the links between them. The one that reads the network has no key, and the one that holds the key's access cannot read a file. “Active” is the time a unit was not asleep; “Start” counts the service's restarts, and a restart sets the counters back to zero.</p></section>
+<h2 class="group">Traffic</h2>
 <div class="tables">
 <section><h2>Network</h2><dl>
-<dt>Received</dt><dd id="bytesIn">—</dd><dt>Sent</dt><dd id="bytesOut">—</dd>
+<dt>Received</dt><dd id="bytesIn">—</dd>
+<dt>Sent</dt><dd id="bytesOut">—</dd>
+<dt>Receiving / sending now</dt><dd id="flow">—</dd>
 <dt>Frames in / out</dt><dd id="frames">—</dd>
-<dt>Open connections</dt><dd id="open">—</dd><dt>Connections refused</dt><dd id="refused">—</dd></dl></section>
-<section><h2>Requests</h2><dl>
-<dt>Answered · without these figures</dt><dd id="ok">—</dd><dt>Errors · 4xx–5xx</dt><dd id="errors">—</dd>
-<dt>TLS handshakes</dt><dd id="handshakes">—</dd><dt>Failed handshakes</dt><dd id="tlsFailed">—</dd></dl></section>
+<dt>Open TCP connections</dt><dd id="open">—</dd>
+<dt>Accepted</dt><dd id="accepted">—</dd>
+<dt>Refused, no place free</dt><dd id="refused">—</dd></dl></section>
+<section><h2>HTTP/3</h2><dl>
+<dt>Open connections</dt><dd id="q-open">—</dd>
+<dt>Connections made</dt><dd id="q-connections">—</dd>
+<dt>Datagrams in / out</dt><dd id="q-datagrams">—</dd>
+<dt>Replies</dt><dd id="q-ok">—</dd>
+<dt>Errors · 4xx–5xx</dt><dd id="q-errors">—</dd>
+<dt>Packets sent again</dt><dd id="q-repeated">—</dd>
+<dt>Connections broken off</dt><dd id="q-broken">—</dd>
+<dt>Refused, no place free</dt><dd id="q-noPlace">—</dd></dl><p class="hint">Its replies include the requests for these figures.</p></section>
+<section><h2>HTTP/1.1 and HTTP/2</h2><dl>
+<dt>Replies</dt><dd id="ok">—</dd>
+<dt>Client errors · 4xx</dt><dd id="client">—</dd>
+<dt>Of which 404</dt><dd id="notFound">—</dd>
+<dt>Server errors · 500</dt><dd id="failed">—</dd>
+<dt>Unavailable · 503</dt><dd id="unavailable">—</dd></dl><p class="hint">These figures' own requests are not counted here.</p></section>
+<section><h2>Page files</h2><dl>
+<dt>Sent</dt><dd id="sent">—</dd>
+<dt>Already current in the browser</dt><dd id="current">—</dd>
+<dt>Not found</dt><dd id="missing">—</dd>
+<dt>Bytes sent</dt><dd id="fileBytes">—</dd>
+<dt>Requests for these figures</dt><dd id="answers">—</dd></dl><p class="hint">Files for HTTP/1.1 and HTTP/2. HTTP/3 serves a copy of its own.</p></section>
+<section><h2>TLS over TCP</h2><dl>
+<dt>Handshakes</dt><dd id="handshakes">—</dd>
+<dt>Failed</dt><dd id="tlsFailed">—</dd>
+<dt>No post-quantum key exchange</dt><dd id="classical">—</dd>
+<dt>No signature from the vault</dt><dd id="unsigned">—</dd>
+<dt>Failed otherwise</dt><dd id="tlsOther">—</dd></dl></section>
+<section><h2>Packets without a receiver</h2><dl>
+<dt>Unmatched TCP</dt><dd id="unmatchedTcp">—</dd>
+<dt>Accept queue full</dt><dd id="backlogFull">—</dd>
+<dt>Unbound UDP</dt><dd id="unboundUdp">—</dd>
+<dt>ICMP</dt><dd id="icmp">—</dd>
+<dt>Other protocols</dt><dd id="otherProtocols">—</dd>
+<dt>Malformed</dt><dd id="malformed">—</dd>
+<dt>Addressed elsewhere</dt><dd id="notOurs">—</dd></dl><p class="hint">Mostly scanners that look for open doors.</p></section>
 </div>
-<section class="plot"><div><h2>Units of the web server</h2><small>One process each</small></div>
-<div class="scroll"><table><thead><tr><th>Unit</th><th>State</th><th>Uptime</th><th>Memory</th><th>Limit</th></tr></thead><tbody id="units"></tbody></table></div>
-<small>The web server is split up. The unit that reads the network has no key, and the one that holds the key's access cannot read a file. When a unit restarts, its counters start at zero.</small>
-</section>
-<section class="plot"><div><h2>Web key</h2><small>Oracle hardware security module</small></div><dl>
-<dt>Signatures made</dt><dd id="signed">—</dd><dt>Failed</dt><dd id="keysFailed">—</dd></dl>
-<p class="summary note">This site's private key never reaches this machine. Each new TLS handshake asks the vault for one signature.</p>
-</section>
+<h2 class="group">Security</h2>
+<div class="tables">
+<section><h2>Web key · Oracle hardware security module</h2><dl>
+<dt>Signatures made</dt><dd id="signed">—</dd>
+<dt>Failed</dt><dd id="keysFailed">—</dd>
+<dt>Latest / average / slowest</dt><dd id="signTimes">—</dd>
+<dt>Refused, more than 16 a second</dt><dd id="limited">—</dd>
+<dt>Logins with the machine's certificate</dt><dd id="logins">—</dd>
+<dt>Connections to the vault</dt><dd id="connections">—</dd></dl><p class="hint">This site's private key never reaches this machine. Each new handshake asks the vault for one signature.</p></section>
+<section><h2>This connection</h2><dl>
+<dt>Protocol</dt><dd id="wire">—</dd>
+<dt>Encryption</dt><dd>TLS 1.3</dd>
+<dt>Key exchange</dt><dd>X25519 + ML-KEM-768</dd>
+<dt>Certificate key</dt><dd>ECDSA P-384</dd>
+<dt>Certificate</dt><dd>Let's Encrypt</dd>
+<dt>Machine</dt><dd>Oracle VM, 1 GiB, VirtIO</dd>
+<dt>System</dt><dd>Ferrix 0.3.1, fast</dd></dl>
+<p class="hint">The key exchange is safe against a recording that a quantum computer opens later. Browsers without it cannot connect.</p></section>
+</div>
 <footer><span id="detail">Sampling every five seconds</span><button type="button" id="toggle">Pause</button></footer>
 </main></body></html>

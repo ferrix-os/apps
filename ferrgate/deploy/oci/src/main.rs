@@ -84,9 +84,9 @@ impl Wire {
         Ok(moved)
     }
 
-    /// Sleep until a frame, a message on `link`, the stack's timer or
+    /// Sleep until a frame, a message on one of `links`, the stack's timer or
     /// `until`, nanoseconds.
-    fn sleep(&mut self, link: Option<&Channel<Kernel>>, until: u64) {
+    fn sleep(&mut self, links: &[Channel<Kernel>], until: u64) {
         if self.ring.pending() {
             return;
         }
@@ -95,7 +95,7 @@ impl Wire {
             .poll_at()
             .map_or(u64::MAX, |at| at.saturating_mul(1_000_000));
         let until = until.min(timer).max(now().saturating_add(1_000_000));
-        let ends: Vec<&Channel<Kernel>> = core::iter::once(self.ring.end()).chain(link).collect();
+        let ends: Vec<&Channel<Kernel>> = core::iter::once(self.ring.end()).chain(links).collect();
         self.bell.wait(&ends, until);
         self.ring.woke();
     }
@@ -131,7 +131,7 @@ impl Wire {
                 return Err(Error::What("the service did not answer"));
             }
             if !moved {
-                self.sleep(None, end * 1_000_000);
+                self.sleep(&[], end * 1_000_000);
             }
         }
     }
@@ -160,7 +160,7 @@ impl Tcp<'_> {
             return Err(Error::What("the service took too long"));
         }
         if !self.wire.turn()? {
-            self.wire.sleep(None, self.end * 1_000_000);
+            self.wire.sleep(&[], self.end * 1_000_000);
         }
         Ok(())
     }
@@ -312,8 +312,15 @@ struct Vault<'s> {
     second: (u64, u32),
     signed: u64,
     failed: u64,
-    /// How long the last signature took, milliseconds.
+    /// How long the last signature took, the longest, and all, milliseconds.
     took: u64,
+    slowest: u64,
+    total: u64,
+    /// Logins, connections to the vault, and signatures refused for asking
+    /// more than [`PER_SECOND`].
+    logins: u64,
+    connections: u64,
+    limited: u64,
 }
 
 impl Vault<'_> {
@@ -331,6 +338,7 @@ impl Vault<'_> {
         self.session = None;
         let settings = self.reach.settings;
         self.session = Some(login(&mut self.reach, &self.client, settings, &RANDOM)?);
+        self.logins += 1;
         Ok(())
     }
 
@@ -381,6 +389,7 @@ impl Vault<'_> {
         self.client.set_time(self.reach.clock())?;
         let link = self.client.link(&self.reach.settings.vault.0)?;
         let id = self.reach.connect(Service::Vault)?;
+        self.connections += 1;
         self.sign_on(id, link, millis(), digest)
     }
 
@@ -448,6 +457,7 @@ impl Holder<'_> {
             vault.second = (second, 0);
         }
         if vault.second.1 >= PER_SECOND {
+            vault.limited += 1;
             return Err(Refusal::RateLimited);
         }
         vault.second.1 += 1;
@@ -457,6 +467,8 @@ impl Holder<'_> {
             Ok(signature) => {
                 vault.signed += 1;
                 vault.took = millis().saturating_sub(began);
+                vault.slowest = vault.slowest.max(vault.took);
+                vault.total += vault.took;
                 if vault.signed == 1 {
                     ferrix_rt::notice!(
                         "fg-keys-oci: first signature by the vault, in {} ms",
@@ -525,9 +537,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     let spki = ferrgate_keys::csr::certificate_spki(&leaf)
         .map_err(|_| "the chain's leaf did not read")?
         .to_vec();
-    let keys = unit.end("keys").ok_or("no `keys` link")?;
+    // fg-tls's, and fg-quic's where the service has one.
+    let keys: Vec<Channel<Kernel>> = ["keys", "keys-quic"]
+        .into_iter()
+        .filter_map(|name| unit.end(name))
+        .collect();
+    if keys.is_empty() {
+        return Err("no `keys` link".into());
+    }
     let end = unit.net_end().ok_or("no `net` end: it has no ports")?;
-    let bell = Bell::new(2)?;
+    let bell = Bell::new(3)?;
     let ring = Ring::take(end, bell.port(), "fg-keys-oci")?;
     let plan = Plan {
         mac: ring.mac,
@@ -558,6 +577,11 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
         signed: 0,
         failed: 0,
         took: 0,
+        slowest: 0,
+        total: 0,
+        logins: 0,
+        connections: 0,
+        limited: 0,
     };
     if ferrgate_keyproto::p384_point_of_spki(&spki).is_none() {
         return Err("the leaf's key is not P-384".into());
@@ -573,13 +597,25 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     let (mut logged_in, mut refused) = (false, 0_u64);
     loop {
         let mut moved = false;
-        while let Some((length, _)) = read(&keys, &mut request)? {
-            moved = true;
-            let answer = holder.serve(request.get(..length).unwrap_or(&[]));
-            let _ = keys.write(&answer);
+        // One of each in turn, so that neither starves the other.
+        for link in &keys {
+            if let Some((length, _)) = read(link, &mut request)? {
+                moved = true;
+                let answer = holder.serve(request.get(..length).unwrap_or(&[]));
+                let _ = link.write(&answer);
+            }
         }
         let vault = &mut holder.vault;
-        facts.tell(&[vault.signed, vault.failed, vault.took]);
+        facts.tell(&[
+            vault.signed,
+            vault.failed,
+            vault.took,
+            vault.slowest,
+            vault.total,
+            vault.logins,
+            vault.connections,
+            vault.limited,
+        ]);
         moved |= vault.reach.wire.turn().map_err(said)?;
         if vault.reach.wire.net.current_lease().is_some() {
             let waiting = millis() < vault.login_at;
@@ -605,7 +641,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
             vault
                 .reach
                 .wire
-                .sleep(Some(&keys), now().saturating_add(CEILING));
+                .sleep(&keys, now().saturating_add(CEILING));
         }
     }
 }

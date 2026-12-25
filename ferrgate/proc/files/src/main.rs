@@ -22,9 +22,6 @@ use ferrix_rt::native::handle::{Deadline, Object as _};
 
 ferrix_rt::entry!(main);
 
-/// The most bytes of a bundle mapped.
-const MOST_BUNDLE: usize = 268_435_456;
-
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut unit = match Unit::start(bootstrap) {
         Ok(unit) => unit,
@@ -44,7 +41,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         ferrix_rt::notice!("fg-files: no `files` link");
         return 2;
     };
-    let Some(site) = handed_bundle(&unit) else {
+    let Some(site) = ferrgate_unit::handed_bundle(&unit, 1, "fg-files") else {
         return 3;
     };
     let Ok(bundle) = Bundle::open(site, &digest) else {
@@ -58,15 +55,18 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     );
     let mut facts = unit.facts();
     let mut message = vec![0_u8; 65_536];
-    let mut fetched_files = 0_u64;
+    // Files sent, copies found current, names not there, and bytes sent.
+    let mut counts = [0_u64; 4];
     loop {
-        facts.tell(&[fetched_files]);
+        facts.tell(&counts);
         let until = if facts.told() {
             Deadline::At(ferrgate_unit::now().saturating_add(1_000_000_000))
         } else {
             Deadline::Never
         };
-        let _ = link.wait_one(Signals::READABLE | Signals::PEER_CLOSED, until);
+        let _ = ferrgate_unit::asleep(|| {
+            link.wait_one(Signals::READABLE | Signals::PEER_CLOSED, until)
+        });
         let length = match read(&link, &mut message) {
             Ok(Some((length, _))) => length,
             Ok(None) => continue,
@@ -87,7 +87,16 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }),
             Err(_) => Fetched::NotFound,
         };
-        fetched_files = fetched_files.saturating_add(1);
+        let [sent, current, missing, bytes] = &mut counts;
+        let count = match &fetched {
+            Fetched::Found { contents, .. } => {
+                *bytes = bytes.saturating_add(u64::try_from(contents.len()).unwrap_or(0));
+                sent
+            }
+            Fetched::NotModified { .. } => current,
+            _ => missing,
+        };
+        *count = count.saturating_add(1);
         for part in wire::answer(&fetched) {
             let Ok(tagged) = wire::tagged(ticket, &part) else {
                 return 5;
@@ -97,33 +106,4 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             }
         }
     }
-}
-
-/// The bundle: the sealed data file handed after the configuration, mapped
-/// read-only, cut to the length its header says (the rest of its last page
-/// is zero).
-fn handed_bundle(unit: &Unit) -> Option<&'static [u8]> {
-    let Some(file) = unit.handed.get(1) else {
-        ferrix_rt::notice!("fg-files: no bundle was handed to it");
-        return None;
-    };
-    let size = file
-        .size()
-        .ok()
-        .and_then(|size| usize::try_from(size).ok())
-        .filter(|&size| size > 0 && size <= MOST_BUNDLE)?;
-    let Ok(pages) = ferrgate_shm::Region::map_read(file, size) else {
-        ferrix_rt::notice!("fg-files: the bundle did not map read-only");
-        return None;
-    };
-    let Some(length) = ferrgate_bundle::length(pages) else {
-        ferrix_rt::notice!("fg-files: the handed file is not a bundle");
-        return None;
-    };
-    let (bundle, rest) = pages.split_at_checked(length)?;
-    if rest.iter().any(|&byte| byte != 0) {
-        ferrix_rt::notice!("fg-files: bytes after the bundle");
-        return None;
-    }
-    Some(bundle)
 }

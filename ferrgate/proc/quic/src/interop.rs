@@ -13,7 +13,7 @@ mod tests {
     use ferrgate_proto::Name;
     use ferrgate_provider_a::PROVIDER;
     use std::{
-        net::{SocketAddr, UdpSocket},
+        net::{SocketAddr, SocketAddrV4, UdpSocket},
         process::{Command, Stdio},
         sync::Arc,
         time::{Duration, Instant},
@@ -60,7 +60,6 @@ mod tests {
     #[test]
     fn retry_requires_fresh_token_for_same_peer_and_both_cids() {
         use ferrgate_quic::{Level, Packet};
-        use std::net::SocketAddrV4;
         let (config, _holder) = common::server(common::LEAF, common::LEAF_KEY);
         let mut cfg = config.unwrap();
         assert!(Listener::new(cfg.clone(), common::TestRandom::leaked(), &PROVIDER).is_err());
@@ -119,6 +118,23 @@ mod tests {
     #[test]
     #[ignore = "requires OpenSSL 3.5 QUIC, C compiler and loopback UDP"]
     fn openssl_get_head() {
+        get_head(None);
+    }
+
+    /// Every third datagram to the client is lost, the first ones of the
+    /// handshake among them, and its requests are answered all the same.
+    #[test]
+    #[ignore = "requires OpenSSL 3.5 QUIC, C compiler and loopback UDP"]
+    fn openssl_get_head_over_a_lossy_wire() {
+        get_head(Some(3));
+    }
+
+    fn get_head(lost: Option<usize>) {
+        let mut sent = 0_usize;
+        let mut arrives = move || {
+            sent += 1;
+            lost.is_none_or(|each| !sent.is_multiple_of(each))
+        };
         let (cfg, holder) = common::server(common::LEAF, common::LEAF_KEY);
         let mut cfg = cfg.unwrap();
         Arc::get_mut(&mut cfg).unwrap().alpn_protocols = vec![b"h3".to_vec()];
@@ -147,7 +163,7 @@ mod tests {
             .unwrap()
             .parent()
             .unwrap()
-            .join(format!("peer-{}", std::process::id()));
+            .join(format!("peer-{}-{lost:?}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let exe = dir.join("client");
         assert!(
@@ -174,7 +190,7 @@ mod tests {
             .unwrap();
         std::fs::remove_file(exe).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        let mut conn: Option<Box<Connection>> = None;
+        let mut conn: Option<(Box<Connection>, SocketAddrV4)> = None;
         let mut retries = 0;
         let start = Instant::now();
         while child.try_wait().unwrap().is_none() {
@@ -188,6 +204,13 @@ mod tests {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
+                    if let Some((conn, peer)) = &mut conn {
+                        for d in conn.tick(start.elapsed().as_millis() as u64).unwrap() {
+                            if arrives() {
+                                socket.send_to(&d, *peer).unwrap();
+                            }
+                        }
+                    }
                     continue;
                 }
                 Err(e) => panic!("{e}"),
@@ -207,26 +230,24 @@ mod tests {
                         continue;
                     }
                     Admission::Drop => continue,
-                    Admission::Accepted(c) => conn = Some(c),
+                    Admission::Accepted(c) => conn = Some((c, peer)),
                 }
             }
-            let datagrams = conn
-                .as_mut()
-                .unwrap()
-                .receive(peer, packet, &site, date)
-                .unwrap();
+            let (live, _) = conn.as_mut().unwrap();
+            let mut datagrams = live.receive(peer, packet, &site, date).unwrap();
             // A replay must not dispatch the exchange twice or advance TLS.
-            let repeated = conn
-                .as_mut()
-                .unwrap()
-                .receive(peer, packet, &site, date)
-                .unwrap();
+            let repeated = live.receive(peer, packet, &site, date).unwrap();
             assert!(repeated.is_empty());
+            datagrams.extend(live.tick(start.elapsed().as_millis() as u64).unwrap());
             for d in datagrams {
                 assert!(d.len() <= 1200);
-                socket.send_to(&d, peer).unwrap();
+                if arrives() {
+                    socket.send_to(&d, peer).unwrap();
+                }
             }
         }
+        let (conn, _) = conn.unwrap();
+        assert_eq!(conn.repeated() > 0, lost.is_some());
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{:?}", output.status);
         assert!(retries > 0);

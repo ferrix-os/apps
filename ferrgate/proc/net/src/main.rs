@@ -330,10 +330,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             Wire::Test(_) => 1500,
         },
         steered: ferrgate_unit::config::STEERED.to_vec(),
-        steered_udp: if test_wire {
-            vec![443]
+        // A plan with such a listener was read against the same grant.
+        steered_udp: if udp {
+            ferrgate_unit::config::PREVIEW_UDP.to_vec()
         } else {
-            ferrgate_unit::config::STEERED_UDP.to_vec()
+            Vec::new()
         },
         listeners: config
             .listeners
@@ -403,6 +404,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         frame: vec![0_u8; FRAME],
         chunk: vec![0_u8; MOST_PAYLOAD],
         record,
+        accepted: 0,
         refused_said: 0,
         refused_at: 0,
     };
@@ -417,6 +419,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         };
         if let Wire::Netd(ring) = &state.wire {
             let [frames_in, bytes_in, frames_out, bytes_out] = ring.moved;
+            let [unmatched, backlog, _, udp, icmp, other] = state.net.unmatched_reasons();
+            let [_, malformed, not_ours] = state.net.packet_drops();
             facts.tell(&[
                 u64::try_from(state.net.open()).unwrap_or(0),
                 state.net.refused(),
@@ -424,6 +428,14 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 bytes_in,
                 frames_out,
                 bytes_out,
+                state.accepted,
+                unmatched,
+                backlog,
+                udp,
+                icmp,
+                other,
+                malformed,
+                not_ours,
             ]);
         }
         if !moved {
@@ -494,6 +506,8 @@ struct State {
     chunk: Vec<u8>,
     record: Box<[u8; MOST_PAYLOAD]>,
     /// Refusals already said, and when the next line may be.
+    /// Connections accepted so far.
+    accepted: u64,
     refused_said: u64,
     refused_at: u64,
 }
@@ -669,6 +683,7 @@ impl State {
     fn announce(&mut self) -> bool {
         let mut moved = false;
         while let Some(accepted) = self.net.accept() {
+            self.accepted = self.accepted.saturating_add(1);
             moved = true;
             let tls = self
                 .tls_of

@@ -46,11 +46,12 @@ struct Open {
 }
 
 /// Take what `codec` has answered since last asked into `replies`.
-fn count(replies: &mut [u64; 2], codec: &mut Codec) {
-    let given = match codec {
-        Codec::Http1(http) => http.take_results(),
-        Codec::H2(http) => http.take_counts().0,
+fn count(replies: &mut [u64; 6], codec: &mut Codec) {
+    let ([good, bad], [client, missing, failed, unavailable]) = match codec {
+        Codec::Http1(http) => (http.take_results(), http.take_detail()),
+        Codec::H2(http) => http.take_counts(),
     };
+    let given = [good, bad, client, missing, failed, unavailable];
     for (total, given) in replies.iter_mut().zip(given) {
         *total = total.saturating_add(given);
     }
@@ -66,8 +67,9 @@ pub struct Endpoint {
     connections: BTreeMap<u32, Open>,
     /// Whether each listener, by the plan's index, redirects to https.
     redirects: Vec<bool>,
-    /// Replies given: below status 400, and from it.
-    replies: [u64; 2],
+    /// Replies given: below status 400 and from it; of the latter those below
+    /// 500, the 404s, the 500s and the 503s.
+    replies: [u64; 6],
 }
 
 impl Endpoint {
@@ -82,7 +84,7 @@ impl Endpoint {
             now_ms: 0,
             connections: BTreeMap::new(),
             redirects: Vec::new(),
-            replies: [0; 2],
+            replies: [0; 6],
         }
     }
 
@@ -135,10 +137,10 @@ impl Endpoint {
         answer
     }
 
-    /// Replies given by all connections so far: below status 400, and from
-    /// it. A proxied route's are its upstream's, and not counted.
+    /// Replies given by all connections so far: below status 400 and from it;
+    /// of the latter those below 500, the 404s, the 500s and the 503s. A proxied route's are its upstream's, and not counted.
     #[must_use]
-    pub const fn replies(&self) -> [u64; 2] {
+    pub const fn replies(&self) -> [u64; 6] {
         self.replies
     }
 

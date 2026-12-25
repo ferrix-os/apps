@@ -40,7 +40,16 @@ promise = "4MiB"
 limit = "32MiB"
 handed = ["config"]
 
-# The page's live figures: each unit says its own on a `facts-` link.
+# HTTP/3, with a bundle of its own: it answers without the units above.
+[[service.unit]]
+name = "quic"
+image = "usr/lib/ferrgate/fg-quic"
+promise = "4MiB"
+limit = "32MiB"
+handed = ["config", "chain", "site"]
+
+# The page's live figures: each unit says its own on a `facts-` link, the
+# HTTP/3 one on `figures`, where it also asks for them.
 [[service.unit]]
 name = "status"
 image = "usr/lib/ferrgate/fg-status"
@@ -77,6 +86,11 @@ unit = "net"
 protocol = "tcp"
 port = "80"
 
+[[service.port]]
+unit = "net"
+protocol = "udp"
+port = "443"
+
 # The key holder's own way out: nothing listens on these.
 [[service.port]]
 unit = "keys"
@@ -102,6 +116,21 @@ name = "clear"
 from = "tls"
 to = "keys"
 name = "keys"
+
+[[service.link]]
+from = "net"
+to = "quic"
+name = "quic"
+
+[[service.link]]
+from = "quic"
+to = "keys"
+name = "keys-quic"
+
+[[service.link]]
+from = "quic"
+to = "status"
+name = "figures"
 
 [[service.link]]
 from = "http"

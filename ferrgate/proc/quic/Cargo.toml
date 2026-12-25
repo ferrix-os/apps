@@ -32,6 +32,8 @@ bench = false
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
+ferrgate-bundle.workspace = true
+ferrgate-fgconf.workspace = true
 ferrgate-unit.workspace = true
 ferrgate-files.workspace = true
 ferrgate-tls.workspace = true

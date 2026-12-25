@@ -19,6 +19,7 @@ use core::fmt::Write as _;
 use ferrgate_http1::response::{Body, Context, Origin, Persist, Policy, Response};
 use ferrgate_http1::{HttpDate, Refusal};
 use ferrgate_proxy::exchange::ClientSide;
+use ferrgate_unit::COMMON;
 
 /// How long a unit may be silent before it is shown as such, milliseconds.
 pub const SILENT: u64 = 5_000;
@@ -34,12 +35,57 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "bytesIn",
             "framesOut",
             "bytesOut",
+            "accepted",
+            "unmatchedTcp",
+            "backlogFull",
+            "unboundUdp",
+            "icmp",
+            "otherProtocols",
+            "malformed",
+            "notOurs",
         ],
     ),
-    ("tls", &["handshakes", "failed"]),
-    ("http", &["ok", "errors"]),
-    ("files", &["fetched"]),
-    ("keys", &["signed", "failed", "millis"]),
+    ("tls", &["handshakes", "failed", "classical", "unsigned"]),
+    (
+        "quic",
+        &[
+            "open",
+            "datagramsIn",
+            "datagramsOut",
+            "connections",
+            "ok",
+            "errors",
+            "repeated",
+            "broken",
+            "noPlace",
+        ],
+    ),
+    (
+        "http",
+        &[
+            "ok",
+            "errors",
+            "client",
+            "notFound",
+            "failed",
+            "unavailable",
+        ],
+    ),
+    ("files", &["sent", "current", "missing", "bytes"]),
+    (
+        "keys",
+        &[
+            "signed",
+            "failed",
+            "millis",
+            "slowest",
+            "totalMs",
+            "logins",
+            "connections",
+            "limited",
+        ],
+    ),
+    ("status", &["answers"]),
 ];
 
 /// A unit, as last heard.
@@ -47,8 +93,7 @@ const COUNTERS: &[(&str, &[&str])] = &[
 pub struct Heard {
     /// Its name: what follows `facts-` in its link's.
     pub name: String,
-    /// Its last message's numbers: memory held, its limit, how long it has
-    /// run, then its counters.
+    /// Its last message's numbers: [`COMMON`]'s, then its counters.
     pub facts: Vec<u64>,
     /// When that came, milliseconds on the machine's clock.
     pub at: u64,
@@ -64,18 +109,15 @@ pub fn figures(units: &[Heard], now: u64, samples: u64) -> String {
         let Some((name, counters)) = COUNTERS.iter().find(|(name, _)| *name == unit.name) else {
             continue;
         };
-        let [memory, limit, ran, counts @ ..] = unit.facts.as_slice() else {
+        if unit.facts.len() < COMMON.len() {
             continue;
-        };
+        }
         if !core::mem::take(&mut first) {
             out.push(',');
         }
         let live = now.saturating_sub(unit.at) < SILENT;
-        let _ = write!(
-            out,
-            r#""{name}":{{"live":{live},"memory":{memory},"limit":{limit},"uptimeMs":{ran}"#
-        );
-        for (counter, count) in counters.iter().zip(counts) {
+        let _ = write!(out, r#""{name}":{{"live":{live}"#);
+        for (counter, count) in COMMON.iter().chain(*counters).zip(&unit.facts) {
             let _ = write!(out, r#","{counter}":{count}"#);
         }
         out.push('}');
@@ -84,22 +126,169 @@ pub fn figures(units: &[Heard], now: u64, samples: u64) -> String {
     out
 }
 
-/// The whole answer to a client: 200 with `json`, or 405 for a method that
-/// asks for more than to read.
+/// How many moments the history keeps, and how far apart at first.
+const MOMENTS: usize = 240;
+const STEP: u64 = 5_000;
+
+/// What the history keeps of each moment: the sums a page draws its lines
+/// from. Every one but `memory` only grows while its units run.
+const KEPT: [(&str, &[(&str, &str)]); 8] = [
+    (
+        "memory",
+        &[
+            ("net", "memory"),
+            ("tls", "memory"),
+            ("quic", "memory"),
+            ("http", "memory"),
+            ("files", "memory"),
+            ("keys", "memory"),
+            ("status", "memory"),
+        ],
+    ),
+    (
+        "awakeMs",
+        &[
+            ("net", "awakeMs"),
+            ("tls", "awakeMs"),
+            ("quic", "awakeMs"),
+            ("http", "awakeMs"),
+            ("files", "awakeMs"),
+            ("keys", "awakeMs"),
+            ("status", "awakeMs"),
+        ],
+    ),
+    ("bytesIn", &[("net", "bytesIn")]),
+    ("bytesOut", &[("net", "bytesOut")]),
+    ("visits", &[("tls", "handshakes"), ("quic", "connections")]),
+    (
+        "replies",
+        &[
+            ("http", "ok"),
+            ("http", "errors"),
+            ("quic", "ok"),
+            ("quic", "errors"),
+        ],
+    ),
+    ("signed", &[("keys", "signed")]),
+    ("signMs", &[("keys", "totalMs")]),
+];
+
+/// The figures since the start, in at most [`MOMENTS`] moments: when they are
+/// full every second one goes and the step between them doubles, so the whole
+/// time stays in sight at a fixed cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct History {
+    step: u64,
+    next: u64,
+    moments: Vec<(u64, [u64; KEPT.len()])>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            step: STEP,
+            next: 0,
+            moments: Vec::new(),
+        }
+    }
+}
+
+impl History {
+    /// Keep `units` as they are at `now`, if a step has passed.
+    pub fn note(&mut self, units: &[Heard], now: u64) {
+        if now < self.next
+            || !units
+                .iter()
+                .any(|unit| unit.name == "net" && !unit.facts.is_empty())
+        {
+            return;
+        }
+        if self.moments.len() >= MOMENTS {
+            let mut keep = false;
+            self.moments.retain(|_| {
+                keep = !keep;
+                keep
+            });
+            self.step = self.step.saturating_mul(2);
+        }
+        self.next = now.saturating_add(self.step);
+        let sums = KEPT.map(|(_, parts)| {
+            parts.iter().fold(0_u64, |sum, (unit, counter)| {
+                sum.saturating_add(value(units, unit, counter).unwrap_or(0))
+            })
+        });
+        self.moments.push((now, sums));
+    }
+
+    /// It as JSON: the columns' names, then a row for each moment, its time
+    /// first.
+    #[must_use]
+    pub fn json(&self) -> String {
+        let mut out = String::from(r#"{"columns":["uptimeMs""#);
+        for (name, _) in KEPT {
+            let _ = write!(out, r#","{name}""#);
+        }
+        out.push_str(r#"],"rows":["#);
+        for (at, (time, sums)) in self.moments.iter().enumerate() {
+            let _ = write!(out, "{}[{time}", if at == 0 { "" } else { "," });
+            for sum in sums {
+                let _ = write!(out, ",{sum}");
+            }
+            out.push(']');
+        }
+        out.push_str("]}");
+        out
+    }
+}
+
+/// `counter` of the unit `name`, as last heard.
+fn value(units: &[Heard], name: &str, counter: &str) -> Option<u64> {
+    let (_, counters) = COUNTERS.iter().find(|(unit, _)| *unit == name)?;
+    let at = COMMON
+        .iter()
+        .chain(*counters)
+        .position(|other| *other == counter)?;
+    units
+        .iter()
+        .find(|unit| unit.name == name)?
+        .facts
+        .get(at)
+        .copied()
+}
+
+/// What a request's path asks for: its last segment.
+#[must_use]
+pub fn asked_name(request: &[u8]) -> &str {
+    let line = request.split(|&byte| byte == b'\r').next().unwrap_or(&[]);
+    let path = line.split(|&byte| byte == b' ').nth(1).unwrap_or(&[]);
+    let path = path.split(|&byte| byte == b'?').next().unwrap_or(&[]);
+    core::str::from_utf8(path)
+        .ok()
+        .and_then(|path| path.rsplit('/').next())
+        .unwrap_or("")
+}
+
+/// The whole answer to a client: 200 with `json`, 404 without one, or 405 for
+/// a method that asks for more than to read.
 ///
 /// # Errors
 ///
 /// [`Refusal::Exhausted`] when memory is short.
 pub fn respond(
     reads: bool,
-    json: &str,
+    json: Option<&str>,
     side: &ClientSide,
     date: &HttpDate,
 ) -> Result<Vec<u8>, Refusal> {
-    let mut response = Response::new(if reads { 200 } else { 405 });
-    if reads {
+    let status = match json {
+        _ if !reads => 405,
+        Some(_) => 200,
+        None => 404,
+    };
+    let mut response = Response::new(status);
+    if status == 200 {
         response.add("content-type", b"application/json")?;
-    } else {
+    } else if status == 405 {
         response.add("allow", b"GET, HEAD")?;
     }
     response.add("cache-control", b"no-store")?;
@@ -111,7 +300,7 @@ pub fn respond(
             html: false,
         },
     )?;
-    let body = if reads { json.as_bytes() } else { &[] };
+    let body = json.filter(|_| reads).unwrap_or("").as_bytes();
     let length = Body::Length(u64::try_from(body.len()).unwrap_or(0));
     let mut out = Vec::new();
     response.write(date, length, side.persist, &mut out)?;
@@ -139,29 +328,80 @@ mod tests {
         }
     }
 
+    fn facts(from: u64, own: &[u64]) -> Vec<u64> {
+        (from..)
+            .take(COMMON.len())
+            .chain(own.iter().copied())
+            .collect()
+    }
+
     #[test]
     fn units_are_named_with_their_counters_and_a_silent_one_is_not_live() {
         let units = [
-            heard("tls", &[10, 20, 30, 4, 5], 9_000),
-            heard("http", &[11, 21, 31, 6, 7], 1_000),
+            heard("tls", &facts(10, &[4, 5, 6, 7]), 9_000),
+            heard("status", &facts(20, &[8]), 1_000),
         ];
         assert_eq!(
             figures(&units, 9_500, 3),
             concat!(
                 r#"{"uptimeMs":9500,"samples":3,"units":{"#,
-                r#""tls":{"live":true,"memory":10,"limit":20,"uptimeMs":30,"handshakes":4,"failed":5},"#,
-                r#""http":{"live":false,"memory":11,"limit":21,"uptimeMs":31,"ok":6,"errors":7}}}"#
+                r#""tls":{"live":true,"memory":10,"limit":11,"uptimeMs":12,"peak":13,"objects":14,"#,
+                r#""quotaRefusals":15,"wakes":16,"awakeMs":17,"start":18,"#,
+                r#""handshakes":4,"failed":5,"classical":6,"unsigned":7},"#,
+                r#""status":{"live":false,"memory":20,"limit":21,"uptimeMs":22,"peak":23,"objects":24,"#,
+                r#""quotaRefusals":25,"wakes":26,"awakeMs":27,"start":28,"answers":8}}}"#
             )
         );
     }
 
     #[test]
     fn an_unknown_unit_and_a_short_message_are_left_out() {
-        let units = [heard("mystery", &[1, 2, 3], 0), heard("tls", &[1, 2], 0)];
+        let units = [
+            heard("mystery", &facts(0, &[]), 0),
+            heard("tls", &[1, 2], 0),
+        ];
         assert_eq!(
             figures(&units, 1, 0),
             r#"{"uptimeMs":1,"samples":0,"units":{}}"#
         );
+    }
+
+    #[test]
+    fn the_history_keeps_the_whole_time_in_a_fixed_room() {
+        let mut history = History::default();
+        let mut now = 0;
+        while now < 10 * 24 * 3_600_000 {
+            history.note(&[heard("net", &facts(now, &[0; 14]), now)], now);
+            now += 1_000;
+        }
+        assert!((MOMENTS / 2..=MOMENTS).contains(&history.moments.len()));
+        assert_eq!(history.moments[0].0, 0);
+        assert!(now - history.moments.last().unwrap().0 <= 2 * history.step);
+        assert!(history.moments.is_sorted());
+        assert!(history.json().len() < 40_000);
+        assert!(history.json().starts_with(
+            r#"{"columns":["uptimeMs","memory","awakeMs","bytesIn","bytesOut","visits","replies","signed","signMs"],"rows":[[0,0,7,"#
+        ));
+    }
+
+    #[test]
+    fn every_kept_sum_is_a_counter() {
+        for (_, parts) in KEPT {
+            for (unit, counter) in parts {
+                let units = [heard(unit, &[1; 32], 0)];
+                assert_eq!(value(&units, unit, counter), Some(1), "{unit} {counter}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_path_s_last_segment_is_what_is_asked() {
+        assert_eq!(
+            asked_name(b"GET /metrics/now.json?x=/y HTTP/1.1\r\n"),
+            "now.json"
+        );
+        assert_eq!(asked_name(b"GET"), "");
+        assert_eq!(asked_name(b""), "");
     }
 
     fn side(head_request: bool) -> ClientSide {
@@ -178,13 +418,15 @@ mod tests {
     fn a_read_is_answered_and_anything_else_refused() {
         let date = HttpDate::NO_CLOCK;
         let text = |reads, head| {
-            String::from_utf8(respond(reads, "{}", &side(head), &date).unwrap()).unwrap()
+            String::from_utf8(respond(reads, Some("{}"), &side(head), &date).unwrap()).unwrap()
         };
         let read = text(true, false);
         assert!(read.starts_with("HTTP/1.1 200 "));
         assert!(read.contains("cache-control: no-store\r\n"));
         assert!(read.ends_with("content-length: 2\r\n\r\n{}"));
         assert!(text(true, true).ends_with("content-length: 2\r\n\r\n"));
+        let none = String::from_utf8(respond(true, None, &side(false), &date).unwrap()).unwrap();
+        assert!(none.starts_with("HTTP/1.1 404 "));
         let refused = text(false, false);
         assert!(refused.starts_with("HTTP/1.1 405 "));
         assert!(refused.contains("allow: GET, HEAD\r\n"));

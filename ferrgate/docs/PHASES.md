@@ -175,13 +175,17 @@ now carries GET and HEAD over QUIC v1 to an independent OpenSSL client. The priv
 The network process sets IPv4 DF and accepts UDP replies for recent peers on the
 same listener and lease. See VERIFICATION.md for the two tests.
 
-**Before deploying A8**, implement loss recovery, congestion control and pacing,
-key updates, connection ID retirement and routing, graceful close and stream reset,
-and resumption of writes as flow credit rises. The private fixture admits one direct
-static site, fixes small limits, and uses a synchronous file exchange with a timeout.
-Integrate asynchronous file and proxy replies, verify budgets under load and packet
-loss, test UDP 443 through netd, then review the deployment grant, protocol gate
-and Alt-Svc. The deployed service still has no UDP grant. IPv6 and ECN remain open.
+**2026-12-25.** `fg-quic` is a unit a service can have, as a preview (CONFIG.md): it takes the h3
+listener's limits, serves its own bundle, and asks `fg-status` for a figures route. Packets are
+kept until acknowledged and sent again after a timeout that doubles, six tries; an OpenSSL client
+gets its pages with every third datagram lost (`openssl_get_head_over_a_lossy_wire`). A reset or a
+stopped request ends that request alone, and a connection's number of requests has no end.
+`deploy/oci` runs it on UDP 443 through netd, named to browsers by Alt-Svc.
+
+**Before closing A8**, implement congestion control and pacing, key updates, connection ID
+retirement and routing, a close that tells the peer, and resumption of writes as flow credit
+rises. It serves one static site and answers one request at a time. Integrate asynchronous file
+and proxy replies, and verify budgets under load. IPv6 and ECN remain open.
 
 ### Later, each a decision
 

@@ -3,20 +3,30 @@
 
 [ferrgate]
 version = 1
+# HTTP/2 and HTTP/3 before their phases are closed (docs/PHASES.md A3, A8).
+preview = ["h2", "h3"]
 
 [[listener]]
 name = "http"
 address = "0.0.0.0:80"
 redirect_to_https = true
-max_connections = 32
+max_connections = 24
 max_connections_per_ip = 16
 
 [[listener]]
 name = "https"
 address = "0.0.0.0:443"
 tls = true
-max_connections = 100
+protocols = ["http1", "h2"]
+max_connections = 84
 max_connections_per_ip = 16
+
+[[listener]]
+name = "quic"
+address = "0.0.0.0:443"
+protocols = ["h3"]
+max_connections = 28
+max_connections_per_ip = 8
 
 [[certificate]]
 name = "demo"
@@ -38,10 +48,17 @@ upstream = "127.0.0.1:9"
 
 [[router]]
 name = "figures"
-rule = { host = ["demo.ferrix-os.org"], path_prefix = "/metrics.json" }
+rule = { host = ["demo.ferrix-os.org"], path_prefix = "/metrics/" }
 service = "figures"
+
+# How a browser hears of HTTP/3: from its second request on.
+[[middleware]]
+name = "http3"
+kind = "headers"
+set = { alt-svc = "h3=\":443\"; ma=3600" }
 
 [[router]]
 name = "demo"
 rule = { host = ["demo.ferrix-os.org"] }
+middlewares = ["http3"]
 service = "files"

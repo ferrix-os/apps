@@ -19,12 +19,14 @@ abi = "native"
 arches = ["x86_64"]
 depends = []
 
-# Test-only QUIC endpoints. Neither is in the deployed service.
+# The HTTP/3 unit, a preview (docs/CONFIG.md): the service below has none, a
+# deployment that previews it does (deploy/oci).
 [[package.files]]
 from = "fg-quic"
-to = "usr/lib/ferrgate/test/fg-quic"
+to = "usr/lib/ferrgate/fg-quic"
 mode = "755"
 
+# Its test client.
 [[package.files]]
 from = "fg-test-client-h3"
 to = "usr/lib/ferrgate/test/fg-test-client-h3"

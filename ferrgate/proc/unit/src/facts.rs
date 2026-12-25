@@ -1,13 +1,30 @@
 //! What a unit says of itself, once a second, to a unit that shows it
 //! (`fg-status`): counts, never a name, an address or a path. The message is
-//! `FACT`, then up to [`MOST_FACTS`] little-endian `u64`s: the memory its job
-//! holds, its job's limit, how long the unit has run in milliseconds, then its
-//! own counters in an order its reader knows.
+//! `FACT`, then up to [`MOST_FACTS`] little-endian `u64`s: [`COMMON`]'s, which
+//! every unit says alike, then its own counters in an order its reader knows.
 
 use alloc::vec::Vec;
 
+/// What every unit says first: the memory its job holds, that job's limit, how
+/// long the unit has run in milliseconds, the most memory seen held as it said
+/// so, the kernel objects its job holds, how many charges its job's limits
+/// refused, how often the unit woke from a sleep, how long it was not asleep in
+/// milliseconds (its work, and any wait for a processor), and which start of
+/// the service this is.
+pub const COMMON: [&str; 9] = [
+    "memory",
+    "limit",
+    "uptimeMs",
+    "peak",
+    "objects",
+    "quotaRefusals",
+    "wakes",
+    "awakeMs",
+    "start",
+];
+
 /// The most numbers in a message.
-pub const MOST_FACTS: usize = 16;
+pub const MOST_FACTS: usize = 32;
 /// The longest message.
 pub const FACTS_BYTES: usize = 4 + 8 * MOST_FACTS;
 /// Every sender's end is a link of this prefix, `facts-net` and so on.

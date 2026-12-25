@@ -27,6 +27,8 @@ pub enum Frame<'a> {
     Ack {
         /// Highest acknowledged packet number.
         largest: u64,
+        /// Every range.
+        ranges: Ranges<'a>,
     },
     /// Handshake bytes for this packet's encryption level.
     Crypto {
@@ -75,6 +77,48 @@ pub enum Frame<'a> {
     },
     /// Another recognized, structurally valid v1 frame.
     Other,
+}
+
+/// An ACK's ranges, checked when the frame was read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ranges<'a> {
+    largest: u64,
+    additional: u64,
+    /// The first range, then `additional` pairs of a gap and a range.
+    encoded: &'a [u8],
+}
+
+impl Ranges<'_> {
+    /// Whether packet `number` is acknowledged.
+    #[must_use]
+    pub fn holds(&self, number: u64) -> bool {
+        let mut input = self.encoded;
+        let mut high = self.largest;
+        let mut low = integer(&mut input).ok().and_then(|n| high.checked_sub(n));
+        for left in (0..=self.additional).rev() {
+            let Some(from) = low else {
+                return false;
+            };
+            if number > high {
+                return false;
+            }
+            if number >= from {
+                return true;
+            }
+            if left == 0 {
+                return false;
+            }
+            let (Ok(gap), Ok(range)) = (integer(&mut input), integer(&mut input)) else {
+                return false;
+            };
+            let Some(next) = from.checked_sub(2).and_then(|n| n.checked_sub(gap)) else {
+                return false;
+            };
+            high = next;
+            low = high.checked_sub(range);
+        }
+        false
+    }
 }
 
 /// Consume exactly one frame. A STREAM without LEN takes the packet's tail.
@@ -201,6 +245,7 @@ fn ack<'a>(input: &mut &'a [u8], ecn: bool) -> Result<Frame<'a>, Error> {
     if additional >= 64 {
         return Err(Error::AckLimit);
     }
+    let after = *input;
     let mut low = largest
         .checked_sub(integer(input)?)
         .ok_or(Error::Encoding)?;
@@ -214,12 +259,21 @@ fn ack<'a>(input: &mut &'a [u8], ecn: bool) -> Result<Frame<'a>, Error> {
             .and_then(|n| n.checked_sub(range))
             .ok_or(Error::Encoding)?;
     }
+    let taken = after.len().saturating_sub(input.len());
+    let encoded = after.get(..taken).unwrap_or(&[]);
     if ecn {
         for _ in 0..3 {
             integer(input)?;
         }
     }
-    Ok(Frame::Ack { largest })
+    Ok(Frame::Ack {
+        largest,
+        ranges: Ranges {
+            largest,
+            additional,
+            encoded,
+        },
+    })
 }
 
 /// Consume a variable-length prefixed byte string.
@@ -262,8 +316,28 @@ mod tests {
         let cases: &[(&[u8], Frame<'_>)] = &[
             (&[0], Frame::Padding),
             (&[1], Frame::Ping),
-            (&[2, 5, 0, 1, 1, 0, 2], Frame::Ack { largest: 5 }),
-            (&[3, 5, 0, 0, 5, 1, 2, 3], Frame::Ack { largest: 5 }),
+            (
+                &[2, 5, 0, 1, 1, 0, 2],
+                Frame::Ack {
+                    largest: 5,
+                    ranges: Ranges {
+                        largest: 5,
+                        additional: 1,
+                        encoded: &[1, 0, 2],
+                    },
+                },
+            ),
+            (
+                &[3, 5, 0, 0, 5, 1, 2, 3],
+                Frame::Ack {
+                    largest: 5,
+                    ranges: Ranges {
+                        largest: 5,
+                        additional: 0,
+                        encoded: &[5],
+                    },
+                },
+            ),
             (
                 &[4, 9, 0, 63],
                 Frame::Reset {
@@ -355,7 +429,10 @@ mod tests {
     fn encoding_limits_and_ack_arithmetic() {
         let mut ack = vec![2, 0x40, 126, 0, 63, 0];
         ack.extend([0; 126]);
-        assert_eq!(next(&mut ack.as_slice()), Ok(Frame::Ack { largest: 126 }));
+        assert!(matches!(
+            next(&mut ack.as_slice()),
+            Ok(Frame::Ack { largest: 126, .. })
+        ));
         ack[2] = 125;
         refused(&ack, Error::Encoding);
         refused(&[2, 1, 0, 0x40, 64, 0], Error::AckLimit);
@@ -381,5 +458,16 @@ mod tests {
         for prefix in [&[6][..], &[0x0e, 0]] {
             refused(&[prefix, &[0xff; 8], &[1, 0]].concat(), Error::Encoding);
         }
+    }
+
+    #[test]
+    fn an_acknowledgement_holds_its_ranges_and_nothing_between() {
+        // 20 to 18, then a gap of 17 and 16, then 15 to 12, then 10.
+        let mut ack = &[2, 20, 0, 2, 2, 1, 3, 0, 0][..];
+        let Ok(Frame::Ack { ranges, .. }) = next(&mut ack) else {
+            panic!("not an ACK");
+        };
+        let held = (0..30).filter(|&n| ranges.holds(n));
+        assert!(held.eq([10, 12, 13, 14, 15, 18, 19, 20]));
     }
 }

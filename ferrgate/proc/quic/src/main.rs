@@ -1,11 +1,18 @@
-//! Native HTTP/3 endpoint for the private h3 service test. UDP belongs to
-//! fg-net, the signing key to fg-keys and the sealed bundle to fg-files.
+//! `fg-quic`, the HTTP/3 unit: QUIC and TLS on datagrams that `fg-net` carries
+//! over their ring, with the signing key at the key holder. It serves the plan's
+//! one static site, from a bundle of its own handed third (after the
+//! configuration and the chain) or, without one, from `fg-files`. With a
+//! `figures` link the plan's proxied route is `fg-status`'s, asked here
+//! directly, since `fg-http` is not on this path; this unit's own facts go the
+//! same way.
 #![no_std]
 #![no_main]
 extern crate alloc;
-use alloc::{boxed::Box, collections::BTreeMap, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
 use core::{cell::Cell, net::SocketAddrV4};
-use ferrgate_files::{Fetch, Fetched, Files, wire};
+use ferrgate_bundle::Bundle;
+use ferrgate_fgconf::plan::ServiceKind;
+use ferrgate_files::{Fetch, Fetched, Files, quoted_etag, wire};
 use ferrgate_heap as _;
 use ferrgate_http::Site;
 use ferrgate_http1::{HttpDate, response::Policy};
@@ -31,11 +38,6 @@ ferrix_rt::entry!(main);
 struct Remote {
     link: Channel<Kernel>,
     ticket: Cell<u64>,
-}
-impl Files for Remote {
-    fn fetch(&self, request: &Fetch<'_>) -> Fetched {
-        self.ask(request).unwrap_or(Fetched::Unavailable)
-    }
 }
 impl Remote {
     fn ask(&self, request: &Fetch<'_>) -> Option<Fetched> {
@@ -78,42 +80,140 @@ impl Remote {
     }
 }
 
+/// Where the site's files are.
+enum Pages {
+    Own(Bundle<'static>),
+    Remote(Remote),
+}
+
+/// The site, and the figures beside it.
+struct Source {
+    pages: Pages,
+    /// The proxied route's first segment, and `fg-status`.
+    figures: Option<(String, Channel<Kernel>)>,
+    asked: Cell<u64>,
+}
+
+impl Files for Source {
+    fn fetch(&self, request: &Fetch<'_>) -> Fetched {
+        if let Some((prefix, link)) = &self.figures
+            && let [first, name] = request.segments
+            && first == prefix
+        {
+            return self.figures(link, name).unwrap_or(Fetched::Unavailable);
+        }
+        match &self.pages {
+            Pages::Own(bundle) => bundle.fetch(request),
+            Pages::Remote(files) => files.ask(request).unwrap_or(Fetched::Unavailable),
+        }
+    }
+}
+
+impl Source {
+    /// `fg-status`'s answer for `name`, awaited briefly: every connection
+    /// waits with this one.
+    fn figures(&self, link: &Channel<Kernel>, name: &str) -> Option<Fetched> {
+        let mut answer = vec![0; 65536];
+        // An answer that came too late for its asker is not this one's.
+        while read(link, &mut answer).ok()?.is_some() {}
+        let id = self.asked.get().wrapping_add(1);
+        self.asked.set(id);
+        let mut question = vec![b'?'];
+        question.extend_from_slice(&id.to_le_bytes());
+        question.extend_from_slice(name.as_bytes());
+        link.write(&question).ok()?;
+        let deadline = now().saturating_add(500_000_000);
+        while now() < deadline {
+            let _ = link.wait_one(
+                Signals::READABLE | Signals::PEER_CLOSED,
+                Deadline::At(deadline),
+            );
+            let Some((length, _)) = read(link, &mut answer).ok()? else {
+                continue;
+            };
+            let (of, json) = answer.get(..length)?.split_first_chunk::<8>()?;
+            if u64::from_le_bytes(*of) != id {
+                continue;
+            }
+            if json.is_empty() {
+                return Some(Fetched::NotFound);
+            }
+            let mut etag = [0; 16];
+            etag.split_at_mut(8).0.copy_from_slice(&id.to_le_bytes());
+            etag.split_at_mut(8).1.copy_from_slice(&now().to_le_bytes());
+            return Some(Fetched::Found {
+                content_type: "application/json".into(),
+                etag: quoted_etag(&etag),
+                contents: json.to_vec(),
+            });
+        }
+        None
+    }
+}
+
 fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     if let Err(why) = run(bootstrap) {
         ferrix_rt::notice!("fg-quic: {why}");
     }
     1
 }
+
 fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
     let mut unit = Unit::start(bootstrap)?;
     let link = unit.end("quic").ok_or("no quic link")?;
-    let keys = unit.end("keys").ok_or("no keys link")?;
-    let files = Remote {
-        link: unit.end("files").ok_or("no files link")?,
-        ticket: Cell::new(0),
+    let keys = ["keys", "keys-quic"]
+        .into_iter()
+        .find_map(|name| unit.end(name))
+        .ok_or("no keys link")?;
+    // Without a bundle of its own this is the service test, on its wire.
+    let plan = if unit.handed.len() > 2 {
+        ferrgate_unit::plan(&unit, "fg-quic")
+    } else {
+        ferrgate_unit::quic_test_plan(&unit, "fg-quic")
+    }
+    .ok_or("no plan")?;
+    // fg-net names each datagram's listener by its place in the plan.
+    let mut listeners = (0_u32..)
+        .zip(&plan.listeners)
+        .filter(|(_, listener)| listener.udp());
+    let (Some((place, udp)), None) = (listeners.next(), listeners.next()) else {
+        return Err("one h3 listener required");
     };
-    let plan = ferrgate_unit::quic_test_plan(&unit, "fg-quic").ok_or("no plan")?;
-    let [udp] = plan.listeners.as_slice() else {
-        return Err("one listener required");
-    };
-    let [route] = plan.routers.as_slice() else {
-        return Err("one route required");
+    let (digest, hidden) = ferrgate_unit::config::static_files(&plan).ok_or("no site")?;
+    let mut sites = plan.routers.iter().filter(|router| {
+        plan.services
+            .get(router.service)
+            .is_some_and(|service| matches!(service.kind, ServiceKind::Static { .. }))
+    });
+    let (Some(route), None) = (sites.next(), sites.next()) else {
+        return Err("one static route required");
     };
     let [name] = route.rule.hosts.as_slice() else {
         return Err("one host required");
     };
-    if udp.max_connections != 8
-        || udp.max_connections_per_ip != 4
-        || !udp.udp()
-        || !route.rule.path_prefix.is_empty()
-        || !route.rule.methods.is_empty()
-        || !route.middlewares.is_empty()
-        || plan.services.len() != 1
-    {
-        return Err("only a direct host is supported");
+    if !route.rule.path_prefix.is_empty() || !route.rule.methods.is_empty() {
+        return Err("only a whole host is supported");
     }
-    let (_, hidden) = ferrgate_unit::config::static_files(&plan).ok_or("no site")?;
     let sni = Name::new(name.as_bytes()).ok_or("bad site name")?;
+    let source = Source {
+        pages: match unit.end("files") {
+            Some(link) => Pages::Remote(Remote {
+                link,
+                ticket: Cell::new(0),
+            }),
+            None => Pages::Own(
+                Bundle::open(
+                    ferrgate_unit::handed_bundle(&unit, 2, "fg-quic").ok_or("no bundle")?,
+                    &digest,
+                )
+                .map_err(|_| "the bundle is not the plan's")?,
+            ),
+        },
+        figures: ferrgate_unit::config::proxied_prefix(&plan)
+            .map(String::from)
+            .zip(unit.end("figures")),
+        asked: Cell::new(0),
+    };
     let cert = plan.certificates.first().ok_or("no certificate")?;
     let identity = ferrgate_tls::Site {
         names: cert.hosts.clone(),
@@ -138,7 +238,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
         .alpn_protocols = vec![b"h3".to_vec()];
     let listener = Listener::new(tls, &RANDOM, &PROVIDER).map_err(|_| "QUIC setup")?;
     let site = Site {
-        files: &files,
+        files: &source,
         tls: true,
         policy: Policy::DEFAULT,
         hidden,
@@ -155,11 +255,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
         .into_boxed_slice()
         .try_into()
         .map_err(|_| "record buffer")?;
-    let mut peers = Peers::default();
-    ferrix_rt::notice!("fg-quic: test wire ready on UDP 443");
+    let mut peers = Peers {
+        map: BTreeMap::new(),
+        most: usize::try_from(udp.max_connections).unwrap_or(usize::MAX),
+        most_per_address: usize::try_from(udp.max_connections_per_ip).unwrap_or(usize::MAX),
+        counts: [0; 8],
+    };
+    let mut facts = unit.facts();
+    ferrix_rt::notice!("fg-quic start {}: HTTP/3 on UDP 443", unit.generation);
     loop {
         let at = now() / 1_000_000;
-        peers.map.retain(|_, (expiry, _)| *expiry > at);
         while let Some((n, handle)) = read(&link, &mut msg)? {
             if handle.is_some() || !matches!(decode(msg.get(..n).unwrap_or(&[])), Ok(Message::Wake))
             {
@@ -169,6 +274,28 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
         let mut incoming = rings.incoming();
         let mut outgoing = rings.outgoing();
         let mut moved = false;
+        let mut send = |peer: &SocketAddrV4, frames: Vec<Vec<u8>>| -> Result<(), &'static str> {
+            let endpoint = Endpoint::V4 {
+                address: peer.ip().octets(),
+                port: peer.port(),
+            };
+            for frame in frames {
+                // A full ring drops the datagram, as a wire does; what it
+                // held goes again.
+                if !rings
+                    .writer
+                    .send_datagram(&mut outgoing, place, &endpoint, &frame)
+                    .map_err(|_| "ring write")?
+                {
+                    break;
+                }
+            }
+            Ok(())
+        };
+        for (peer, frames) in peers.tick(at) {
+            moved = true;
+            send(&peer, frames)?;
+        }
         for _ in 0..32 {
             let Some(record) = rings
                 .reader
@@ -178,7 +305,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
                 break;
             };
             moved = true;
-            if record.kind != Kind::Datagram || record.connection != 0 {
+            if record.kind != Kind::Datagram || record.connection != place {
                 continue;
             }
             let (endpoint, body) = decode_datagram(buffer.get(..record.length).ok_or("oversize")?)
@@ -187,30 +314,92 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
                 continue;
             };
             let peer = SocketAddrV4::new(address.into(), port);
-            let frames = peers.handle(&listener, &site, peer, at, body);
-            for frame in frames {
-                if !rings
-                    .writer
-                    .send_datagram(&mut outgoing, 0, &endpoint, &frame)
-                    .map_err(|_| "ring write")?
-                {
-                    break;
-                }
-            }
+            let frames = peers.handle(&listener, &site, peer, now() / 1_000_000, body);
+            send(&peer, frames)?;
+        }
+        if let Some((_, figures)) = &source.figures
+            && let Some(message) = facts.message(&peers.facts())
+        {
+            let _ = figures.write(&message);
         }
         if moved {
-            ring(&link)
+            ring(&link);
         } else {
-            bell.wait(&[&link], now().saturating_add(100_000_000))
+            let until = peers
+                .due()
+                .map_or(u64::MAX, |due| due.saturating_mul(1_000_000))
+                .max(now().saturating_add(1_000_000));
+            bell.wait(&[&link], until.min(now().saturating_add(1_000_000_000)));
         }
     }
 }
 
-#[derive(Default)]
+/// How long a connection may be silent, as its transport parameters say,
+/// milliseconds.
+const IDLE: u64 = 30_000;
+
 struct Peers {
     map: BTreeMap<SocketAddrV4, (u64, Box<Connection>)>,
+    most: usize,
+    most_per_address: usize,
+    /// Datagrams in and out, connections made, replies below 400 and from it,
+    /// packets sent again, connections that ended in an error, and new ones
+    /// that found no place.
+    counts: [u64; 8],
 }
+
 impl Peers {
+    fn count(&mut self, which: usize, more: u64) {
+        if let Some(count) = self.counts.get_mut(which) {
+            *count = count.saturating_add(more);
+        }
+    }
+
+    fn facts(&self) -> Vec<u64> {
+        let mut facts = vec![u64::try_from(self.map.len()).unwrap_or(0)];
+        facts.extend_from_slice(&self.counts);
+        facts
+    }
+
+    /// When a connection next has something to do.
+    fn due(&self) -> Option<u64> {
+        self.map
+            .values()
+            .map(|(expiry, conn)| conn.due().map_or(*expiry, |due| due.min(*expiry)))
+            .min()
+    }
+
+    /// The datagrams to send again at `at`; the silent and the gone let go.
+    fn tick(&mut self, at: u64) -> Vec<(SocketAddrV4, Vec<Vec<u8>>)> {
+        let mut again = Vec::new();
+        let mut lost = 0;
+        self.map.retain(|peer, (expiry, conn)| {
+            if *expiry <= at {
+                return false;
+            }
+            if conn.due().is_none_or(|due| due > at) {
+                return true;
+            }
+            match conn.tick(at) {
+                Ok(frames) => {
+                    again.push((*peer, frames));
+                    true
+                }
+                Err(_) => {
+                    lost += 1;
+                    false
+                }
+            }
+        });
+        self.count(6, lost);
+        for (_, frames) in &again {
+            let frames = u64::try_from(frames.len()).unwrap_or(0);
+            self.count(1, frames);
+            self.count(5, frames);
+        }
+        again
+    }
+
     fn handle(
         &mut self,
         listener: &Listener,
@@ -219,33 +408,60 @@ impl Peers {
         at: u64,
         body: &[u8],
     ) -> Vec<Vec<u8>> {
+        self.count(0, 1);
         let (expiry, mut conn) = if let Some(current) = self.map.remove(&peer) {
             current
         } else {
-            if self.map.len() >= 8
-                || self
-                    .map
-                    .keys()
-                    .filter(|other| other.ip() == peer.ip())
-                    .count()
-                    >= 4
-            {
+            let from = self.map.keys().filter(|other| other.ip() == peer.ip());
+            if self.map.len() >= self.most || from.count() >= self.most_per_address {
+                self.count(7, 1);
                 return Vec::new();
             }
             match listener.accept(peer, at, body) {
-                Ok(Admission::Retry(packet)) => return vec![packet],
-                Ok(Admission::Accepted(conn)) => (at.saturating_add(10000), conn),
+                Ok(Admission::Retry(packet)) => {
+                    self.count(1, 1);
+                    return vec![packet];
+                }
+                Ok(Admission::Accepted(conn)) => {
+                    self.count(2, 1);
+                    (at.saturating_add(IDLE), conn)
+                }
                 _ => return Vec::new(),
             }
         };
         let date = wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix);
-        match conn.receive(peer, body, site, date) {
+        let (replies, failed) = (conn.replies(), conn.failed_replies());
+        let result = conn.receive(peer, body, site, date).and_then(|mut frames| {
+            // Its answer took time: a signature, or the figures.
+            frames.extend(conn.tick(now() / 1_000_000)?);
+            Ok(frames)
+        });
+        let bad = conn.failed_replies().saturating_sub(failed);
+        let all = u64::try_from(conn.replies().saturating_sub(replies)).unwrap_or(0);
+        self.count(3, all.saturating_sub(bad));
+        self.count(4, bad);
+        match result {
             Ok(frames) => {
+                self.count(1, u64::try_from(frames.len()).unwrap_or(0));
+                // Only a packet that said something new keeps it.
+                let expiry = if frames.is_empty() {
+                    expiry
+                } else {
+                    at.saturating_add(IDLE)
+                };
                 self.map.insert(peer, (expiry, conn));
                 frames
             }
+            Err(ferrgate_quic_unit::Error::Closed) => Vec::new(),
             Err(error) => {
-                ferrix_rt::notice!("fg-quic: connection ended {error:?}");
+                self.count(6, 1);
+                if self
+                    .counts
+                    .get(6)
+                    .is_some_and(|count| count.is_power_of_two())
+                {
+                    ferrix_rt::notice!("fg-quic: connection ended {error:?}");
+                }
                 Vec::new()
             }
         }

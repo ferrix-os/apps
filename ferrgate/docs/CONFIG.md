@@ -330,6 +330,11 @@ UDP listener on one port), and then refuses the plan while this build serves nei
 constant, `plan::SERVED`, says what it serves, and each step turns its protocol on there when it
 lands (A3 for `h2`, A8 for `h3`).
 
+**A preview is asked for by name.** `[ferrgate] preview = ["h2", "h3"]` lets one configuration name
+a protocol this build speaks before its phase is closed; what is still open is PHASES.md's. `h3`
+also needs `fg-quic` and UDP 443 in the service, as `deploy/oci/service.toml` has them. No shipped
+default asks for one.
+
 ## 5. Validation
 
 ### 5.1 The rules

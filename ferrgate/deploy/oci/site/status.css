@@ -29,3 +29,13 @@ button{color:var(--text);background:var(--surface);border:1px solid #485363;bord
 
 .scroll{overflow-x:auto;margin:14px 0}table{width:100%;border-collapse:collapse;font:14px var(--mono);white-space:nowrap}td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line)}th{color:var(--muted)}td:first-child,th:first-child{text-align:left}
 .note{margin:16px 0 0;line-height:1.55}
+.group{font-size:20px;margin:40px 0 14px;letter-spacing:-.02em}
+.tables section.plot{margin:0}
+.charts .plot svg{height:96px}
+.grid{stroke:#30363e;stroke-dasharray:4 5;vector-effect:non-scaling-stroke}
+.line{stroke:#ff873f;fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.area{fill:#ff7a2b;fill-opacity:.12}
+.hint{color:#a7b1be;font-size:13px;line-height:1.55;margin:14px 0 0}
+.plot .scroll{margin:0}
+.tables{margin-top:14px}
+@media(max-width:650px){.group{margin:28px 0 10px}td,th{padding:9px 10px}}

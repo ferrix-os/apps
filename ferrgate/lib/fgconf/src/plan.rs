@@ -81,6 +81,37 @@ pub const SERVED: Protocols = Protocols {
     h3: false,
 };
 
+/// The protocols `[ferrgate] preview` names: those this build speaks but does
+/// not count as served, each because a step of its phase is open
+/// (`docs/PHASES.md`). An operator turns one on for a plan by name; a
+/// configuration that says nothing gets [`SERVED`] alone.
+#[must_use]
+pub fn previewed(root: &Table) -> Protocols {
+    let mut preview = Protocols {
+        http1: false,
+        h2: false,
+        h3: false,
+    };
+    if let Some(Item {
+        value: Value::Table(head),
+        ..
+    }) = root.get("ferrgate")
+        && let Some(Item {
+            value: Value::Array(names),
+            ..
+        }) = head.get("preview")
+    {
+        for name in names {
+            match &name.value {
+                Value::String(name) if name == "h2" => preview.h2 = true,
+                Value::String(name) if name == "h3" => preview.h3 = true,
+                _ => {}
+            }
+        }
+    }
+    preview
+}
+
 /// What this build serves, [`SERVED`].
 #[must_use]
 pub const fn served_protocols() -> Protocols {
@@ -690,11 +721,27 @@ pub fn read_serving(
             value: Value::Table(head),
             ..
         }) => {
-            reading.keys(head, "[ferrgate]", &["version"]);
+            reading.keys(head, "[ferrgate]", &["version", "preview"]);
+            if let Some(item) = head.get("preview") {
+                for name in reading.strings(head, "[ferrgate]", "preview") {
+                    if name != "h2" && name != "h3" {
+                        reading.problem(
+                            item.line,
+                            format!("[ferrgate]: `preview` names h2 and h3, not `{name}`"),
+                        );
+                    }
+                }
+            }
             let _ = reading.integer(head, "[ferrgate]", "version", (1, 1), None);
         }
         _ => reading.problem(1, "[ferrgate] with `version = 1` is missing".to_string()),
     }
+    let preview = previewed(root);
+    let served = Protocols {
+        http1: served.http1,
+        h2: served.h2 || preview.h2,
+        h3: served.h3 || preview.h3,
+    };
     let listeners = read_listeners(root, grants, served, &mut reading);
     let limits = read_limits(root, &mut reading);
     let timeouts = read_timeouts(root, &mut reading);
