@@ -232,7 +232,9 @@ impl<'s> Errands<'s> {
     fn look_for_wish(&mut self, vault: &mut Vault<'_>) {
         self.wish.look_at = millis() + LOOK;
         let etag = self.wish.etag.clone();
-        if let Ok(Some(reply)) = self.fetch(vault, store::RENEW, etag.as_deref()) {
+        let found = self.fetch(vault, store::RENEW, etag.as_deref());
+        self.look_failures += u64::from(found.is_err());
+        if let Ok(Some(reply)) = found {
             self.wish.etag.clone_from(&reply.etag);
             self.wished = core::str::from_utf8(&reply.body)
                 .ok()
@@ -292,7 +294,9 @@ impl<'s> Errands<'s> {
         })?;
         match reply.status {
             200 => Ok(Some(reply)),
-            304 | 404 => Ok(None),
+            304 => Ok(None),
+            // The store says 404 too to whom it lets see nothing.
+            404 if store::is_missing(&reply.body) => Ok(None),
             status => Err(Error::Status(status)),
         }
     }

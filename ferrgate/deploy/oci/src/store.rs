@@ -59,6 +59,14 @@ pub fn site<'a>(
     Ok((when, bundle))
 }
 
+/// Whether a 404's body says that the object is not there, and not that the
+/// bucket is unknown or closed to this machine.
+#[must_use]
+pub fn is_missing(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|said| said.get("code").and_then(|code| code.as_str()) == Some("ObjectNotFound"))
+}
+
 impl Session {
     /// The request for the object `name`, if it is not the one `etag` names.
     ///
@@ -144,6 +152,13 @@ mod tests {
             bundle,
         ]
         .concat()
+    }
+
+    #[test]
+    fn a_missing_object_is_told_from_a_closed_bucket() {
+        assert!(is_missing(br#"{"code":"ObjectNotFound","message":"no"}"#));
+        assert!(!is_missing(br#"{"code":"BucketNotFound","message":"no"}"#));
+        assert!(!is_missing(b""));
     }
 
     #[test]

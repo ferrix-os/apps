@@ -163,7 +163,10 @@ class Handler(BaseHTTPRequestHandler):
             if not file:
                 return
             if not file.exists():
-                self.refuse(404)
+                self.send_response(404)
+                self.send_header("Content-Length", "25")
+                self.end_headers()
+                self.wfile.write(b'{"code":"ObjectNotFound"}')
                 return
             data = file.read_bytes()
             etag = hashlib.sha256(data).hexdigest()[:32]
