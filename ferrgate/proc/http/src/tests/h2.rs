@@ -152,6 +152,7 @@ fn fragmented_requests_streams_wait_for_their_own_window() {
             (0, 1, 1, INDEX.as_bytes()[1..].to_vec())
         ]
     );
+    assert_eq!(ep.replies(), [2, 0, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -201,6 +202,8 @@ fn proxy_responses_out_of_order_and_late_after_reset() {
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nyes\r\n0\r\n\r\n",
     );
     assert_eq!(first[1], (0, 1, 1, b"yes".to_vec()));
+    // Its upstream's to count.
+    assert_eq!(ep.replies(), [0; 6]);
     assert_eq!(ep.open(), 1);
 }
 

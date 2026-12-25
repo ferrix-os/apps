@@ -562,16 +562,24 @@ impl H2 {
         let Some(Pending { route, head_only }) = self.pending.remove(&id) else {
             return After::Open;
         };
-        let answer = match site
+        let upstreams = site
             .routes
             .get(route)
             .ok_or(502u16)
-            .and_then(|r| proxy_response::decode(bytes, head_only, r.headers))
-        {
+            .and_then(|r| proxy_response::decode(bytes, head_only, r.headers));
+        let answer_is_upstreams = upstreams.is_ok();
+        let answer = match upstreams {
             Ok(ready) => Answer::Ready(ready),
             Err(status) => exchange::refusal(status, site, head_only),
         };
+        // A proxied reply is its upstream's to count, as over HTTP/1.1; the
+        // appliance has no upstream but itself.
+        let before =
+            (answer_is_upstreams && !self.appliance).then_some((self.results, self.detail));
         let result = self.answer(id, answer, date, out);
+        if let Some(before) = before {
+            (self.results, self.detail) = before;
+        }
         self.result(result, out)
     }
 
@@ -610,8 +618,8 @@ impl H2 {
         if self.appliance {
             let status = ready.response.status;
             self.access.push(status, core::mem::take(&mut self.labels));
-            crate::count_reply(status, &mut self.detail, &mut self.results);
         }
+        crate::count_reply(ready.response.status, &mut self.detail, &mut self.results);
         if bytes.is_empty() {
             self.streams.sent(id, 0, true)?;
             return Ok(());
