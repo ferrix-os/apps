@@ -557,10 +557,9 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
         upstreams: Vec::new(),
         outbound: Some(PORTS),
     };
-    let mut seed = [0_u8; 8];
-    RANDOM.fill(&mut seed).map_err(|_| "no random bytes")?;
-    let net =
-        Net::new(plan, u64::from_ne_bytes(seed)).map_err(|_| "its network plan was refused")?;
+    let mut secret = [0_u8; 32];
+    RANDOM.fill(&mut secret).map_err(|_| "no random bytes")?;
+    let net = Net::new(plan, &secret).map_err(|_| "its network plan was refused")?;
     let client = Client::new(&RANDOM, &settings.root, wall_seconds().unwrap_or(0)).map_err(said)?;
     let vault = Vault {
         reach: Reach {
@@ -638,10 +637,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
             }
         }
         if !moved {
-            vault
-                .reach
-                .wire
-                .sleep(&keys, now().saturating_add(CEILING));
+            vault.reach.wire.sleep(&keys, now().saturating_add(CEILING));
         }
     }
 }

@@ -43,6 +43,8 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "otherProtocols",
             "malformed",
             "notOurs",
+            "cookies",
+            "cookiesTaken",
         ],
     ),
     ("tls", &["handshakes", "failed", "classical", "unsigned"]),

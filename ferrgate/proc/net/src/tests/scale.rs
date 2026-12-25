@@ -24,7 +24,7 @@ impl Wire {
     fn connect() -> Self {
         let mut p = plan();
         p.listeners = vec![listener(443)];
-        let mut net = Net::new(p, 11).unwrap();
+        let mut net = Net::new(p, &[11; 32]).unwrap();
         net.lease(lease());
         let (mut peer, nic) = client();
         let socket = peer.open_tcp(Family::V4);

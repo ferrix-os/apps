@@ -358,7 +358,14 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .iter()
         .map(|listener| listener.port)
         .collect();
-    let Ok(mut net) = Net::new(plan, now()) else {
+    // What sequence numbers and SYN cookies are made from: the kernel's random
+    // bytes, never the clock, which a stranger can guess.
+    let mut secret = [0; 32];
+    if ferrix_rt::native::lift_calls::random_fill(Kernel, &mut secret).is_err() {
+        ferrix_rt::notice!("fg-net: no random bytes");
+        return 4;
+    }
+    let Ok(mut net) = Net::new(plan, &secret) else {
         ferrix_rt::notice!("fg-net: the plan was refused");
         return 4;
     };
@@ -421,6 +428,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
             let [frames_in, bytes_in, frames_out, bytes_out] = ring.moved;
             let [unmatched, backlog, _, udp, icmp, other] = state.net.unmatched_reasons();
             let [_, malformed, not_ours] = state.net.packet_drops();
+            let [cookies, came_back] = state.net.cookies();
             facts.tell(&[
                 u64::try_from(state.net.open()).unwrap_or(0),
                 state.net.refused(),
@@ -436,6 +444,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 other,
                 malformed,
                 not_ours,
+                cookies,
+                came_back,
             ]);
         }
         if !moved {

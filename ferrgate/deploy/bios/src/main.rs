@@ -29,6 +29,7 @@ ferrix_rt::entry!(main);
 
 type Wire = Channel<Kernel>;
 use alloc::{string::String, sync::Arc};
+use ferrgate_crypto::Random as _;
 use ferrgate_keyproto::KeyChannel;
 use ferrgate_tls::conn::TlsConnection;
 use ferrgate_tls_unit::identity::{KernelClock, Keys, RANDOM};
@@ -81,7 +82,6 @@ fn run(link: Wire) -> Result<(), i32> {
         return Err(12);
     }
     let report = Wire::from_owned(OwnedHandle::from_raw(Kernel, handles[0]));
-    let seed = u64::from_ne_bytes(secret);
     report.write(b"Ferrgate starting").map_err(|_| 13)?;
     let mut tag = [0; 8];
     let m = link.read(&mut tag, &mut handles).map_err(|_| 23)?;
@@ -147,7 +147,11 @@ fn run(link: Wire) -> Result<(), i32> {
         upstreams: uplink::DEST.into_iter().collect(),
         outbound: None,
     };
-    let mut net = Net::new(plan, seed).map_err(|_| 16)?;
+    // The eight bytes of the start are too few for a key: more, from the same
+    // kernel, for what a stranger must not foretell.
+    let mut network = [0; 32];
+    RANDOM.fill(&mut network).map_err(|_| 16)?;
+    let mut net = Net::new(plan, &network).map_err(|_| 16)?;
     let lease = include!(concat!(env!("OUT_DIR"), "/address.rs"));
     net.lease(lease);
     let files = Bundle::open(

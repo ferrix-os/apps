@@ -100,7 +100,7 @@ impl World {
             content_type: "text/html; charset=utf-8".into(),
             contents: INDEX.as_bytes().to_vec(),
         }];
-        let mut net = Net::new(plan, 11).unwrap();
+        let mut net = Net::new(plan, &[11; 32]).unwrap();
         net.lease(lease());
         let (client, link) = client();
         World {
@@ -492,13 +492,16 @@ fn nothing_is_served_without_a_lease_and_a_new_address_drops_connections() {
 fn a_plan_with_a_listener_on_a_port_not_steered_is_refused() {
     let mut bad = plan();
     bad.listeners.push(listener(8080));
-    assert_eq!(Net::new(bad, 1).err(), Some(PlanError::NotSteered(8080)));
+    assert_eq!(
+        Net::new(bad, &[1; 32]).err(),
+        Some(PlanError::NotSteered(8080))
+    );
     let mut twice = plan();
     twice.listeners.push(listener(80));
-    assert_eq!(Net::new(twice, 1).err(), Some(PlanError::Twice(80)));
+    assert_eq!(Net::new(twice, &[1; 32]).err(), Some(PlanError::Twice(80)));
     let mut zero = plan();
     zero.listeners[0].max_connections = 0;
-    assert_eq!(Net::new(zero, 1).err(), Some(PlanError::Limit(80)));
+    assert_eq!(Net::new(zero, &[1; 32]).err(), Some(PlanError::Limit(80)));
 }
 
 const UPLINK: Uplink = Uplink {
@@ -563,7 +566,7 @@ fn pump(net: &mut Net, upstream: &mut Stack, link: u32, now: &mut Millis) {
 
 #[test]
 fn an_outbound_connection_goes_to_a_plan_upstream_alone_and_carries_bytes() {
-    let mut net = Net::new(plan(), 3).unwrap();
+    let mut net = Net::new(plan(), &[3; 32]).unwrap();
     net.lease(lease());
     assert!(net.uplink(UPLINK));
     assert_eq!(
@@ -610,7 +613,7 @@ fn an_outbound_connection_goes_to_a_plan_upstream_alone_and_carries_bytes() {
 fn outbound_connections_leave_from_the_plans_range_and_stop_when_it_is_used_up() {
     let mut ranged = plan();
     ranged.outbound = Some((61_000, 61_002));
-    let mut net = Net::new(ranged, 7).unwrap();
+    let mut net = Net::new(ranged, &[7; 32]).unwrap();
     net.lease(lease());
     assert!(net.uplink(UPLINK));
     let (mut up, link, _listening) = upstream_stack();
@@ -634,7 +637,7 @@ fn outbound_connections_leave_from_the_plans_range_and_stop_when_it_is_used_up()
 
 #[test]
 fn new_upstreams_replace_the_plans() {
-    let mut net = Net::new(plan(), 8).unwrap();
+    let mut net = Net::new(plan(), &[8; 32]).unwrap();
     net.lease(lease());
     assert!(net.uplink(UPLINK));
     net.set_upstreams(vec![upstream(8081)]);
@@ -647,7 +650,7 @@ fn new_upstreams_replace_the_plans() {
 
 #[test]
 fn an_upstream_that_refuses_fails_its_connection() {
-    let mut net = Net::new(plan(), 4).unwrap();
+    let mut net = Net::new(plan(), &[4; 32]).unwrap();
     net.lease(lease());
     assert!(net.uplink(UPLINK));
     let (mut up, link, listening) = upstream_stack();
@@ -782,13 +785,13 @@ mod quic {
         let mut plan = mixed();
         plan.steered_udp.clear();
         assert!(matches!(
-            Net::new(plan, 1),
+            Net::new(plan, &[1; 32]),
             Err(PlanError::NotSteered(PORT))
         ));
         let mut duplicate = mixed();
         duplicate.listeners.push(duplicate.listeners[1]);
         assert!(matches!(
-            Net::new(duplicate, 1),
+            Net::new(duplicate, &[1; 32]),
             Err(PlanError::Twice(PORT))
         ));
         let mut world = World::with(mixed());

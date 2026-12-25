@@ -258,14 +258,14 @@ fn endpoint(endpoint: Endpoint) -> ferrgate_proto::Endpoint {
 }
 
 impl Net {
-    /// Take `plan`, its stack seeded with `seed` (the kernel's random
+    /// Take `plan`, its stack seeded with `secret` (the kernel's random
     /// bytes, for initial sequence numbers and ports).
     ///
     /// # Errors
     ///
     /// [`PlanError`] for a listener the image does not steer, two on one
     /// port and transport, or a limit of zero.
-    pub fn new(plan: Plan, seed: u64) -> Result<Net, PlanError> {
+    pub fn new(plan: Plan, secret: &[u8; 32]) -> Result<Net, PlanError> {
         for (at, listener) in plan.listeners.iter().enumerate() {
             let ports = if listener.udp {
                 &plan.steered_udp
@@ -294,11 +294,14 @@ impl Net {
         // not meet its predecessor's connection at the far end.
         let leaves_from = plan.outbound.map_or(0, |(first, last)| {
             let ports = u64::from(last.saturating_sub(first)).saturating_add(1);
-            let offset = seed.checked_rem(ports).unwrap_or(0);
+            let some = secret
+                .last_chunk()
+                .map_or(0, |last| u64::from_le_bytes(*last));
+            let offset = some.checked_rem(ports).unwrap_or(0);
             first.saturating_add(u16::try_from(offset).unwrap_or(0))
         });
         let mut stack = Stack::new(Config::default());
-        stack.seed(seed);
+        stack.seed_secret(secret);
         let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
         let _ = stack.set_up(interface, true);
         let listening = plan.listeners.iter().map(|_| None).collect();
@@ -851,6 +854,13 @@ impl Net {
     pub fn packet_drops(&self) -> [u64; 3] {
         let c = self.stack.counters();
         [c.no_socket, c.malformed, c.not_ours]
+    }
+    /// Connection requests answered with a SYN cookie, since as many waited as
+    /// may, and how many of those became connections.
+    #[must_use]
+    pub const fn cookies(&self) -> [u64; 2] {
+        let c = self.stack.counters();
+        [c.cookies_sent, c.cookies_taken]
     }
     /// How many connections are open.
     #[must_use]

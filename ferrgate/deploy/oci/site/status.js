@@ -98,6 +98,7 @@ function render(m, ms) {
   show('flow', maybe(rate('net', 'bytesIn'), flow) + ' / ' + maybe(rate('net', 'bytesOut'), flow));
   pair('frames', net.framesIn, net.framesOut);
   for (const key of ['open', 'accepted', 'refused', 'unmatchedTcp', 'backlogFull', 'unboundUdp', 'icmp', 'otherProtocols', 'malformed', 'notOurs']) say(key, net[key]);
+  pair('cookies', net.cookies, net.cookiesTaken);
   for (const key of ['open', 'connections', 'ok', 'errors', 'repeated', 'broken', 'noPlace']) say('q-' + key, quic[key]);
   pair('q-datagrams', quic.datagramsIn, quic.datagramsOut);
   for (const key of ['ok', 'client', 'notFound', 'failed', 'unavailable']) say(key, http[key]);
