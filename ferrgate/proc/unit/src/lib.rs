@@ -37,7 +37,7 @@ pub use facts::{
 mod native;
 #[cfg(target_os = "none")]
 pub use native::{
-    ASK_EVERY, Bell, Facts, Joined, Unit, asleep, handed_bundle, join, newer, now, plan,
+    ASK_EVERY, ASK_MUTE, Bell, Facts, Joined, Unit, asleep, handed_bundle, join, newer, now, plan,
     quic_test_plan, read, ring, sleep, wall_seconds,
 };
 

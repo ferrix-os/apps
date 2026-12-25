@@ -25,7 +25,7 @@ use ferrgate_tls_unit::{
     TlsStage,
     identity::{KernelClock, Keys, RANDOM, Uptime, chain, parsed},
 };
-use ferrgate_unit::{ASK_EVERY, Bell, Unit, join, newer, now, read, ring};
+use ferrgate_unit::{ASK_EVERY, ASK_MUTE, Bell, Unit, join, newer, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 use rustls::ServerConfig;
@@ -110,7 +110,11 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     loop {
         if now() >= ask_at {
             ask_at = now().saturating_add(ASK_EVERY);
-            if let Some((version, text)) = newer(&keys.0, What::Chain, chained) {
+            let asked = newer(&keys.0, What::Chain, chained);
+            if asked.is_err() {
+                ask_at = now().saturating_add(ASK_MUTE);
+            }
+            if let Ok(Some((version, text))) = asked {
                 chained = version;
                 let configs = parsed(&text)
                     .ok_or(SetupError::Empty)

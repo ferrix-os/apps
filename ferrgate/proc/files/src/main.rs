@@ -103,7 +103,7 @@ impl Served {
             return None;
         }
         self.ask_at = now().saturating_add(ASK_EVERY);
-        let (version, site) = newer(content, What::Site, self.version)?;
+        let (version, site) = newer(content, What::Site, self.version).ok()??;
         self.version = version;
         if Bundle::open(&site, &ferrix_sha256::digest(&site)).is_err() {
             ferrix_rt::notice!("fg-files: the site of {version} is no bundle");

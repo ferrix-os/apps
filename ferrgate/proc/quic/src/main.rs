@@ -25,7 +25,7 @@ use ferrgate_quic_unit::{Admission, Connection, Listener};
 use ferrgate_ring::{Endpoint, Kind, MOST_PAYLOAD, Memory, Writer, decode_datagram};
 use ferrgate_tls_unit::identity::{KernelClock, Keys, RANDOM, chain, parsed};
 use ferrgate_unit::{
-    ASK_EVERY, Bell, Unit, encode_log, join, newer, now, read, ring, wall_seconds,
+    ASK_EVERY, ASK_MUTE, Bell, Unit, encode_log, join, newer, now, read, ring, wall_seconds,
 };
 use ferrix_rt::{
     Kernel,
@@ -404,9 +404,18 @@ impl Watch<'_> {
         due
     }
 
+    /// Ask; a holder that knows nothing of it is left alone for long.
+    fn ask(&mut self, what: What, have: u64) -> Option<(u64, Vec<u8>)> {
+        let asked = newer(&self.keys.0, what, have);
+        if asked.is_err() {
+            self.ask_at = now().saturating_add(ASK_MUTE);
+        }
+        asked.ok()?
+    }
+
     /// A listener with a newer chain, if there is one and it is good.
     fn chain(&mut self) -> Option<Listener> {
-        let (version, text) = newer(&self.keys.0, What::Chain, self.chained)?;
+        let (version, text) = self.ask(What::Chain, self.chained)?;
         self.chained = version;
         let renewed = parsed(&text)
             .ok_or("no certificate in it")
@@ -420,10 +429,11 @@ impl Watch<'_> {
 
     /// A newer site's bundle, if there is one and it is one.
     fn site(&mut self) -> Option<Vec<u8>> {
-        if !self.own_site {
+        // Mute a moment ago for the chain: not asked for the site either.
+        if !self.own_site || self.ask_at > now().saturating_add(ASK_EVERY) {
             return None;
         }
-        let (version, bytes) = newer(&self.keys.0, What::Site, self.sited)?;
+        let (version, bytes) = self.ask(What::Site, self.sited)?;
         self.sited = version;
         if Bundle::open(&bytes, &ferrix_sha256::digest(&bytes)).is_err() {
             ferrix_rt::notice!("fg-quic: the site of {version} is no bundle");

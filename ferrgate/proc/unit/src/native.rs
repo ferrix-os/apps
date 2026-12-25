@@ -321,29 +321,37 @@ impl Bell {
 
 /// A newer `what` than the version `have`, from the unit at the other end of
 /// `link`, if it has one and says so soon: everybody this unit serves waits
-/// meanwhile. The link is this side's to ask on, so any other message there is
-/// an answer nobody waits for any more.
-#[must_use]
-pub fn newer(link: &Channel<Kernel>, what: What, have: u64) -> Option<(u64, Vec<u8>)> {
+/// meanwhile.
+///
+/// # Errors
+///
+/// [`Mute`]: the other end answers in another protocol, as a key holder does
+/// that watches for nothing. Ask it rarely, if at all.
+pub fn newer(
+    link: &Channel<Kernel>,
+    what: What,
+    have: u64,
+) -> Result<Option<(u64, Vec<u8>)>, Mute> {
     let mut buffer = alloc::vec![0_u8; ferrgate_latest::LONGEST];
     let mut fetch = Fetch::new(what, have);
     loop {
-        link.write(&fetch.ask().encode()).ok()?;
+        link.write(&fetch.ask().encode()).map_err(|_| Mute)?;
         let deadline = now().saturating_add(LATE);
         loop {
-            let Some((length, _)) = read(link, &mut buffer).ok()? else {
+            let Some((length, _)) = read(link, &mut buffer).map_err(|_| Mute)? else {
                 if now() >= deadline {
-                    return None;
+                    return Ok(None);
                 }
                 let signals = Signals::READABLE | Signals::PEER_CLOSED;
                 let _ = link.wait_one(signals, Deadline::At(deadline));
                 continue;
             };
             match fetch.take(buffer.get(..length).unwrap_or(&[])) {
-                Got::Other => {}
-                Got::Nothing => return None,
+                Got::Other if buffer.first() == Some(&ferrgate_latest::MARK) => {}
+                Got::Other => return Err(Mute),
+                Got::Nothing => return Ok(None),
                 Got::More => break,
-                Got::Whole(version, bytes) => return Some((version, bytes)),
+                Got::Whole(version, bytes) => return Ok(Some((version, bytes))),
             }
         }
     }
@@ -351,8 +359,14 @@ pub fn newer(link: &Channel<Kernel>, what: What, have: u64) -> Option<(u64, Vec<
 
 /// How long an answer to [`newer`] is waited for, nanoseconds.
 const LATE: u64 = 300_000_000;
-/// How often a unit asks, nanoseconds.
+/// How often a unit asks, nanoseconds; and one that answered [`Mute`].
 pub const ASK_EVERY: u64 = 15_000_000_000;
+/// How long a mute one is left alone, nanoseconds.
+pub const ASK_MUTE: u64 = 3_600_000_000_000;
+
+/// The other end knows nothing of [`newer`]'s question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mute;
 
 /// Ring the bell of `link`'s peer: records are in its ring.
 pub fn ring(link: &Channel<Kernel>) {
