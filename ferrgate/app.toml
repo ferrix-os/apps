@@ -19,8 +19,8 @@ abi = "native"
 arches = ["x86_64"]
 depends = []
 
-# The HTTP/3 unit, a preview (docs/CONFIG.md): the service below has none, a
-# deployment that previews it does (deploy/oci).
+# The HTTP/3 unit: the service below has none, a deployment that serves it does
+# (deploy/oci).
 [[package.files]]
 from = "fg-quic"
 to = "usr/lib/ferrgate/fg-quic"

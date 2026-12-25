@@ -19,6 +19,7 @@ test = false
 bench = false
 
 [dependencies]
+ferrgate-pace.workspace = true
 ferrgate-proto.workspace = true
 ferrgate-ring.workspace = true
 ferrgate-stage.workspace = true
@@ -28,8 +29,10 @@ rustls.workspace = true
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-crypto.workspace = true
+ferrgate-fgconf.workspace = true
 ferrgate-heap.workspace = true
 ferrgate-keyproto.workspace = true
+ferrgate-latest.workspace = true
 ferrgate-provider-a.workspace = true
 ferrgate-tlsglue.workspace = true
 ferrgate-unit.workspace = true

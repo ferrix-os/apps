@@ -33,7 +33,7 @@ use ferrgate_proxy::exchange::{Exchange, Outcome, Timeouts};
 use ferrgate_proxy::pool::{ConnectionId, Pool, Take};
 use ferrgate_proxy::request::Upstream;
 use ferrgate_proxy_unit::{
-    CHUNK, MOST_REQUEST, Start, answer, chunk, read_request, start, upstream_request,
+    CHUNK, MOST_REQUEST, Start, answer, chunk, read_cancel, read_request, start, upstream_request,
 };
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
 use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
@@ -203,6 +203,10 @@ impl State {
 
     /// Take a request: a job waiting for a connection, or its 502 now.
     fn request(&mut self, message: &[u8]) {
+        if let Some(id) = read_cancel(message) {
+            self.cancel(id);
+            return;
+        }
         let date = date_now();
         let Ok(request) = read_request(message) else {
             // Not a request: fg-http is wrong, and there is no id to answer.
@@ -232,6 +236,20 @@ impl State {
             },
         );
         self.waiting.push_back(request.id);
+    }
+
+    /// Drop job `id`, and the upstream connection it was on: what the upstream
+    /// still sends there is nobody's.
+    fn cancel(&mut self, id: u64) {
+        self.waiting.retain(|waiting| *waiting != id);
+        let Some(job) = self.jobs.remove(&id) else {
+            return;
+        };
+        if let Some(connection) = job.connection {
+            self.connections.remove(&connection.0);
+            self.pool.closed(connection);
+            self.end(connection);
+        }
     }
 
     /// Answer job `id` 502 at once.

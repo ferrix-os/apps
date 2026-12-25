@@ -87,6 +87,7 @@
 <dt>Requests for these figures</dt><dd id="answers">—</dd></dl><p class="hint">Files for HTTP/1.1 and HTTP/2. HTTP/3 serves a copy of its own.</p></section>
 <section><h2>TLS over TCP</h2><dl>
 <dt>Handshakes</dt><dd id="handshakes">—</dd>
+<dt>Of which resumed, without a signature</dt><dd id="resumed">—</dd>
 <dt>Failed</dt><dd id="tlsFailed">—</dd>
 <dt>No post-quantum key exchange</dt><dd id="classical">—</dd>
 <dt>No signature from the vault</dt><dd id="unsigned">—</dd>
@@ -109,12 +110,17 @@
 <dt>Refused, more than 16 a second</dt><dd id="limited">—</dd>
 <dt>Logins with the machine's certificate</dt><dd id="logins">—</dd>
 <dt>Connections to the vault</dt><dd id="connections">—</dd></dl><p class="hint">This site's private key never reaches this machine. Each new handshake asks the vault for one signature.</p></section>
+<section><h2>Too much from one visitor</h2><dl>
+<dt>Requests refused · 429</dt><dd id="limitedRequests">—</dd>
+<dt>Connections closed</dt><dd id="limitedConnections">—</dd></dl><p class="hint">Each address may send 20 requests and begin one connection a second, and more at once after a pause.</p></section>
 <section><h2>This connection</h2><dl>
 <dt>Protocol</dt><dd id="wire">—</dd>
 <dt>Encryption</dt><dd>TLS 1.3</dd>
 <dt>Key exchange</dt><dd>X25519 + ML-KEM-768</dd>
 <dt>Certificate key</dt><dd>ECDSA P-384</dd>
-<dt>Certificate</dt><dd>Let's Encrypt</dd>
+<dt>Certificate</dt><dd>Let's Encrypt, until <span id="until">—</span></dd>
+<dt>Renewals since the start</dt><dd id="renewals">—</dd>
+<dt>These pages</dt><dd id="published">—</dd>
 <dt>Machine</dt><dd>Oracle VM, 1 GiB, VirtIO</dd>
 <dt>System</dt><dd>Ferrix 0.3.1, fast</dd></dl>
 <p class="hint">The key exchange is safe against a recording that a quantum computer opens later. Browsers without it cannot connect.</p></section>

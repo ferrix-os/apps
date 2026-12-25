@@ -1,6 +1,7 @@
 //! The replies the services send: a head, then a body framed by its length or
 //! in chunks. Anything else is refused.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
@@ -9,28 +10,64 @@ use crate::{Error, Result, what};
 /// The longest reply taken.
 pub const LONGEST: usize = 65_536;
 
+/// A whole reply: its status, the few fields anybody here asks for, its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// The status.
+    pub status: u16,
+    /// `ETag`.
+    pub etag: Option<String>,
+    /// `Location`.
+    pub location: Option<String>,
+    /// `Replay-Nonce` (RFC 8555 §6.5).
+    pub nonce: Option<String>,
+    /// Whether its connection lives on.
+    pub persists: bool,
+    /// The body.
+    pub body: Zeroizing<Vec<u8>>,
+}
+
 /// The body of the reply in `data`, `None` until it is whole.
 ///
 /// # Errors
 ///
 /// [`Error::Status`] for a reply that is not 200, or one that does not parse.
 pub fn body(data: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    match reply(data, LONGEST)? {
+        Some(reply) if reply.status != 200 => Err(Error::Status(reply.status)),
+        whole => Ok(whole.map(|reply| reply.body)),
+    }
+}
+
+/// The reply in `data`, its body at most `most` long; `None` until it is
+/// whole.
+///
+/// # Errors
+///
+/// One that does not parse, or is longer.
+pub fn reply(data: &[u8], most: usize) -> Result<Option<Reply>> {
     let Some((head, body)) = split(data, b"\r\n\r\n") else {
         return Ok(None);
     };
     let mut lines = core::str::from_utf8(head)
         .map_err(what("a reply's head is not text"))?
         .split("\r\n");
-    let status = lines
-        .next()
-        .and_then(|line| line.split_ascii_whitespace().nth(1))
+    let first = lines.next().unwrap_or("");
+    let status = first
+        .split_ascii_whitespace()
+        .nth(1)
         .and_then(|status| status.parse::<u16>().ok())
         .ok_or(Error::What("a reply with no status"))?;
-    if status != 200 {
-        return Err(Error::Status(status));
-    }
     let mut length = None;
     let mut chunked = false;
+    let mut reply = Reply {
+        status,
+        etag: None,
+        location: None,
+        nonce: None,
+        persists: first.starts_with("HTTP/1.1 "),
+        body: Zeroizing::new(Vec::new()),
+    };
     for line in lines {
         let (name, value) = line
             .split_once(':')
@@ -46,35 +83,31 @@ pub fn body(data: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
                 return Err(Error::What("a reply framed twice"));
             }
             chunked = true;
+        } else if name.eq_ignore_ascii_case("connection") {
+            reply.persists &= !value
+                .split(',')
+                .any(|word| word.trim().eq_ignore_ascii_case("close"));
+        } else if name.eq_ignore_ascii_case("etag") {
+            reply.etag = Some(value.into());
+        } else if name.eq_ignore_ascii_case("location") {
+            reply.location = Some(value.into());
+        } else if name.eq_ignore_ascii_case("replay-nonce") {
+            reply.nonce = Some(value.into());
         }
     }
-    match length {
-        Some(length) if length > LONGEST || body.len() > length => {
-            Err(Error::What("a reply longer than it says"))
-        }
-        Some(length) => Ok((body.len() == length).then(|| Zeroizing::new(body.to_vec()))),
-        None if chunked => unchunk(body),
-        None => Err(Error::What("a reply with no length")),
+    // These have no body, whatever they say its length would be.
+    if matches!(status, 204 | 304) {
+        return Ok(Some(reply));
     }
-}
-
-/// Whether the whole reply in `data` lets its connection live on.
-pub fn persists(data: &[u8]) -> bool {
-    let Some((head, _)) = split(data, b"\r\n\r\n") else {
-        return false;
+    let whole = match length {
+        Some(length) if length > most || body.len() > length => {
+            return Err(Error::What("a reply longer than it says"));
+        }
+        Some(length) => (body.len() == length).then(|| Zeroizing::new(body.to_vec())),
+        None if chunked => unchunk(body)?,
+        None => return Err(Error::What("a reply with no length")),
     };
-    let Ok(head) = core::str::from_utf8(head) else {
-        return false;
-    };
-    let closes = |line: &str| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case("connection")
-                && value
-                    .split(',')
-                    .any(|word| word.trim().eq_ignore_ascii_case("close"))
-        })
-    };
-    head.starts_with("HTTP/1.1 ") && !head.split("\r\n").skip(1).any(closes)
+    Ok(whole.map(|body| Reply { body, ..reply }))
 }
 
 fn unchunk(mut rest: &[u8]) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -128,7 +161,8 @@ mod tests {
             for cut in 0..whole.len() {
                 assert_eq!(read(&whole[..cut]), Ok(None), "{cut}");
             }
-            assert!(persists(whole));
+            assert!(reply(whole, 5).unwrap().unwrap().persists);
+            assert!(reply(whole, 5).unwrap().unwrap().body.len() == 5);
         }
     }
 
@@ -147,8 +181,10 @@ mod tests {
         ] {
             assert!(read(odd).is_err());
         }
-        assert!(!persists(
-            b"HTTP/1.1 200 OK\r\nConnection: Close\r\nContent-Length: 0\r\n\r\n"
-        ));
+        let odd =
+            b"HTTP/1.1 304 No\r\nConnection: Close\r\nETag: \"a\"\r\nContent-Length: 9\r\n\r\n";
+        let odd = reply(odd, 0).unwrap().unwrap();
+        assert_eq!((odd.status, odd.persists), (304, false));
+        assert_eq!((odd.etag.as_deref(), odd.body.len()), (Some("\"a\""), 0));
     }
 }

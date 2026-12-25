@@ -68,6 +68,7 @@ impl Files for Fetches {
             fetch.directory,
             fetch.hidden,
             fetch.if_none_match,
+            fetch.accepts,
         ) else {
             return FetchResult::Immediate(Fetched::NotFound);
         };

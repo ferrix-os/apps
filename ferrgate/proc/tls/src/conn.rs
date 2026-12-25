@@ -154,6 +154,12 @@ impl TlsConnection {
             .map(|suite| suite.suite())
     }
 
+    /// Whether the client came back to an earlier session.
+    #[must_use]
+    pub fn resumed(&self) -> bool {
+        self.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed)
+    }
+
     /// Ciphertext from the client.
     pub fn receive(&mut self, ciphertext: &[u8]) {
         if self.is_over() {

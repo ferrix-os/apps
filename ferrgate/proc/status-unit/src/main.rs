@@ -7,14 +7,15 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use ferrgate_heap as _;
 use ferrgate_http1::HttpDate;
-use ferrgate_proxy_unit::{CHUNK, MOST_REQUEST, answer, chunk, read_request};
-use ferrgate_status_unit::{Heard, History, asked_name, closes, figures, respond};
-use ferrgate_unit::{Bell, FACTS_BYTES, Unit, decode_facts, now, read, wall_seconds};
+use ferrgate_proxy_unit::{CHUNK, MOST_REQUEST, answer, chunk, read_cancel, read_request};
+use ferrgate_status_unit::{Heard, History, Proofs, asked_name, closes, figures, respond};
+use ferrgate_unit::{Bell, LOG, Unit, decode_facts, decode_for, now, read, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 
@@ -51,7 +52,10 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
         unit.generation,
         units.len()
     );
-    for name in ["quic", "status"] {
+    for name in ["files", "quic", "status"] {
+        if units.iter().any(|unit| unit.name == name) {
+            continue;
+        }
         units.push(Heard {
             name: name.into(),
             facts: Vec::new(),
@@ -62,17 +66,31 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
     let mut history = History::default();
     let mut bell = Bell::new(links.len().saturating_add(2))?;
     let mut message = vec![0_u8; MOST_REQUEST];
-    let mut facts = [0_u8; FACTS_BYTES];
+    let mut facts = vec![0_u8; 65_536];
+    let mut proofs = Proofs::default();
     let mut samples = 0_u64;
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
+        let mut others: Vec<(String, Vec<u64>)> = Vec::new();
+        // The access log's lines go on to the unit that can keep them.
+        let mut lines: Vec<Vec<u8>> = Vec::new();
         for (unit, link) in units.iter_mut().zip(&links) {
             while let Some((length, _)) = read(link, &mut facts)? {
-                if let Some(said) = decode_facts(facts.get(..length).unwrap_or(&[])) {
+                let message = facts.get(..length).unwrap_or(&[]);
+                if let Some(said) = decode_facts(message) {
                     unit.facts = said;
                     unit.at = millis;
+                } else if let Some((name, said)) = decode_for(message) {
+                    others.push((name.into(), said));
+                } else if message.starts_with(LOG) {
+                    lines.push(message.to_vec());
+                } else if unit.name == "keys" {
+                    proofs.hear(message);
                 }
             }
+        }
+        for (name, said) in others {
+            hear(&mut units, &name, &said, millis);
         }
         let mut questions: Vec<Vec<u8>> = Vec::new();
         if let Some(direct) = &direct {
@@ -80,9 +98,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
                 let said = message.get(..length).unwrap_or(&[]);
                 match decode_facts(said) {
                     Some(facts) => hear(&mut units, "quic", &facts, millis),
+                    None if said.starts_with(LOG) => lines.push(said.to_vec()),
                     None if questions.len() < 16 => questions.push(said.to_vec()),
                     None => {}
                 }
+            }
+        }
+        let keeper = units.iter().position(|unit| unit.name == "keys");
+        if let Some(keeper) = keeper.and_then(|at| links.get(at)) {
+            for lines in lines {
+                let _ = keeper.write(&lines);
             }
         }
         if let Some(this) = units.last_mut() {
@@ -117,6 +142,10 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
             }
         }
         while let Some((length, _)) = read(&proxy, &mut message)? {
+            // An answer nobody wants any more has been given long since.
+            if read_cancel(message.get(..length).unwrap_or(&[])).is_some() {
+                continue;
+            }
             let Ok(asked) = read_request(message.get(..length).unwrap_or(&[])) else {
                 ferrix_rt::notice!("fg-status: a message that is not a request");
                 continue;
@@ -124,9 +153,17 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
             samples = samples.saturating_add(1);
             let reads = asked.bytes.starts_with(b"GET ") || asked.bytes.starts_with(b"HEAD ");
             let date = wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix);
-            let json = named(asked_name(&asked.bytes), samples);
-            let whole =
-                respond(reads, json.as_deref(), &asked.side, &date).map_err(|_| "no memory")?;
+            let (kind, body) = match proofs.asked(&asked.bytes) {
+                Some(proof) => (
+                    "application/octet-stream",
+                    Some(proof)
+                        .filter(|proof| !proof.is_empty())
+                        .map(String::from),
+                ),
+                None => ("application/json", named(asked_name(&asked.bytes), samples)),
+            };
+            let whole = respond(reads, kind, body.as_deref(), &asked.side, &date)
+                .map_err(|_| "no memory")?;
             reply(&proxy, asked.id, &whole, closes(&asked.side));
         }
         let ends: Vec<&Channel<Kernel>> = core::iter::once(&proxy)

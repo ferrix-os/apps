@@ -454,3 +454,38 @@ fn handshake_timeout_comes_from_the_plan() {
     assert_eq!(stage.open(), 0);
     assert_eq!(out.to_network, vec![(CONNECTION, Kind::End, Vec::new())]);
 }
+
+#[test]
+fn an_address_that_begins_too_often_is_closed_before_any_handshake() {
+    let rate = ferrgate_pace::Rate {
+        per_second: 1_000,
+        burst: 2,
+    };
+    let mut stage = stage().paced(Some(rate));
+    let mut begin = |connection, last| {
+        let mut out = Out::default();
+        let mut peer = endpoint(40_000);
+        peer.address[3] = last;
+        stage.accepted(
+            &Message::Accepted {
+                connection,
+                listener: 0,
+                peer,
+                local: endpoint(443),
+            },
+            &mut out,
+        );
+        out.control_to_network
+    };
+    assert_eq!(begin(1, 1), []);
+    assert_eq!(begin(2, 1), []);
+    assert_eq!(
+        begin(3, 1),
+        [Message::Close {
+            connection: 3,
+            graceful: false,
+        }]
+    );
+    assert_eq!(begin(4, 2), []);
+    assert_eq!((stage.open(), stage.limited()), (3, 1));
+}

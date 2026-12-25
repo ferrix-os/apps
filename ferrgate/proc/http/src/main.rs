@@ -21,13 +21,13 @@ use ferrgate_fgconf::plan::{MiddlewareKind, Plan, Router, ServiceKind};
 use ferrgate_heap as _;
 use ferrgate_http::endpoint::Endpoint;
 use ferrgate_http::fetches::{Completion, Fetches};
-use ferrgate_http::{Proxy, Route, Site, Target};
+use ferrgate_http::{Limiter, Logbook, Proxy, Route, Site, Target};
 use ferrgate_http1::response::{Persist, Policy};
 use ferrgate_http1::{HttpDate, Options, RequestHead};
 use ferrgate_proto::{MOST, Message, StreamId, decode, encode};
 use ferrgate_proxy_unit::{Reading, answer_id};
 use ferrgate_ring::{Kind, MOST_PAYLOAD};
-use ferrgate_unit::{Bell, Joined, Unit, join, now, read, ring, wall_seconds};
+use ferrgate_unit::{Bell, Joined, Unit, encode_log, join, now, read, ring, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 
@@ -128,6 +128,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         .zip(&headers)
         .filter_map(|(router, headers)| route(&config, router, headers, proxy.as_ref()))
         .collect();
+    let limiter = config
+        .limits
+        .requests
+        .map(|rate| Limiter::new(rate, || now() / 1_000_000));
+    let log = config
+        .access_log
+        .then(|| Logbook::new("tcp", None, wall_seconds));
     let site = Site {
         files: &remote,
         tls: false,
@@ -137,6 +144,8 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         peer: None,
         sni: None,
         redirect: false,
+        limiter: limiter.as_ref(),
+        log: log.as_ref(),
         connection: 0,
     };
     ferrix_rt::notice!(
@@ -184,6 +193,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         message: vec![0_u8; 65_536],
     };
     let mut facts = unit.facts();
+    let mut log_at = 0_u64;
     loop {
         let moved = match state.turn(&site, proxy.as_ref(), &files, &remote) {
             Ok(moved) => moved,
@@ -192,7 +202,16 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 4;
             }
         };
-        facts.tell(&state.endpoint.replies());
+        let mut own = state.endpoint.replies().to_vec();
+        own.push(limiter.as_ref().map_or(0, Limiter::refused));
+        facts.tell(&own);
+        if let (Some(log), Some(link)) = (&log, facts.link())
+            && now() >= log_at
+            && let Some(lines) = log.take()
+        {
+            log_at = now().saturating_add(1_000_000_000);
+            let _ = link.write(&encode_log(&lines));
+        }
         if !moved {
             // A peer that frees room in a full ring rings this bell too.
             let ceiling = CEILING;
@@ -295,9 +314,22 @@ impl State {
             None => false,
         };
         moved |= self.file_answers(site, files, remote)?;
+        let gone = self.endpoint.take_gone();
+        if let Some(proxy) = proxy {
+            for id in gone {
+                let _ = proxy.link.write(&ferrgate_proxy_unit::cancel(id.to_wire()));
+            }
+        }
         for at in 0..self.peers.len() {
+            // What is in the ring before its control is read has been announced
+            // by it; a later record waits for the next turn.
+            let written = self
+                .peers
+                .get(at)
+                .and_then(|peer| peer.rings.reader.written(&peer.rings.incoming()).ok())
+                .unwrap_or(u64::MAX);
             moved |= self.control(at)?;
-            moved |= self.records(at, site);
+            moved |= self.records(at, site, written);
             let flushed = self.flush(at)?;
             if flushed && let Some(peer) = self.peers.get(at) {
                 ring(&peer.plain);
@@ -439,7 +471,7 @@ impl State {
     }
 
     /// Records from peer `at`: plaintext, answered.
-    fn records(&mut self, at: usize, site: &Site<'_>) -> bool {
+    fn records(&mut self, at: usize, site: &Site<'_>, written: u64) -> bool {
         let Some(peer) = self.peers.get_mut(at) else {
             return false;
         };
@@ -452,7 +484,10 @@ impl State {
         // Let the outgoing ring drain before accepting a further burst
         // of requests that would all need their responses buffered.
         while peer.waiting.len() < 64
-            && let Ok(Some(record)) = peer.rings.reader.receive(&mut incoming, &mut self.buffer)
+            && let Ok(Some(record)) =
+                peer.rings
+                    .reader
+                    .receive_until(&mut incoming, &mut self.buffer, written)
         {
             moved = true;
             // A record for a connection another peer opened is not this

@@ -18,6 +18,9 @@ use crate::{After, Connection, Site};
 
 /// The most connections one `fg-http` holds.
 pub const MOST_CONNECTIONS: usize = 4096;
+/// What all HTTP/2 connections may hold for their streams together: the unit
+/// has 32 MiB for everything.
+const MOST_BUFFERED: usize = 12 << 20;
 
 /// What `fg-http` says back for a record.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -70,6 +73,10 @@ pub struct Endpoint {
     /// Replies given: below status 400 and from it; of the latter those below
     /// 500, the 404s, the 500s and the 503s.
     replies: [u64; 6],
+    /// What the HTTP/2 connections hold for their streams.
+    buffered: usize,
+    /// Requests given up while an upstream worked on them.
+    gone: Vec<StreamId>,
 }
 
 impl Endpoint {
@@ -85,6 +92,8 @@ impl Endpoint {
             connections: BTreeMap::new(),
             redirects: Vec::new(),
             replies: [0; 6],
+            buffered: 0,
+            gone: Vec::new(),
         }
     }
 
@@ -106,6 +115,57 @@ impl Endpoint {
         self
     }
 
+    /// The requests given up since last asked while an upstream worked on them:
+    /// nobody waits for their answers any more.
+    pub fn take_gone(&mut self) -> Vec<StreamId> {
+        core::mem::take(&mut self.gone)
+    }
+
+    /// Before `connection` does anything: how much it may hold.
+    fn make_room(&mut self, connection: u32) {
+        if let Some(Open {
+            http: Codec::H2(http),
+            ..
+        }) = self.connections.get_mut(&connection)
+        {
+            self.buffered = self.buffered.saturating_sub(http.buffered());
+            http.set_room(MOST_BUFFERED.saturating_sub(self.buffered));
+        }
+    }
+
+    /// After it: what it holds now, and what it gave up.
+    fn settle(&mut self, connection: u32) {
+        if let Some(Open {
+            http: Codec::H2(http),
+            ..
+        }) = self.connections.get_mut(&connection)
+        {
+            self.buffered = self.buffered.saturating_add(http.buffered());
+            let gone = http.take_gone().into_iter();
+            self.gone
+                .extend(gone.map(|stream| StreamId { connection, stream }));
+        }
+    }
+
+    /// Forget `connection`, which [`Self::settle`] counted.
+    fn forget(&mut self, connection: u32) {
+        let Some(open) = self.connections.remove(&connection) else {
+            return;
+        };
+        let streams: Vec<u32> = match &open.http {
+            Codec::Http1(http) => http.upstream().into_iter().collect(),
+            Codec::H2(http) => {
+                self.buffered = self.buffered.saturating_sub(http.buffered());
+                http.upstream().collect()
+            }
+        };
+        self.gone.extend(
+            streams
+                .into_iter()
+                .map(|stream| StreamId { connection, stream }),
+        );
+    }
+
     /// Set the monotonic time for the next turn's flood budgets.
     pub fn set_time(&mut self, now_ms: u64) {
         self.now_ms = self.now_ms.max(now_ms);
@@ -115,12 +175,19 @@ impl Endpoint {
     pub fn tick(&mut self, now_ms: u64) -> Answer {
         self.set_time(now_ms);
         let mut answer = Answer::default();
-        self.connections.retain(|&id, open| {
-            let Codec::H2(http) = &mut open.http else {
-                return true;
+        let ids: Vec<u32> = self.connections.keys().copied().collect();
+        for id in ids {
+            self.make_room(id);
+            let Some(Open {
+                http: Codec::H2(http),
+                ..
+            }) = self.connections.get_mut(&id)
+            else {
+                continue;
             };
             let mut out = Vec::new();
             let after = http.tick(self.now_ms, &mut out);
+            self.settle(id);
             for chunk in out.chunks(MOST_PAYLOAD) {
                 answer.records.push((id, Kind::Data, chunk.to_vec()));
             }
@@ -130,10 +197,9 @@ impl Endpoint {
                     connection: id,
                     graceful: true,
                 });
-                return false;
+                self.forget(id);
             }
-            true
-        });
+        }
         answer
     }
 
@@ -218,7 +284,7 @@ impl Endpoint {
                 );
             }
             Message::Closed { connection, .. } => {
-                self.connections.remove(&connection);
+                self.forget(connection);
             }
             _ => {}
         }
@@ -235,6 +301,7 @@ impl Endpoint {
         date: &HttpDate,
     ) -> Answer {
         let mut answer = Answer::default();
+        self.make_room(connection);
         let Some(open) = self.connections.get_mut(&connection) else {
             // Bytes of a connection never opened: the peer is wrong.
             answer.control.push(Message::Close {
@@ -252,6 +319,7 @@ impl Endpoint {
                     Codec::H2(http) => http.receive(payload, &here, date, self.now_ms, &mut out),
                 };
                 count(&mut self.replies, &mut open.http);
+                self.settle(connection);
                 for chunk in out.chunks(MOST_PAYLOAD) {
                     answer
                         .records
@@ -263,7 +331,7 @@ impl Endpoint {
                         connection,
                         graceful: true,
                     });
-                    self.connections.remove(&connection);
+                    self.forget(connection);
                 }
             }
             // The client finished sending: so does the server, once what
@@ -271,21 +339,24 @@ impl Endpoint {
             // connection and fg-net frees its place in the address's count
             // (a keep-alive connection a client closed was held for good).
             Kind::End => {
+                self.settle(connection);
                 answer.records.push((connection, Kind::End, Vec::new()));
-                self.connections.remove(&connection);
+                self.forget(connection);
             }
             Kind::Reset => {
-                self.connections.remove(&connection);
+                self.settle(connection);
+                self.forget(connection);
             }
             // A UDP datagram on a stream's connection: the peer is wrong,
             // and the connection is dropped.
             Kind::Datagram => {
+                self.settle(connection);
                 answer.records.push((connection, Kind::Reset, Vec::new()));
                 answer.control.push(Message::Close {
                     connection,
                     graceful: false,
                 });
-                self.connections.remove(&connection);
+                self.forget(connection);
             }
         }
         answer
@@ -346,6 +417,7 @@ impl Endpoint {
     ) -> Answer {
         let mut answer = Answer::default();
         let connection = id.connection;
+        self.make_room(connection);
         let Some(open) = self.connections.get_mut(&connection) else {
             return answer;
         };
@@ -353,6 +425,7 @@ impl Endpoint {
         let here = here(open, connection, site);
         let after = finish(&mut open.http, &here, &mut out);
         count(&mut self.replies, &mut open.http);
+        self.settle(connection);
         for chunk in out.chunks(MOST_PAYLOAD) {
             answer
                 .records
@@ -364,7 +437,7 @@ impl Endpoint {
                 connection,
                 graceful: true,
             });
-            self.connections.remove(&connection);
+            self.forget(connection);
         }
         answer
     }

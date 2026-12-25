@@ -41,6 +41,18 @@ impl TimeProvider for KernelClock {
     }
 }
 
+/// Time since the machine started, for the age of a session's ticket: it says
+/// nothing of the date.
+#[derive(Debug)]
+pub struct Uptime;
+
+impl TimeProvider for Uptime {
+    fn current_time(&self) -> Option<UnixTime> {
+        let up = core::time::Duration::from_nanos(now());
+        Some(UnixTime::since_unix_epoch(up))
+    }
+}
+
 /// The key holder over the `keys` link: one request, one answer.
 #[derive(Debug)]
 pub struct Keys(pub Channel<Kernel>);
@@ -49,10 +61,12 @@ impl KeyChannel for Keys {
     fn call(&self, request: &[u8]) -> Result<Vec<u8>, ChannelError> {
         self.0.write(request).map_err(|_| ChannelError)?;
         let deadline = now().saturating_add(10_000_000_000);
-        let mut answer = vec![0_u8; MAX_RESPONSE];
+        let mut answer = vec![0_u8; ferrgate_latest::LONGEST];
         loop {
             match read(&self.0, &mut answer) {
-                Ok(Some((length, _))) => {
+                // An answer to `ferrgate_unit::newer` that came too late.
+                Ok(Some(_)) if answer.first() == Some(&ferrgate_latest::MARK) => {}
+                Ok(Some((length, _))) if length <= MAX_RESPONSE => {
                     answer.truncate(length);
                     return Ok(answer);
                 }
@@ -88,11 +102,16 @@ pub fn chain(unit: &Unit) -> Option<Vec<Vec<u8>>> {
         .iter()
         .rposition(|&byte| byte != 0)
         .map_or(0, |last| last.saturating_add(1));
-    let text = core::str::from_utf8(bytes.get(..end).unwrap_or(&[])).ok()?;
-    let chain = certificates(text);
-    if chain.is_empty() {
+    let chain = parsed(bytes.get(..end).unwrap_or(&[]));
+    if chain.is_none() {
         ferrix_rt::notice!("TLS identity: the handed chain holds no certificate");
-        return None;
     }
-    Some(chain)
+    chain
+}
+
+/// The certificates in a chain's text, leaf first, if there are any.
+#[must_use]
+pub fn parsed(text: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let chain = certificates(core::str::from_utf8(text).ok()?);
+    (!chain.is_empty()).then_some(chain)
 }

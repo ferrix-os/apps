@@ -19,6 +19,10 @@ use ferrgate_http2::{
 // Cap the combined body buffers of a connection independently of the
 // number of streams. Count an output vector until its last byte is sent.
 const BUFFER_LIMIT: usize = 2 * 1024 * 1024;
+// After this long a reply has to have gone out at this many bytes a second:
+// one that takes a byte now and then holds its memory for nothing.
+const SLOW_AFTER: u64 = 60_000;
+const SLOWEST: u64 = 512;
 
 struct Request {
     began: u64,
@@ -30,6 +34,7 @@ struct Pending {
     head_only: bool,
 }
 struct Output {
+    began: u64,
     progress: u64,
     bytes: Vec<u8>,
     offset: usize,
@@ -56,12 +61,18 @@ pub struct H2 {
     files: BTreeMap<Id, exchange::FileRequest>,
     sending: BTreeMap<Id, Output>,
     buffered: usize,
+    /// What it may buffer, its own and every other connection's considered.
+    room: usize,
+    /// Streams given up while an upstream worked on them.
+    gone: Vec<u32>,
     flow: u32,
     acked: bool,
     draining: Option<u64>,
     started: u64,
     activity: u64,
     headers_at: Option<u64>,
+    /// The header block being read says its stream depends on itself.
+    on_itself: bool,
     completed_heads: u32,
     now: u64,
 }
@@ -142,12 +153,15 @@ impl H2 {
             files: BTreeMap::new(),
             sending: BTreeMap::new(),
             buffered: 0,
+            room: BUFFER_LIMIT,
+            gone: Vec::new(),
             flow: 0,
             acked: false,
             draining: None,
             started: now,
             activity: now,
             headers_at: Some(now),
+            on_itself: false,
             completed_heads: 0,
             now,
         })
@@ -166,8 +180,30 @@ impl H2 {
         if let Some(out) = self.sending.remove(&id) {
             self.buffered = self.buffered.saturating_sub(out.bytes.len());
         }
-        self.pending.remove(&id);
+        if self.pending.remove(&id).is_some() {
+            self.gone.push(id.get());
+        }
         self.files.remove(&id);
+    }
+
+    /// The bytes it holds for its streams.
+    pub(crate) const fn buffered(&self) -> usize {
+        self.buffered
+    }
+
+    /// Let it hold `room` at most.
+    pub(crate) fn set_room(&mut self, room: usize) {
+        self.room = room.min(BUFFER_LIMIT);
+    }
+
+    /// The streams given up since last asked while an upstream worked on them.
+    pub(crate) fn take_gone(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.gone)
+    }
+
+    /// The streams an upstream works on.
+    pub(crate) fn upstream(&self) -> impl Iterator<Item = u32> {
+        self.pending.keys().map(|id| id.get())
     }
 
     fn stop(&self, code: Code, out: &mut Vec<u8>) -> After {
@@ -224,6 +260,12 @@ impl H2 {
                 if self.streams.connection_credit() == 0 {
                     return self.stop(Code::ENHANCE_YOUR_CALM, out);
                 }
+                expired.push(id);
+                continue;
+            }
+            let taken = now.saturating_sub(body.began);
+            let due = taken.saturating_mul(SLOWEST) / 1_000;
+            if taken >= SLOW_AFTER && (body.offset as u64) < due {
                 expired.push(id);
             }
         }
@@ -303,7 +345,16 @@ impl H2 {
                 self.charge(Kind::Ping)?;
                 self.writer.ping(data, true, out);
             }
-            Event::Priority { .. } => self.charge(Kind::Priority)?,
+            Event::Priority {
+                stream: id,
+                priority,
+            } => {
+                self.charge(Kind::Priority)?;
+                // RFC 7540 §5.3.1, which RFC 9113 only deprecates.
+                if priority.dependency == id {
+                    return Err(stream(id, Code::PROTOCOL_ERROR));
+                }
+            }
             Event::Unknown { .. } => self.charge(Kind::Unknown)?,
             Event::GoAway { .. } => {
                 self.draining.get_or_insert(self.now);
@@ -326,11 +377,13 @@ impl H2 {
                 self.forget(id);
             }
             Event::HeadersStart {
+                stream: id,
                 fragment_len,
                 priority,
                 ..
             } => {
                 self.headers_at.get_or_insert(self.now);
+                self.on_itself = priority.is_some_and(|priority| priority.dependency == id);
                 if priority.is_some() {
                     self.charge(Kind::Priority)?;
                 }
@@ -382,7 +435,7 @@ impl H2 {
             Event::Data { stream: id, data } => {
                 if let Some(req) = self.requests.get_mut(&id) {
                     let total = self.buffered.saturating_add(data.len());
-                    if total > BUFFER_LIMIT || req.body.try_reserve_exact(data.len()).is_err() {
+                    if total > self.room || req.body.try_reserve_exact(data.len()).is_err() {
                         return Err(stream(id, Code::ENHANCE_YOUR_CALM));
                     }
                     req.body.extend_from_slice(data);
@@ -435,6 +488,9 @@ impl H2 {
             return Err(stream(id, Code::REFUSED_STREAM));
         }
         self.last = id;
+        if self.on_itself {
+            return Err(stream(id, Code::PROTOCOL_ERROR));
+        }
         self.completed_heads = self.completed_heads.saturating_add(1);
         if self.completed_heads >= crate::KEEPALIVE_REQUESTS {
             self.draining = Some(self.now);
@@ -610,7 +666,7 @@ impl H2 {
             _ => Vec::new(),
         };
         let total = self.buffered.saturating_add(bytes.len());
-        if total > BUFFER_LIMIT {
+        if total > self.room {
             return Err(stream(id, Code::ENHANCE_YOUR_CALM));
         }
         self.activity = self.now;
@@ -630,6 +686,7 @@ impl H2 {
             Output {
                 bytes,
                 offset: 0,
+                began: self.now,
                 progress: self.now,
             },
         );

@@ -1,5 +1,6 @@
 //! TLS 1.3 to a service, over ferrgate's own provider and one pinned root.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
@@ -21,6 +22,7 @@ use rustls::{ClientConfig, RootCertStore, SignatureScheme};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
+use crate::kx::P384;
 use crate::{Error, Result, Stream, http, what};
 
 /// 2026-12-01: a clock before this was never set.
@@ -29,6 +31,8 @@ const EARLIEST: u64 = 1_796_083_200;
 const ROOM: usize = 32_768;
 /// The most turns of the state machine for one request.
 const TURNS: usize = 1024;
+/// How much of a request goes into one record.
+const PIECE: usize = 16_384;
 
 /// The wall clock certificates are judged by, set before each use.
 #[derive(Debug)]
@@ -81,6 +85,33 @@ impl SignatureVerificationAlgorithm for Rsa {
     }
 }
 
+/// ECDSA P-384 with SHA-384, the certificate authority's.
+#[derive(Debug)]
+struct Ecdsa;
+
+impl SignatureVerificationAlgorithm for Ecdsa {
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        alg_id::ECDSA_P384
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        alg_id::ECDSA_SHA384
+    }
+
+    fn verify_signature(
+        &self,
+        key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> core::result::Result<(), InvalidSignature> {
+        ferrgate_provider_a::PROVIDER
+            .p384_sha384
+            .verify(key, message, signature)
+            .map_err(|_| InvalidSignature)
+    }
+}
+
+const ECDSA: &Ecdsa = &Ecdsa;
 const PSS: &Rsa = &Rsa { pss: true };
 const PKCS1: &Rsa = &Rsa { pss: false };
 
@@ -93,21 +124,31 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client trusting `root` alone, at `now`.
+    /// A client trusting `root` alone, at `now`. With `classical` it offers an
+    /// exchange over P-384 after the hybrid one, for services that need it.
     ///
     /// # Errors
     ///
     /// The clock is not set, or the root is not a certificate.
-    pub fn new(random: &'static dyn Random, root: &[u8], now: u64) -> Result<Self> {
+    pub fn new(
+        random: &'static dyn Random,
+        root: &[u8],
+        now: u64,
+        classical: bool,
+    ) -> Result<Self> {
         let clock = Arc::new(Clock(AtomicU64::new(0)));
         let mut provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, random);
         provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
-            all: &[PKCS1, PSS],
+            all: &[PKCS1, PSS, ECDSA],
             mapping: &[
                 (SignatureScheme::RSA_PSS_SHA256, &[PSS]),
                 (SignatureScheme::RSA_PKCS1_SHA256, &[PKCS1]),
+                (SignatureScheme::ECDSA_NISTP384_SHA384, &[ECDSA]),
             ],
         };
+        if classical {
+            provider.kx_groups.push(Box::leak(Box::new(P384(random))));
+        }
         let mut roots = RootCertStore::empty();
         roots
             .add(root.to_vec().into())
@@ -192,11 +233,30 @@ impl Link {
         stream: &mut impl Stream,
         request: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>> {
+        let reply = self.exchange(stream, request, http::LONGEST)?;
+        if reply.status != 200 {
+            self.open = false;
+            return Err(Error::Status(reply.status));
+        }
+        Ok(reply.body)
+    }
+
+    /// Send `request` and read its reply, whatever its status, with a body of
+    /// at most `most`.
+    ///
+    /// # Errors
+    ///
+    /// The stream's, TLS's, or a reply that does not parse or is longer.
+    pub fn exchange(
+        &mut self,
+        stream: &mut impl Stream,
+        mut request: &[u8],
+        most: usize,
+    ) -> Result<http::Reply> {
         self.open = false;
         let mut output = Zeroizing::new(vec![0_u8; ROOM]);
         let mut reply = Zeroizing::new(Vec::new());
-        let mut sent = false;
-        for _ in 0..TURNS {
+        for _ in 0..TURNS + most / 1024 + request.len() / PIECE {
             let filled = self.input.get_mut(..self.filled).unwrap_or(&mut []);
             let status = self.connection.process_tls_records(filled);
             let mut discard = status.discard;
@@ -210,28 +270,29 @@ impl Link {
                     stream.send(output.get(..count).unwrap_or(&[]))?;
                 }
                 ConnectionState::TransmitTlsData(data) => data.done(),
-                ConnectionState::WriteTraffic(mut traffic) if !sent => {
+                ConnectionState::WriteTraffic(mut traffic) if !request.is_empty() => {
+                    let (piece, rest) = request.split_at(request.len().min(PIECE));
                     let count = traffic
-                        .encrypt(request, &mut output)
+                        .encrypt(piece, &mut output)
                         .map_err(what("a request too long"))?;
                     stream.send(output.get(..count).unwrap_or(&[]))?;
-                    sent = true;
+                    request = rest;
                 }
                 ConnectionState::BlockedHandshake | ConnectionState::WriteTraffic(_) => more = true,
                 ConnectionState::ReadTraffic(mut traffic) => {
                     // Bytes nobody asked for are not this request's reply.
-                    if !sent {
+                    if !request.is_empty() {
                         return Err(Error::What("a reply before the request"));
                     }
                     while let Some(record) = traffic.next_record() {
                         let record = record.map_err(what("a TLS record"))?;
                         discard += record.discard;
-                        if reply.len() + record.payload.len() > http::LONGEST {
+                        if reply.len() + record.payload.len() > most + http::LONGEST {
                             return Err(Error::What("a reply too long"));
                         }
                         reply.extend_from_slice(record.payload);
                     }
-                    answer = http::body(&reply)?;
+                    answer = http::reply(&reply, most)?;
                 }
                 _ => return Err(Error::What("the service closed TLS")),
             }
@@ -240,9 +301,9 @@ impl Link {
             }
             self.input.copy_within(discard..self.filled, 0);
             self.filled -= discard;
-            if let Some(body) = answer {
-                self.open = http::persists(&reply);
-                return Ok(body);
+            if let Some(reply) = answer {
+                self.open = reply.persists;
+                return Ok(reply);
             }
             if more {
                 let room = self.input.get_mut(self.filled..).unwrap_or(&mut []);

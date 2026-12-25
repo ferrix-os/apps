@@ -14,18 +14,21 @@ extern crate alloc;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use ferrgate_fgconf::plan::{Certificate, Plan};
 use ferrgate_heap as _;
 use ferrgate_keyproto::KeyChannel;
+use ferrgate_latest::What;
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_stage::{Child, Out, Rings, Side};
-use ferrgate_tls::{Site, Versions};
+use ferrgate_tls::{SetupError, Site, Versions, sessions::resuming};
 use ferrgate_tls_unit::{
     TlsStage,
-    identity::{KernelClock, Keys, RANDOM, chain},
+    identity::{KernelClock, Keys, RANDOM, Uptime, chain, parsed},
 };
-use ferrgate_unit::{Bell, Unit, join, now, read, ring};
+use ferrgate_unit::{ASK_EVERY, Bell, Unit, join, newer, now, read, ring};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
+use rustls::ServerConfig;
 use rustls::pki_types::CertificateDer;
 
 ferrix_rt::entry!(main);
@@ -61,35 +64,14 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let Some(chain) = chain(&unit) else {
         return 7;
     };
-    // Retain every index in fg-net's plan. Cleartext and QUIC entries
-    // have no TCP TLS configuration and cannot accept a TLS handoff.
-    let keys: Arc<dyn KeyChannel> = Arc::new(Keys(keys));
-    let mut site = Site {
-        names: certificate.hosts.clone(),
-        chain: chain.into_iter().map(CertificateDer::from).collect(),
-        key: KEY,
-        versions: Versions::HTTP1,
+    let keys = Arc::new(Keys(keys));
+    let configs = match configure(&plan, certificate, chain, &keys) {
+        Ok(configs) => configs,
+        Err(error) => {
+            ferrix_rt::notice!("fg-tls: setup refused: {error:?}");
+            return 3;
+        }
     };
-    let mut configs = Vec::with_capacity(plan.listeners.len());
-    for listener in &plan.listeners {
-        if !listener.tls {
-            configs.push(None);
-            continue;
-        }
-        site.versions = Versions {
-            http1: listener.protocols.http1,
-            h2: listener.protocols.h2,
-        };
-        let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
-        match ferrgate_tls::server_config(provider, Arc::new(KernelClock), &site, Arc::clone(&keys))
-        {
-            Ok(config) => configs.push(Some(config)),
-            Err(error) => {
-                ferrix_rt::notice!("fg-tls: setup refused: {error:?}");
-                return 3;
-            }
-        }
-    }
     let (network, application) = match (join(&cipher, RING), join(&plain, RING)) {
         (Ok(network), Ok(application)) => (network, application),
         _ => {
@@ -106,7 +88,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     // The rings' reader and writer go to the child; their VMOs stay in
     // `network` and `application`, which live as long as the loop.
     let mut child = Child::new(
-        TlsStage::new(configs, plan.timeouts.handshake_ms),
+        TlsStage::new(configs, plan.timeouts.handshake_ms).paced(plan.limits.handshakes),
         Side::new(network.reader, network.writer),
         Side::new(application.reader, application.writer),
     );
@@ -122,10 +104,32 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     let mut message = [0_u8; MOST];
     let mut said: u64 = 0;
     let mut facts = unit.facts();
-    let mut settled = [0_u64; 4];
+    let mut settled = [0_u64; 6];
+    // The chain in use, by its version, and when to ask for a newer one.
+    let (mut chained, mut ask_at) = (0_u64, 0_u64);
     loop {
+        if now() >= ask_at {
+            ask_at = now().saturating_add(ASK_EVERY);
+            if let Some((version, text)) = newer(&keys.0, What::Chain, chained) {
+                chained = version;
+                let configs = parsed(&text)
+                    .ok_or(SetupError::Empty)
+                    .and_then(|chain| configure(&plan, certificate, chain, &keys));
+                match configs {
+                    Ok(configs) => {
+                        child.stage_mut().renew(configs);
+                        ferrix_rt::notice!("fg-tls: serves the chain of {version}");
+                    }
+                    Err(error) => {
+                        ferrix_rt::notice!("fg-tls: the chain of {version} refused: {error:?}");
+                    }
+                }
+            }
+        }
         let mut moved = false;
-        // Control first: an Accepted before its records.
+        // Control first: an Accepted before its records, so the rings are looked
+        // at before it.
+        child.look(&rings);
         while let Ok(Some((length, _))) = read(&cipher, &mut message) {
             moved = true;
             if let Ok(control) = decode(message.get(..length).unwrap_or(&[])) {
@@ -173,6 +177,41 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
     }
 }
 
+/// Each listener's TLS with `chain`. Every index in fg-net's plan is kept:
+/// cleartext and QUIC entries have no TCP TLS configuration and cannot accept a
+/// TLS handoff.
+fn configure(
+    plan: &Plan,
+    certificate: &Certificate,
+    chain: Vec<Vec<u8>>,
+    keys: &Arc<Keys>,
+) -> Result<Vec<Option<Arc<ServerConfig>>>, SetupError> {
+    let mut site = Site {
+        names: certificate.hosts.clone(),
+        chain: chain.into_iter().map(CertificateDer::from).collect(),
+        key: KEY,
+        versions: Versions::HTTP1,
+    };
+    let provider = ferrgate_tlsglue::provider(&ferrgate_provider_a::PROVIDER, &RANDOM);
+    let sessions = usize::try_from(plan.limits.tls_sessions).unwrap_or(0);
+    let mut configs = Vec::with_capacity(plan.listeners.len());
+    for listener in &plan.listeners {
+        if !listener.tls {
+            configs.push(None);
+            continue;
+        }
+        site.versions = Versions {
+            http1: listener.protocols.http1,
+            h2: listener.protocols.h2,
+        };
+        let keys: Arc<dyn KeyChannel> = Arc::<Keys>::clone(keys);
+        let config =
+            ferrgate_tls::server_config(provider.clone(), Arc::new(KernelClock), &site, keys)?;
+        configs.push(Some(resuming(config, Arc::new(Uptime), sessions)));
+    }
+    Ok(configs)
+}
+
 /// Send a turn's control messages, each to its side.
 fn tell(cipher: &Channel<Kernel>, plain: &Channel<Kernel>, out: &Out) {
     let mut bytes = [0_u8; MOST];
@@ -189,14 +228,18 @@ fn tell(cipher: &Channel<Kernel>, plain: &Channel<Kernel>, out: &Out) {
 }
 
 /// Say what the stage's handshakes settled.
-fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 4]) {
+fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 6]) {
     let stage = child.stage_mut();
     // Handshakes done and failed; of those that failed, the ones whose client
     // knows no hybrid key exchange, and the ones the key holder gave no
-    // signature for.
-    let [done, refused, classical, unsigned] = settled;
+    // signature for; the clients that came back to a session, and the
+    // connections that came too often.
+    let [done, refused, classical, unsigned, resumed, limited] = settled;
+    *limited = stage.limited();
     let count = |some: usize| u64::try_from(some).unwrap_or(0);
     *done = done.saturating_add(count(stage.handshakes.len()));
+    let back = stage.handshakes.iter().filter(|one| one.resumed).count();
+    *resumed = resumed.saturating_add(count(back));
     *refused = refused.saturating_add(count(stage.refused.len()));
     for handshake in stage.handshakes.drain(..) {
         // The first, then one in 64: the debug log refuses a process that

@@ -163,6 +163,8 @@ impl World {
             peer: None,
             sni: None,
             redirect: false,
+            limiter: None,
+            log: None,
             connection: 0,
         };
         let ids: Vec<u32> = self.http.keys().copied().collect();

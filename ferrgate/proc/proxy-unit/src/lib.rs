@@ -21,6 +21,8 @@
 //!          response's length (u32)
 //! chunk    0x52, the request's id (u64), then up to CHUNK bytes of the
 //!          response
+//! cancel   0x53, the id (u64) of a request whose client is gone: no answer
+//!          is wanted, and one already on its way is dropped
 //! ```
 //!
 //! Requests are concurrent: fg-http sends each and goes on with its other
@@ -59,6 +61,7 @@ pub const MOST_REQUEST: usize = 65_536;
 const REQUEST: u8 = 0x50;
 const ANSWER: u8 = 0x51;
 const BODY: u8 = 0x52;
+const CANCEL: u8 = 0x53;
 
 /// A message that is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +78,21 @@ pub struct Request {
     pub side: ClientSide,
     /// The request, written by ferrgate.
     pub bytes: Vec<u8>,
+}
+
+/// `fg-http`'s side: nobody waits for request `id`'s answer any more.
+#[must_use]
+pub fn cancel(id: u64) -> Vec<u8> {
+    let mut out = alloc::vec![CANCEL];
+    out.extend_from_slice(&id.to_le_bytes());
+    out
+}
+
+/// The request a message gives up, if that is what it does.
+#[must_use]
+pub fn read_cancel(message: &[u8]) -> Option<u64> {
+    let id = message.strip_prefix(&[CANCEL])?.try_into().ok()?;
+    Some(u64::from_le_bytes(id))
 }
 
 /// `fg-http`'s side: the request message for `head` and its whole `body`

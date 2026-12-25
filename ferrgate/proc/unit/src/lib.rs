@@ -29,13 +29,16 @@ use alloc::vec::Vec;
 
 pub mod config;
 mod facts;
-pub use facts::{COMMON, FACTS_BYTES, FACTS_LINK, MOST_FACTS, decode_facts, encode_facts};
+pub use facts::{
+    COMMON, FACTS_BYTES, FACTS_LINK, LOG, MOST_FACTS, decode_facts, decode_for, encode_facts,
+    encode_for, encode_log,
+};
 #[cfg(target_os = "none")]
 mod native;
 #[cfg(target_os = "none")]
 pub use native::{
-    Bell, Facts, Joined, Unit, asleep, handed_bundle, join, now, plan, quic_test_plan, read, ring,
-    sleep, wall_seconds,
+    ASK_EVERY, Bell, Facts, Joined, Unit, asleep, handed_bundle, join, newer, now, plan,
+    quic_test_plan, read, ring, sleep, wall_seconds,
 };
 
 /// A start's first bytes.

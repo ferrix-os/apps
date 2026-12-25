@@ -6,9 +6,11 @@
 //! against the message and a bound before it is used.
 //!
 //! ```text
-//! fetch    0x40, flags (1 directory, 2 hidden), segments (u8), etag's length
+//! fetch    0x40, flags (1 directory, 2 hidden, 4 an etag, 8 takes brotli, 16
+//!          takes gzip), segments (u8), etag's length
 //!          (u16), then each segment's length (u8) and bytes, then the etag
-//! head     0x41, kind (0 found, 1 not modified, 2 not found), etag (34),
+//! head     0x41, kind (0 found, 1 not modified, 2 not found, 3 found as
+//!          brotli, 4 found as gzip), etag (34),
 //!          type's length (u8), contents' length (u32), the type
 //! chunk    0x42, then up to CHUNK bytes of contents
 //! ```
@@ -16,7 +18,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::Fetched;
+use crate::{Accepts, Encoding, Fetched};
 
 /// Attach the nonzero little-endian ticket to one message for the channel.
 pub fn tagged(ticket: u64, payload: &[u8]) -> Result<Vec<u8>, Refused> {
@@ -70,6 +72,8 @@ pub struct Request {
     pub hidden: bool,
     /// `If-None-Match`, if any.
     pub if_none_match: Option<Vec<u8>>,
+    /// The encodings the client takes.
+    pub accepts: Accepts,
 }
 
 /// Write a fetch.
@@ -83,6 +87,7 @@ pub fn fetch(
     directory: bool,
     hidden: bool,
     if_none_match: Option<&[u8]>,
+    accepts: Accepts,
 ) -> Result<Vec<u8>, Refused> {
     let etag = if_none_match.unwrap_or(&[]);
     if segments.len() > MOST_SEGMENTS || etag.len() > MOST_ETAGS {
@@ -91,7 +96,9 @@ pub fn fetch(
     let mut out = Vec::new();
     let flags = u8::from(directory)
         | u8::from(hidden).wrapping_shl(1)
-        | u8::from(if_none_match.is_some()).wrapping_shl(2);
+        | u8::from(if_none_match.is_some()).wrapping_shl(2)
+        | u8::from(accepts.brotli).wrapping_shl(3)
+        | u8::from(accepts.gzip).wrapping_shl(4);
     out.push(FETCH);
     out.push(flags);
     out.push(u8::try_from(segments.len()).map_err(|_| Refused)?);
@@ -134,7 +141,7 @@ pub fn read_fetch(bytes: &[u8]) -> Result<Request, Refused> {
         return Err(Refused);
     }
     let flags = input.byte()?;
-    if flags & !0b111 != 0 {
+    if flags & !0b1_1111 != 0 {
         return Err(Refused);
     }
     let count = usize::from(input.byte()?);
@@ -161,7 +168,30 @@ pub fn read_fetch(bytes: &[u8]) -> Result<Request, Refused> {
         directory: flags & 1 != 0,
         hidden: flags & 2 != 0,
         if_none_match: (flags & 4 != 0).then(|| etag.to_vec()),
+        accepts: Accepts {
+            brotli: flags & 8 != 0,
+            gzip: flags & 16 != 0,
+        },
     })
+}
+
+/// A found file's kind in the head.
+const fn found_kind(encoding: Encoding) -> u8 {
+    match encoding {
+        Encoding::Plain => 0,
+        Encoding::Brotli => 3,
+        Encoding::Gzip => 4,
+    }
+}
+
+/// The encoding a head's kind says a found file has.
+const fn kind_found(kind: u8) -> Option<Encoding> {
+    match kind {
+        0 => Some(Encoding::Plain),
+        3 => Some(Encoding::Brotli),
+        4 => Some(Encoding::Gzip),
+        _ => None,
+    }
 }
 
 /// Write an answer: its head, then its contents' chunks, each a message.
@@ -174,8 +204,9 @@ pub fn answer(fetched: &Fetched) -> Vec<Vec<u8>> {
         Fetched::Found {
             content_type,
             etag,
+            encoding,
             contents,
-        } => (0, etag, content_type, contents),
+        } => (found_kind(*encoding), etag, content_type, contents),
         Fetched::NotModified { etag } => (1, etag, "", &[]),
         Fetched::NotFound | Fetched::Unavailable => (2, &empty, "", &[]),
     };
@@ -225,14 +256,14 @@ impl Reading {
             return Err(Refused);
         }
         let kind = input.byte()?;
-        if kind > 2 {
+        if kind > 4 {
             return Err(Refused);
         }
         let etag: [u8; 34] = input.take(34)?.try_into().map_err(|_| Refused)?;
         let type_length = usize::from(input.byte()?);
         let length = input.take(4)?;
         let length = u32::from_le_bytes(length.try_into().map_err(|_| Refused)?);
-        if length > MOST_CONTENTS || (kind != 0 && length != 0) {
+        if length > MOST_CONTENTS || (kind_found(kind).is_none() && length != 0) {
             return Err(Refused);
         }
         let content_type = core::str::from_utf8(input.take(type_length)?).map_err(|_| Refused)?;
@@ -280,12 +311,15 @@ impl Reading {
         if !self.whole() {
             return Fetched::Unavailable;
         }
-        match self.kind {
-            0 => Fetched::Found {
+        if let Some(encoding) = kind_found(self.kind) {
+            return Fetched::Found {
                 content_type: self.content_type,
                 etag: self.etag,
+                encoding,
                 contents: self.contents,
-            },
+            };
+        }
+        match self.kind {
             1 => Fetched::NotModified { etag: self.etag },
             _ => Fetched::NotFound,
         }

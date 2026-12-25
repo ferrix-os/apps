@@ -157,10 +157,11 @@ from = "http"
 to = "status"
 name = "facts-http"
 
+# A newer site than the image's, and fg-files' figures back.
 [[service.link]]
 from = "files"
-to = "status"
-name = "facts-files"
+to = "keys"
+name = "content"
 
 [[service.link]]
 from = "keys"

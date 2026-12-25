@@ -232,6 +232,7 @@ version = "0.1.0"
 name = "ferrgate-fgconf"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-pace",
  "ferrgate-pathrules",
 ]
 
@@ -242,6 +243,7 @@ dependencies = [
  "ferrgate-bundle",
  "ferrgate-bundle-tool",
  "ferrgate-heap",
+ "ferrgate-latest",
  "ferrgate-pathrules",
  "ferrgate-shm",
  "ferrgate-unit",
@@ -304,6 +306,7 @@ dependencies = [
  "ferrgate-http1",
  "ferrgate-http2",
  "ferrgate-http3",
+ "ferrgate-pace",
  "ferrgate-pathrules",
  "ferrgate-proto",
  "ferrgate-proxy",
@@ -369,6 +372,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-latest"
+version = "0.1.0"
+
+[[package]]
 name = "ferrgate-net"
 version = "0.1.0"
 dependencies = [
@@ -395,6 +402,10 @@ dependencies = [
  "ferrix-sha256",
  "rustls",
 ]
+
+[[package]]
+name = "ferrgate-pace"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-pathrules"
@@ -464,6 +475,8 @@ dependencies = [
  "ferrgate-http3",
  "ferrgate-keyproto",
  "ferrgate-keys",
+ "ferrgate-latest",
+ "ferrgate-pace",
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-quic",
@@ -473,6 +486,7 @@ dependencies = [
  "ferrgate-tlsglue",
  "ferrgate-unit",
  "ferrix-rt",
+ "ferrix-sha256",
  "rustls",
 ]
 
@@ -563,7 +577,9 @@ dependencies = [
  "ferrgate-keys",
  "ferrgate-provider-a",
  "ferrgate-tlsglue",
+ "ferrix-sync",
  "rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -571,9 +587,12 @@ name = "ferrgate-tls-unit"
 version = "0.1.0"
 dependencies = [
  "ferrgate-crypto",
+ "ferrgate-fgconf",
  "ferrgate-heap",
  "ferrgate-keyproto",
  "ferrgate-keys",
+ "ferrgate-latest",
+ "ferrgate-pace",
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-ring",
@@ -603,6 +622,7 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
  "ferrgate-fgconf",
+ "ferrgate-latest",
  "ferrgate-proto",
  "ferrgate-ring",
  "ferrgate-shm",

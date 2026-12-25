@@ -19,6 +19,43 @@ pub struct Settings {
     pub key: String,
     /// The root the two services' certificates must come from, DER.
     pub root: Vec<u8>,
+    /// Where the site, the chain and the logs are, if anywhere.
+    pub store: Option<Store>,
+    /// Who renews the certificate, if anybody.
+    pub authority: Option<Authority>,
+}
+
+/// A bucket of the object store, and who may publish a site there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Store {
+    /// The object store's name and port.
+    pub host: (String, u16),
+    /// The tenancy's namespace.
+    pub namespace: String,
+    /// The bucket.
+    pub bucket: String,
+    /// The publisher's key: a P-384 point, uncompressed.
+    pub publisher: Vec<u8>,
+    /// When the image's own site was made, seconds since the epoch: a
+    /// published one must be newer.
+    pub since: u64,
+}
+
+/// An ACME authority and the account there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authority {
+    /// Its name and port.
+    pub host: (String, u16),
+    /// Its directory's path.
+    pub directory: String,
+    /// The root its own certificate must come from, DER.
+    pub root: Vec<u8>,
+    /// The account key's id in the vault. Never the web key's.
+    pub account: String,
+    /// The account key's point, uncompressed.
+    pub account_point: Vec<u8>,
+    /// The names to certify.
+    pub names: Vec<String>,
 }
 
 /// The line, or the missing name, that was refused.
@@ -40,7 +77,23 @@ impl Settings {
             let refused = || SettingsError(line.into());
             let (name, value) = line.split_once('=').ok_or_else(refused)?;
             let (name, value) = (name.trim(), value.trim());
-            let known = ["metadata", "resolver", "identity", "vault", "key", "root"];
+            let known = [
+                "metadata",
+                "resolver",
+                "identity",
+                "vault",
+                "key",
+                "root",
+                "store",
+                "bucket",
+                "publisher",
+                "since",
+                "acme",
+                "acme-root",
+                "account",
+                "account-key",
+                "names",
+            ];
             if !known.contains(&name) || found.iter().any(|(had, _)| *had == name) {
                 return Err(refused());
             }
@@ -54,20 +107,83 @@ impl Settings {
                 .ok_or_else(|| SettingsError(name.into()))
         };
         let wrong = |name: &str| SettingsError(name.into());
-        let key = of("key")?;
-        let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-_".contains(&byte);
-        if !key.starts_with("ocid1.key.") || !key.bytes().all(plain) {
-            return Err(wrong("key"));
-        }
+        let key = key(of("key")?).ok_or_else(|| wrong("key"))?;
+        // Each of the two is whole or not there.
+        let store = if found.iter().any(|(name, _)| *name == "store") {
+            let (namespace, bucket) = of("bucket")?
+                .split_once('/')
+                .filter(|(namespace, bucket)| plain(namespace) && plain(bucket))
+                .ok_or_else(|| wrong("bucket"))?;
+            Some(Store {
+                host: host(of("store")?).ok_or_else(|| wrong("store"))?,
+                namespace: namespace.into(),
+                bucket: bucket.into(),
+                publisher: point(of("publisher")?).ok_or_else(|| wrong("publisher"))?,
+                since: of("since")?.parse().map_err(|_| wrong("since"))?,
+            })
+        } else {
+            None
+        };
+        let authority = if found.iter().any(|(name, _)| *name == "acme") {
+            // The new chain is kept in the store: without one, every start
+            // would ask for another.
+            if store.is_none() {
+                return Err(wrong("store"));
+            }
+            let (host_, directory) = of("acme")?.split_once('/').ok_or_else(|| wrong("acme"))?;
+            let account = self::key(of("account")?).ok_or_else(|| wrong("account"))?;
+            if account == key || !plain(directory) {
+                return Err(wrong("account"));
+            }
+            Some(Authority {
+                host: host(host_).ok_or_else(|| wrong("acme"))?,
+                directory: alloc::format!("/{directory}"),
+                root: STANDARD
+                    .decode(of("acme-root")?)
+                    .map_err(|_| wrong("acme-root"))?,
+                account,
+                account_point: point(of("account-key")?).ok_or_else(|| wrong("account-key"))?,
+                names: of("names")?
+                    .split(' ')
+                    .map(|name| {
+                        host(&alloc::format!("{name}:1"))
+                            .map(|(name, _)| name)
+                            .ok_or_else(|| wrong("names"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             metadata: address(of("metadata")?).ok_or_else(|| wrong("metadata"))?,
             resolver: address(of("resolver")?).ok_or_else(|| wrong("resolver"))?,
             identity: host(of("identity")?).ok_or_else(|| wrong("identity"))?,
             vault: host(of("vault")?).ok_or_else(|| wrong("vault"))?,
-            key: key.into(),
+            key,
             root: STANDARD.decode(of("root")?).map_err(|_| wrong("root"))?,
+            store,
+            authority,
         })
     }
+}
+
+/// Letters, digits, dots, hyphens and underscores: nothing that could change a
+/// request it is written into.
+fn plain(text: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-_".contains(&byte);
+    !text.is_empty() && text.bytes().all(plain)
+}
+
+/// A key's id in the vault.
+fn key(text: &str) -> Option<String> {
+    (text.starts_with("ocid1.key.") && plain(text)).then(|| text.into())
+}
+
+/// A P-384 point in base64, uncompressed.
+fn point(text: &str) -> Option<Vec<u8>> {
+    let point = STANDARD.decode(text).ok()?;
+    (point.len() == 97 && point.first() == Some(&4)).then_some(point)
 }
 
 /// `a.b.c.d:port`.
@@ -103,6 +219,40 @@ mod tests {
         assert_eq!(read.metadata, ([169, 254, 169, 254], 80));
         assert_eq!(read.vault, ("kms.example.com".into(), 443));
         assert_eq!(read.root, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_store_and_an_authority_are_whole_or_absent() {
+        let point = STANDARD.encode([4; 97]);
+        let store = format!(
+            "{GOOD}store = objects.example.com:443\nbucket = space/site\npublisher = {point}\nsince = 5\n"
+        );
+        let read = Settings::parse(&store).unwrap();
+        assert_eq!(read.store.unwrap().bucket, "site");
+        assert_eq!(read.authority, None);
+        let acme = format!(
+            "acme = ca.example.com:443/directory\nacme-root = AQID\naccount = ocid1.key.oc1.x.z\naccount-key = {point}\nnames = a.example.com b.example.com\n"
+        );
+        let whole = format!("{store}{acme}");
+        let read = Settings::parse(&whole).unwrap().authority.unwrap();
+        assert_eq!(read.directory, "/directory");
+        assert_eq!(read.names, ["a.example.com", "b.example.com"]);
+        for name in [
+            "bucket",
+            "publisher",
+            "since",
+            "acme-root",
+            "account ",
+            "account-key",
+            "names",
+        ] {
+            let without: Vec<&str> = whole.lines().filter(|l| !l.starts_with(name)).collect();
+            assert!(Settings::parse(&without.join("\n")).is_err(), "{name}");
+        }
+        assert!(Settings::parse(&format!("{GOOD}{acme}")).is_err());
+        // The web key may not be the account's.
+        assert!(Settings::parse(&whole.replace("oc1.x.z", "oc1.x.y")).is_err());
+        assert!(Settings::parse(&whole.replace("space/site", "space/si te")).is_err());
     }
 
     #[test]

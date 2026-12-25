@@ -29,6 +29,8 @@ ferrgate-pathrules.workspace = true
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
+ferrgate-latest.workspace = true
+ferrix-sha256 = { path = "../../../../../lib/crypto/sha256" }
 ferrgate-shm.workspace = true
 ferrgate-unit.workspace = true
 

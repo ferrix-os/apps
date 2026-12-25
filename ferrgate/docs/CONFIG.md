@@ -311,6 +311,9 @@ configuration cannot buy unbounded behaviour by naming a large number:
 | `limits.h2.concurrent_streams` | 100 | 1,000 |
 | `limits.h2.connection_window`, HTTP/2's window per connection | 1 MiB | 16 MiB (at least 65,535, RFC 9113's initial window) |
 | `limits.quic.streams`, QUIC streams per connection | 100 | 1,000 |
+| `limits.requests`, requests from one client address: `{ per_second, burst }`, 429 with `Retry-After` past it | none | 100,000 a second, 1,000,000 at once |
+| `limits.handshakes`, TLS or QUIC connections one client address may begin: `{ per_second, burst }`, closed at once past it, before any signature | none | the same |
+| `limits.tls.sessions`, tickets kept for clients that come back, in each listener's memory (`TLS.md` §2.4) | 0: no resumption | 10,000 |
 | WebSocket message | 4 MiB | 64 MiB |
 | Connections per listener | 4,000 | what the memory budget admits (§5.2) |
 | Routers | — | 10,000 |
@@ -318,24 +321,26 @@ configuration cannot buy unbounded behaviour by naming a large number:
 | Upstreams per service | — | 256 |
 | Timeouts | per `PROTOCOLS.md` §7 | each between 100 ms and 24 h |
 
+`burst` is ten seconds' worth where it is left out. An IPv6 client is its /64. `fg-quic` counts
+its own requests and connections apart from `fg-http`'s and `fg-tls`'s, so a client that uses both
+has both allowances. Each tells 4,096 addresses apart; past that, new ones share one allowance.
+
 The budgets `PROTOCOLS.md` names beyond this table (`limits.h2.continuation_frames`,
 `limits.quic.unvalidated`, `timeouts.h2_goaway`, `timeouts.h2_stall`) are compiled-in defaults
 until the step that serves their protocol adds them here with their ranges; `timeouts.h2_goaway`
 has no default yet. `quic.retry` takes `"always"` alone: the threshold mode of `PROTOCOLS.md` §4.1
 has no name until it is built.
 
-**A protocol is configured only once it is served.** `fgconf` reads `protocols = ["h2"]` and
-`["h3"]` and checks every rule of them (h2 only with TLS, h3 only on its own listener, a TCP and a
-UDP listener on one port), and then refuses the plan while this build serves neither: one
-constant, `plan::SERVED`, says what it serves, and each step turns its protocol on there when it
-lands (A3 for `h2`, A8 for `h3`).
-
-`h3` is served. It needs `fg-quic` and UDP 443 in the service, as `deploy/oci/service.toml` has
+**A protocol is configured only once it is served.** `fgconf` checks every rule of `h2` and `h3`
+(h2 only with TLS, h3 only on its own listener, a TCP and a UDP listener on one port) and refuses a
+plan naming one the build does not serve: one constant, `plan::SERVED`, says what it serves. It
+serves all three. `h3` needs `fg-quic` and UDP 443 in the service, as `deploy/oci/service.toml` has
 them; without them `fg-net` does not start on such a plan.
 
-**A preview is asked for by name.** `[ferrgate] preview = ["h2"]` lets one configuration name a
-protocol this build speaks before its phase is closed; what is still open is PHASES.md's. No
-shipped default asks for it.
+**Built of `[ferrgate.log]`: `access = "json"` alone.** Each request answered from here is a line
+with its time, the client's network (/24, or /48 of IPv6), what carried it, method, path without the
+query, status and bytes. The lines go to the unit that can keep them (`deploy/oci`), and nowhere in
+a service without one.
 
 ## 5. Validation
 

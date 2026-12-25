@@ -98,7 +98,8 @@ pub fn upstream(plan: &Plan) -> Option<([u8; 4], u16, bool)> {
 }
 
 /// The proxied route's prefix: the first segment of the path prefix of the
-/// first router whose service is a proxy.
+/// first router whose service is a proxy, a `/.well-known/` one passed over: a
+/// certificate authority asks for those over TCP.
 #[must_use]
 pub fn proxied_prefix(plan: &Plan) -> Option<&str> {
     plan.routers.iter().find_map(|router| {
@@ -109,7 +110,12 @@ pub fn proxied_prefix(plan: &Plan) -> Option<&str> {
             Some(ServiceKind::Proxy { .. })
         );
         if proxy {
-            router.rule.path_prefix.first().map(String::as_str)
+            router
+                .rule
+                .path_prefix
+                .first()
+                .map(String::as_str)
+                .filter(|first| *first != ".well-known")
         } else {
             None
         }
@@ -208,24 +214,14 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_opens_the_protocols_it_names_and_no_other() {
+    fn a_plan_may_serve_http2_and_the_oracle_deployment_does() {
         let h2 = HTTPS.replacen(
             "tls = true\n",
             "tls = true\nprotocols = [\"http1\", \"h2\"]\n",
             1,
         );
-        assert!(read_plan(h2.as_bytes()).is_err());
-        let preview = |names: &str| {
-            h2.replacen(
-                "version = 1\n",
-                &format!("version = 1\npreview = {names}\n"),
-                1,
-            )
-        };
-        let plan = read_plan(preview("[\"h2\"]").as_bytes()).unwrap();
+        let plan = read_plan(h2.as_bytes()).unwrap();
         assert!(plan.listeners.iter().any(|listener| listener.protocols.h2));
-        assert!(read_plan(preview("[\"h3\"]").as_bytes()).is_err(), "served");
-        assert!(read_plan(preview("[]").as_bytes()).is_err());
         let deployed = include_str!("../../../deploy/oci/ferrgate.fgconf.toml")
             .replace("@SITE@", &"0".repeat(64));
         let plan = read_plan(deployed.as_bytes()).unwrap();

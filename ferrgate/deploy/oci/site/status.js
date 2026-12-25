@@ -88,6 +88,8 @@ function render(m, ms) {
   show('awake', seconds > 0 ? percent(awake) : percent(100 * sum('awakeMs') / Math.max(1, net.uptimeMs)));
   show('awake-sub', seconds > 0 ? 'Of one processor, last ' + Math.round(seconds) + ' s' : 'Of one processor, on average');
   say('visits', (tls.handshakes ?? 0) + (quic.connections ?? 0));
+  say('limitedRequests', (http.limitedRequests ?? 0) + (quic.limitedRequests ?? 0));
+  say('limitedConnections', (tls.limited ?? 0) + (quic.limited ?? 0));
   say('replies', (http.ok ?? 0) + (http.errors ?? 0) + (quic.ok ?? 0) + (quic.errors ?? 0));
   say('out', net.bytesOut, bytes);
   show('in', 'Received: ' + (whole(net.bytesIn) ? bytes(net.bytesIn) : '—'));
@@ -106,12 +108,17 @@ function render(m, ms) {
   say('fileBytes', files.bytes, bytes);
   say('answers', status.answers);
   say('handshakes', tls.handshakes);
+  say('resumed', tls.resumed);
   say('tlsFailed', tls.failed);
   say('classical', tls.classical);
   say('unsigned', tls.unsigned);
   say('tlsOther', tls.failed - tls.classical - tls.unsigned);
   for (const key of ['signed', 'limited', 'logins', 'connections']) say(key, keys[key]);
   say('keysFailed', keys.failed);
+  const day = s => new Date(s * 1000).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
+  if (keys.until) show('until', day(keys.until));
+  say('renewals', keys.renewals);
+  if (whole(keys.published)) show('published', keys.published ? 'Published ' + day(keys.published) : 'As installed');
   show('signTimes', keys.signed ? [keys.millis, keys.totalMs / keys.signed, keys.slowest].map(n => num(Math.round(n))).join(' / ') + ' ms' : '—');
 
   const table = el('units');

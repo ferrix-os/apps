@@ -455,6 +455,7 @@ fn http1_file_wait_resumes_a_pipeline_in_order() {
                 .is_none()
         );
         let reply = wire::answer(&Fetched::Found {
+            encoding: ferrgate_files::Encoding::Plain,
             content_type: "text/plain".into(),
             etag: *b"\"12345678123456781234567812345678\"",
             contents: b"contents".to_vec(),
@@ -514,4 +515,111 @@ fn appliance_settings_multiplex_alt_svc_and_accounting() {
     h2.access
         .drain(|status, labels| results.push((status, labels)));
     assert_eq!(results, [(200, [1, 1]), (404, [2, 6])]);
+}
+
+#[test]
+fn an_upstream_is_told_of_every_request_given_up() {
+    let echo = Box::leak(Box::new(Echo(std::sync::Mutex::new(Vec::new()))));
+    let here = proxy_site(&bundle_bytes(), echo);
+    let mut ep = open(5);
+    let mut wire = preface(None);
+    for id in [1, 3, 5] {
+        request(&mut wire, id, "GET", "/app/x", &[], true);
+    }
+    receive(&mut ep, &wire, &here);
+    assert_eq!(ep.take_gone(), []);
+    let mut reset = Vec::new();
+    FrameWriter::new()
+        .rst_stream(Id::new(3).unwrap(), Code::CANCEL, &mut reset)
+        .unwrap();
+    receive(&mut ep, &reset, &here);
+    let of = |streams: &[u32]| -> Vec<StreamId> {
+        streams
+            .iter()
+            .map(|&stream| StreamId {
+                connection: 5,
+                stream,
+            })
+            .collect()
+    };
+    assert_eq!(ep.take_gone(), of(&[3]));
+    ep.answered(
+        of(&[1])[0],
+        b"HTTP/1.1 204 No Content\r\n\r\n",
+        false,
+        &here,
+        &HttpDate::from_unix(0),
+    );
+    ep.record(5, Kind::Reset, &[], &here, &HttpDate::from_unix(0));
+    assert_eq!(ep.take_gone(), of(&[5]));
+}
+
+#[test]
+fn a_reader_of_a_byte_now_and_then_is_given_up() {
+    let bytes = bundle_bytes();
+    let here = site(&bytes, true);
+    let mut ep = open(2);
+    let mut wire = preface(Some(0));
+    FrameWriter::new().settings_ack(&mut wire);
+    request(&mut wire, 1, "GET", "/", &[], true);
+    receive(&mut ep, &wire, &here);
+    let mut byte = Vec::new();
+    FrameWriter::new()
+        .window_update(Id::new(1).unwrap(), 1, &mut byte)
+        .unwrap();
+    for second in [10, 25, 40, 55] {
+        assert!(frames(ep.tick(second * 1_000)).is_empty());
+        assert_eq!(receive(&mut ep, &byte, &here).len(), 1);
+    }
+    let end = frames(ep.tick(60_000));
+    assert_eq!(end.iter().map(|f| (f.0, f.2)).collect::<Vec<_>>(), [(3, 1)]);
+}
+
+#[test]
+fn all_connections_together_hold_no_more_than_the_unit_can() {
+    let large = vec![b'x'; 1_500_000];
+    let source = ferrgate_bundle::Source {
+        path: "large".into(),
+        content_type: "text/plain".into(),
+        contents: large,
+    };
+    let bytes = ferrgate_bundle::build(&[source]).unwrap();
+    let here = site(&bytes, true);
+    let date = HttpDate::from_unix(0);
+    let mut ep = Endpoint::new(Options::default()).with_h2(vec![true], 2, 65_535);
+    let ask = |ep: &mut Endpoint, connection| {
+        let Message::Opened {
+            listener,
+            peer,
+            tls,
+            alpn,
+            sni,
+            ..
+        } = opened(true)
+        else {
+            unreachable!();
+        };
+        ep.control(&Message::Opened {
+            connection,
+            listener,
+            peer,
+            tls,
+            alpn,
+            sni,
+        });
+        let mut wire = preface(Some(0));
+        request(&mut wire, 1, "GET", "/large", &[], true);
+        let answer = ep.record(connection, Kind::Data, &wire, &here, &date);
+        let sent: Vec<u8> = answer.records.into_iter().flat_map(|r| r.2).collect();
+        // The frame after the SETTINGS acknowledgement: HEADERS or RST_STREAM.
+        sent[9 + 3]
+    };
+    let given: Vec<u8> = (1..=20)
+        .map(|connection| ask(&mut ep, connection))
+        .collect();
+    assert_eq!(given.iter().filter(|kind| **kind == 1).count(), 8);
+    assert_eq!(given.iter().filter(|kind| **kind == 3).count(), 12);
+    // One that goes makes room for one.
+    ep.record(1, Kind::Reset, &[], &here, &date);
+    assert_eq!((ask(&mut ep, 21), ask(&mut ep, 22)), (1, 3));
 }

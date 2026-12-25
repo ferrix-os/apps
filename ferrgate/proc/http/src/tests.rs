@@ -35,8 +35,50 @@ fn site(bytes: &[u8], tls: bool) -> Site<'_> {
         peer: None,
         sni: None,
         redirect: false,
+        limiter: None,
+        log: None,
         connection: 0,
     }
+}
+
+#[test]
+fn a_client_past_its_rate_gets_429_and_another_does_not() {
+    let bytes = bundle_bytes();
+    let rate = ferrgate_pace::Rate {
+        per_second: 1_000,
+        burst: 2,
+    };
+    let limiter = Limiter::new(rate, || 5_000);
+    let mut site = site(&bytes, true);
+    site.limiter = Some(&limiter);
+    let mut from = |last: u8, times: usize| {
+        let mut address = [0; 16];
+        address[..4].copy_from_slice(&[192, 0, 2, last]);
+        site.peer = Some(ferrgate_proto::Endpoint {
+            address,
+            v6: false,
+            port: u16::from(last),
+        });
+        let mut out = Vec::new();
+        let data = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(times);
+        let date = HttpDate::from_unix(0);
+        // Refused for now, not misread: the connection stays.
+        assert_eq!(
+            Connection::new(Options::default()).receive(&data, &site, &date, &mut out),
+            After::Open
+        );
+        let text = String::from_utf8(out).unwrap();
+        let many = |what: &str| text.matches(what).count();
+        (
+            many("HTTP/1.1 200 "),
+            many("HTTP/1.1 429 Too Many Requests\r\n"),
+            many("retry-after: 1\r\n"),
+        )
+    };
+    assert_eq!(from(1, 3), (2, 1, 1));
+    assert_eq!(from(1, 1), (0, 1, 1));
+    assert_eq!(from(2, 1), (1, 0, 0));
+    assert_eq!(limiter.refused(), 2);
 }
 
 #[test]
@@ -760,5 +802,55 @@ fn an_answer_to_a_request_not_awaited_is_dropped() {
 }
 
 mod h2_curl;
+mod h2_spec;
 
 mod h2;
+
+#[test]
+fn a_request_is_logged_without_its_query_or_its_clients_whole_address() {
+    let bytes = bundle_bytes();
+    let log = Logbook::new("tcp", Some("figures".into()), || Some(7));
+    let mut site = site(&bytes, true);
+    site.log = Some(&log);
+    let mut address = [0; 16];
+    address[..4].copy_from_slice(&[192, 0, 2, 77]);
+    site.peer = Some(ferrgate_proto::Endpoint {
+        address,
+        v6: false,
+        port: 1,
+    });
+    let ask = |site: &Site<'_>, line: &str| {
+        let data = format!("{line} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let date = HttpDate::from_unix(0);
+        let mut out = Vec::new();
+        Connection::new(Options::default()).receive(data.as_bytes(), site, &date, &mut out);
+    };
+    ask(&site, "GET /?secret=1");
+    ask(&site, "HEAD /a%22b");
+    ask(&site, "GET /figures/now");
+    let lines = String::from_utf8(log.take().unwrap()).unwrap();
+    let start = r#"{"t":7,"from":"192.0.2.0/24","via":"tcp","method":"#;
+    let lines: Vec<&str> = lines
+        .lines()
+        .map(|line| line.strip_prefix(start).unwrap())
+        .collect();
+    let first = format!(r#""GET","path":"/","status":200,"bytes":{}}}"#, INDEX.len());
+    assert_eq!(
+        lines,
+        [&first, r#""HEAD","path":"/a%22b","status":404,"bytes":0}"#]
+    );
+    assert_eq!(log.take(), None);
+    if let Some(peer) = &mut site.peer {
+        peer.v6 = true;
+        peer.address[..8].copy_from_slice(&[0x20, 1, 0xd, 0xb8, 0, 5, 9, 9]);
+    }
+    ask(&site, "GET /");
+    let line = String::from_utf8(log.take().unwrap()).unwrap();
+    assert!(line.contains(r#""2001:db8:5::/48""#), "{line}");
+    for _ in 0..1_000 {
+        ask(&site, "GET /");
+    }
+    let lines = String::from_utf8(log.take().unwrap()).unwrap();
+    assert!(lines.len() < 33_000);
+    assert!(lines.lines().last().unwrap().starts_with(r#"{"lost":"#));
+}

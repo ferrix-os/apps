@@ -83,6 +83,7 @@ impl Files for Public<'_> {
         time.copy_from_slice(&super::now().to_le_bytes());
         serial.copy_from_slice(&count.to_le_bytes());
         Fetched::Found {
+            encoding: ferrgate_files::Encoding::Plain,
             content_type: content_type.into(),
             etag: quoted_etag(&tag),
             contents,
@@ -148,6 +149,7 @@ impl Challenge {
         let mut hash = [0; 16];
         hash.copy_from_slice(&digest(body.as_bytes())[..16]);
         Some(Fetched::Found {
+            encoding: ferrgate_files::Encoding::Plain,
             content_type: "application/octet-stream".into(),
             etag: quoted_etag(&hash),
             contents: body.into_bytes(),
@@ -191,6 +193,7 @@ impl Activation {
         let mut hash = [0; 16];
         hash.copy_from_slice(&digest(body.as_bytes())[..16]);
         Some(Fetched::Found {
+            encoding: ferrgate_files::Encoding::Plain,
             content_type: "text/plain".into(),
             etag: quoted_etag(&hash),
             contents: body.into_bytes(),

@@ -28,6 +28,7 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use ferrgate_pace::Rate;
 
 use crate::toml::{Item, Table, Value};
 
@@ -73,43 +74,13 @@ impl Protocols {
 }
 
 /// What this build serves: a plan naming anything else is refused, since no
-/// process would answer it (`docs/PHASES.md` A3 brings HTTP/2; `h3` also
+/// process would answer it (`h3` also
 /// needs `fg-quic` and a UDP port in the service). Each line is the switch for its protocol.
 pub const SERVED: Protocols = Protocols {
     http1: true,
-    h2: false,
+    h2: true,
     h3: true,
 };
-
-/// The protocols `[ferrgate] preview` names, `h2` alone now: those this build speaks but does
-/// not count as served, each because a step of its phase is open
-/// (`docs/PHASES.md`). An operator turns one on for a plan by name; a
-/// configuration that says nothing gets [`SERVED`] alone.
-#[must_use]
-pub fn previewed(root: &Table) -> Protocols {
-    let mut preview = Protocols {
-        http1: false,
-        h2: false,
-        h3: false,
-    };
-    if let Some(Item {
-        value: Value::Table(head),
-        ..
-    }) = root.get("ferrgate")
-        && let Some(Item {
-            value: Value::Array(names),
-            ..
-        }) = head.get("preview")
-    {
-        for name in names {
-            match &name.value {
-                Value::String(name) if name == "h2" => preview.h2 = true,
-                _ => {}
-            }
-        }
-    }
-    preview
-}
 
 /// What this build serves, [`SERVED`].
 #[must_use]
@@ -178,6 +149,15 @@ pub struct Limits {
     /// `quic.streams`: QUIC bidirectional streams per connection
     /// (`initial_max_streams_bidi`), 100 by default, at most 1,000.
     pub quic_streams: u32,
+    /// `requests`: how many requests one client address may send, 429 past
+    /// it. HTTP/3 counts its own. No limit by default.
+    pub requests: Option<Rate>,
+    /// `handshakes`: how many TLS connections one client address may begin,
+    /// closed at once past it. HTTP/3 counts its own. No limit by default.
+    pub handshakes: Option<Rate>,
+    /// `tls.sessions`: how many tickets a TLS listener remembers for clients
+    /// that come back, none by default, at most 10,000.
+    pub tls_sessions: u32,
 }
 
 impl Default for Limits {
@@ -186,6 +166,9 @@ impl Default for Limits {
             h2_concurrent_streams: 100,
             h2_connection_window: 1_048_576,
             quic_streams: 100,
+            requests: None,
+            handshakes: None,
+            tls_sessions: 0,
         }
     }
 }
@@ -323,6 +306,8 @@ pub struct Plan {
     pub limits: Limits,
     /// `[timeouts]`.
     pub timeouts: Timeouts,
+    /// `[ferrgate.log]`'s `access = "json"`: requests are logged.
+    pub access_log: bool,
 }
 
 /// The bytes a connection costs at its worst, across `fg-net` (129 KiB of
@@ -715,32 +700,25 @@ pub fn read_serving(
             "timeouts",
         ],
     );
+    let mut access_log = false;
     match root.get("ferrgate") {
         Some(Item {
             value: Value::Table(head),
             ..
         }) => {
-            reading.keys(head, "[ferrgate]", &["version", "preview"]);
-            if let Some(item) = head.get("preview") {
-                for name in reading.strings(head, "[ferrgate]", "preview") {
-                    if name != "h2" {
-                        reading.problem(
-                            item.line,
-                            format!("[ferrgate]: `preview` names h2, not `{name}`"),
-                        );
-                    }
+            reading.keys(head, "[ferrgate]", &["version", "log"]);
+            let _ = reading.integer(head, "[ferrgate]", "version", (1, 1), None);
+            if let Some(log) = reading.table(head, "[ferrgate]", "log") {
+                reading.keys(log, "[ferrgate.log]", &["access"]);
+                access_log =
+                    reading.string(log, "[ferrgate.log]", "access").as_deref() == Some("json");
+                if !access_log {
+                    reading.problem(log.line, "[ferrgate.log]: `access` is \"json\"".to_string());
                 }
             }
-            let _ = reading.integer(head, "[ferrgate]", "version", (1, 1), None);
         }
         _ => reading.problem(1, "[ferrgate] with `version = 1` is missing".to_string()),
     }
-    let preview = previewed(root);
-    let served = Protocols {
-        http1: served.http1,
-        h2: served.h2 || preview.h2,
-        h3: served.h3,
-    };
     let listeners = read_listeners(root, grants, served, &mut reading);
     let limits = read_limits(root, &mut reading);
     let timeouts = read_timeouts(root, &mut reading);
@@ -756,6 +734,7 @@ pub fn read_serving(
         routers,
         limits,
         timeouts,
+        access_log,
     };
     check_coverage(&plan, root, &mut reading);
     check_ambiguity(&plan, root, &mut reading);
@@ -975,7 +954,21 @@ fn read_limits(root: &Table, reading: &mut Reading) -> Limits {
     let Some(table) = reading.table(root, "the file", "limits") else {
         return limits;
     };
-    reading.keys(table, "[limits]", &["h2", "quic"]);
+    reading.keys(
+        table,
+        "[limits]",
+        &["h2", "quic", "tls", "requests", "handshakes"],
+    );
+    limits.requests = read_rate(table, "requests", reading);
+    limits.handshakes = read_rate(table, "handshakes", reading);
+    if let Some(tls) = reading.table(table, "[limits]", "tls") {
+        let place = "[limits.tls]";
+        reading.keys(tls, place, &["sessions"]);
+        limits.tls_sessions = reading
+            .integer(tls, place, "sessions", (0, 10_000), Some(0))
+            .and_then(|sessions| u32::try_from(sessions).ok())
+            .unwrap_or(0);
+    }
     if let Some(h2) = reading.table(table, "[limits]", "h2") {
         let place = "[limits.h2]";
         reading.keys(h2, place, &["concurrent_streams", "connection_window"]);
@@ -1006,6 +999,22 @@ fn read_limits(root: &Table, reading: &mut Reading) -> Limits {
             .unwrap_or(limits.quic_streams);
     }
     limits
+}
+
+/// `limits.requests` or `limits.handshakes`: how many a second, and how many at
+/// once after a pause, by default ten seconds' worth.
+fn read_rate(limits: &Table, key: &str, reading: &mut Reading) -> Option<Rate> {
+    let table = reading.table(limits, "[limits]", key)?;
+    let place = format!("[limits.{key}]");
+    reading.keys(table, &place, &["per_second", "burst"]);
+    let steady = reading.integer(table, &place, "per_second", (1, 100_000), None)?;
+    let steady = u32::try_from(steady).ok()?;
+    let burst = i64::from(steady.saturating_mul(10));
+    let burst = reading.integer(table, &place, "burst", (1, 1_000_000), Some(burst))?;
+    Some(Rate {
+        per_second: steady.saturating_mul(1_000),
+        burst: u32::try_from(burst).ok()?,
+    })
 }
 
 /// `[timeouts]`: the handshake's, between 100 ms and 24 h.

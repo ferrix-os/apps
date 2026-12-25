@@ -80,6 +80,10 @@ pub mod exchange;
 pub mod fetches;
 mod h2;
 pub use h2::H2;
+mod limit;
+mod logbook;
+pub use limit::Limiter;
+pub use logbook::Logbook;
 pub mod h3;
 pub mod multiplex;
 pub mod proxy_response;
@@ -180,6 +184,10 @@ pub struct Site<'a> {
     /// The connection's id: with a request's stream, the [`StreamId`] a
     /// proxied answer comes back under.
     pub connection: u32,
+    /// How many requests each client may send, if there is a limit.
+    pub limiter: Option<&'a Limiter>,
+    /// Where the requests answered are noted, if anywhere.
+    pub log: Option<&'a Logbook>,
 }
 
 /// Whether the connection goes on after a turn.
@@ -241,6 +249,11 @@ struct Pending {
 }
 
 impl Connection {
+    /// The stream an upstream works on, if any.
+    pub(crate) fn upstream(&self) -> Option<u32> {
+        self.awaiting.map(|awaiting| awaiting.stream)
+    }
+
     /// A connection whose requests are read as `options` says.
     #[must_use]
     pub fn new(options: Options) -> Connection {

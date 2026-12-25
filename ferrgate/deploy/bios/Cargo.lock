@@ -261,6 +261,7 @@ version = "0.1.0"
 name = "ferrgate-fgconf"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-pace",
  "ferrgate-pathrules",
 ]
 
@@ -299,6 +300,7 @@ dependencies = [
  "ferrgate-http1",
  "ferrgate-http2",
  "ferrgate-http3",
+ "ferrgate-pace",
  "ferrgate-pathrules",
  "ferrgate-proto",
  "ferrgate-proxy",
@@ -359,6 +361,10 @@ dependencies = [
  "ferrix-netswitch",
  "ferrix-rt",
 ]
+
+[[package]]
+name = "ferrgate-pace"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-pathrules"
@@ -426,6 +432,7 @@ dependencies = [
  "ferrgate-http",
  "ferrgate-http1",
  "ferrgate-http3",
+ "ferrgate-pace",
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-quic",
@@ -463,7 +470,9 @@ name = "ferrgate-tls"
 version = "0.1.0"
 dependencies = [
  "ferrgate-keyproto",
+ "ferrix-sync",
  "rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -473,6 +482,7 @@ dependencies = [
  "ferrgate-crypto",
  "ferrgate-heap",
  "ferrgate-keyproto",
+ "ferrgate-pace",
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-ring",

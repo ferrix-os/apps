@@ -14,7 +14,7 @@
 
 use alloc::vec::Vec;
 
-use ferrgate_files::{Fetch, Fetched};
+use ferrgate_files::{Accepts, Encoding, Fetch, Fetched};
 use ferrgate_http1::response::{self, Context, Origin, Persist, Response};
 use ferrgate_http1::{Framing, Method, Refusal, RequestHead};
 use ferrgate_proto::StreamId;
@@ -97,6 +97,28 @@ pub fn begin(head: &RequestHead, site: &Site<'_>) -> Answer {
 }
 
 pub(crate) fn start(head: &RequestHead, site: &Site<'_>, id: Option<StreamId>) -> Answer {
+    let answer = answered(head, site, id);
+    if let Some(log) = site.log {
+        match &answer {
+            Answer::Ready(ready) => {
+                log.answered(head, site.peer.as_ref(), ready.response.status, sent(ready))
+            }
+            Answer::Fetching(request) => log.waits(request.ticket, head, site.peer.as_ref()),
+            Answer::Gather { .. } | Answer::Proxied | Answer::Failed => {}
+        }
+    }
+    answer
+}
+
+/// How many bytes of body `ready` sends.
+fn sent(ready: &Ready) -> usize {
+    match &ready.body {
+        Payload::Bytes(bytes) if !ready.head_only => bytes.len(),
+        _ => 0,
+    }
+}
+
+fn answered(head: &RequestHead, site: &Site<'_>, id: Option<StreamId>) -> Answer {
     let (at, route) = match routed(head, site) {
         Ok(routed) => routed,
         Err(answer) => return answer,
@@ -181,6 +203,17 @@ pub fn refusal(status: u16, site: &Site<'_>, head_only: bool) -> Answer {
 /// sends every request to its files.
 fn routed<'s>(head: &RequestHead, site: &Site<'s>) -> Result<(usize, Route<'s>), Answer> {
     let head_only = head.method == Method::Head;
+    if let (Some(limiter), Some(peer)) = (site.limiter, &site.peer)
+        && !limiter.allows(peer)
+    {
+        return Err(match error(429, site, head_only) {
+            Answer::Ready(mut ready) => {
+                let _ = ready.response.add("retry-after", b"1");
+                Answer::Ready(ready)
+            }
+            other => other,
+        });
+    }
     let host = head.authority.host.as_str();
     if site.tls
         && let Some(sni) = site.sni
@@ -210,7 +243,11 @@ fn routed<'s>(head: &RequestHead, site: &Site<'s>) -> Result<(usize, Route<'s>),
     let Some((at, route)) = route else {
         return Err(error(404, site, head_only));
     };
-    if site.redirect && !site.tls {
+    // A certificate authority asks for its proof in clear (RFC 8555 §8.3), of
+    // whoever renews the certificate.
+    let proof = matches!(route.target, Target::Proxy(_))
+        && segments.starts_with(&[".well-known".into(), "acme-challenge".into()]);
+    if site.redirect && !site.tls && !proof {
         // To the router's own host, checked above: never a URL from an
         // unchecked header.
         let path = head
@@ -256,6 +293,10 @@ fn files(
         directory: path.ends_with_slash(),
         hidden: site.hidden,
         if_none_match: head.field("if-none-match"),
+        accepts: head
+            .field("accept-encoding")
+            .map(Accepts::read)
+            .unwrap_or_default(),
     };
     let file = if let Some(id) = id {
         match site.files.start(id.to_wire(), &fetch) {
@@ -279,7 +320,11 @@ pub(crate) fn fetched(request: FileRequest, file: Fetched, site: &Site<'_>) -> A
         .routes
         .get(request.route)
         .map_or(&[][..], |route| route.headers);
-    with_fields(file_answer(file, site, request.head_only), headers)
+    let answer = with_fields(file_answer(file, site, request.head_only), headers);
+    if let (Some(log), Answer::Ready(ready)) = (site.log, &answer) {
+        log.came(request.ticket, ready.response.status, sent(ready));
+    }
+    answer
 }
 
 fn file_answer(file: Fetched, site: &Site<'_>, head_only: bool) -> Answer {
@@ -287,8 +332,9 @@ fn file_answer(file: Fetched, site: &Site<'_>, head_only: bool) -> Answer {
         Fetched::Found {
             content_type,
             etag,
+            encoding,
             contents,
-        } => ready(found(&content_type, &etag, contents, site)),
+        } => ready(found(&content_type, &etag, encoding, contents, site)),
         Fetched::NotModified { etag } => ready(not_modified(&etag, site)),
         Fetched::NotFound => return error(404, site, head_only),
         Fetched::Unavailable => return error(503, site, head_only),
@@ -338,12 +384,17 @@ fn with_fields(
 fn found(
     content_type: &str,
     etag: &[u8; 34],
+    encoding: Encoding,
     contents: Vec<u8>,
     site: &Site<'_>,
 ) -> Result<(Response, Payload), Refusal> {
     let mut response = Response::new(200);
     response.add("content-type", content_type.as_bytes())?;
     response.add("etag", etag)?;
+    response.add("vary", b"accept-encoding")?;
+    if let Some(name) = encoding.name() {
+        response.add("content-encoding", name.as_bytes())?;
+    }
     response.secure(
         &site.policy,
         Context {
@@ -359,6 +410,7 @@ fn found(
 fn not_modified(etag: &[u8; 34], site: &Site<'_>) -> Result<(Response, Payload), Refusal> {
     let mut response = Response::new(304);
     response.add("etag", etag)?;
+    response.add("vary", b"accept-encoding")?;
     response.secure(
         &site.policy,
         Context {

@@ -48,6 +48,7 @@ fn fetch_with<'a>(
             directory,
             hidden: false,
             if_none_match,
+            accepts: Accepts::default(),
         },
     )
 }
@@ -74,7 +75,7 @@ fn files_and_directory_indexes_are_found() {
     );
     assert_eq!(fetch_with(&bytes, "docs", false, None), Answer::NotFound);
     assert_eq!(fetch_with(&bytes, "missing", false, None), Answer::NotFound);
-    let Answer::Found { file, etag } = fetch_with(&bytes, "index.html", false, None) else {
+    let Answer::Found { file, etag, .. } = fetch_with(&bytes, "index.html", false, None) else {
         panic!("index.html");
     };
     assert_eq!(file.content_type, "text/html; charset=utf-8");
@@ -98,6 +99,7 @@ fn hidden_names_are_not_found_but_well_known() {
         directory: false,
         hidden: true,
         if_none_match: None,
+        accepts: Accepts::default(),
     };
     assert_eq!(body(answer(&bundle, &allowed)), b"SECRET=1");
 }
@@ -116,6 +118,7 @@ fn segments_are_checked_again_whatever_fg_http_says() {
             directory: false,
             hidden: true,
             if_none_match: None,
+            accepts: Accepts::default(),
         };
         assert_eq!(answer(&bundle, &fetch), Answer::NotFound, "{bad:?}");
     }
@@ -154,20 +157,90 @@ fn etags_are_quoted_lower_hex() {
     assert_eq!(&etag[31..], b"ff\"");
 }
 
+#[test]
+fn a_client_gets_the_best_encoding_it_takes_and_the_plain_type() {
+    let sources: Vec<Source> = [
+        ("app.js", "text/javascript", "plain"),
+        ("app.js.br", "application/octet-stream", "br"),
+        ("app.js.gz", "application/octet-stream", "gz"),
+        ("docs/index.html", "text/html; charset=utf-8", "docs"),
+        ("docs/index.html.gz", "application/octet-stream", "gz docs"),
+    ]
+    .iter()
+    .map(|(path, content_type, contents)| Source {
+        path: (*path).into(),
+        content_type: (*content_type).into(),
+        contents: contents.as_bytes().to_vec(),
+    })
+    .collect();
+    let bytes = build(&sources).unwrap();
+    let bundle = Bundle::open(&bytes, &ferrix_sha256::digest(&bytes)).unwrap();
+    let of = |path: &str, directory, accept: &[u8]| {
+        let segments = segments(path);
+        let found = answer(
+            &bundle,
+            &Fetch {
+                segments: &segments,
+                directory,
+                hidden: false,
+                if_none_match: None,
+                accepts: Accepts::read(accept),
+            },
+        );
+        let Answer::Found {
+            file,
+            content_type,
+            encoding,
+            ..
+        } = found
+        else {
+            panic!("{path}");
+        };
+        (file.contents, content_type.to_owned(), encoding)
+    };
+    let script = of("app.js", false, b"").1;
+    assert!(script.contains("javascript"));
+    for (accept, contents, encoding) in [
+        (
+            &b"gzip, deflate, br, zstd"[..],
+            &b"br"[..],
+            Encoding::Brotli,
+        ),
+        (b"gzip", b"gz", Encoding::Gzip),
+        (b"br;q=0, GZIP;q=0.5", b"gz", Encoding::Gzip),
+        (b"br; q=0.0,gzip;q=0", b"plain", Encoding::Plain),
+        (b"*", b"plain", Encoding::Plain),
+        (b"brr,,;", b"plain", Encoding::Plain),
+    ] {
+        assert_eq!(
+            of("app.js", false, accept),
+            (contents, script.clone(), encoding)
+        );
+    }
+    let (contents, content_type, encoding) = of("docs", true, b"gzip, br");
+    assert_eq!((contents, encoding), (&b"gz docs"[..], Encoding::Gzip));
+    assert_eq!(content_type, "text/html; charset=utf-8");
+}
+
 mod wire {
     use crate::wire::{CHUNK, Reading, Refused, answer, fetch, read_fetch};
-    use crate::{Fetched, Files};
+    use crate::{Accepts, Encoding, Fetched, Files};
     use ferrgate_bundle::Bundle;
 
     #[test]
     fn a_fetch_reads_back_as_written() {
         let segments = vec!["docs".to_owned(), "a b.txt".to_owned()];
-        let bytes = fetch(&segments, true, false, Some(b"\"x\"")).unwrap();
+        let gzip = Accepts {
+            brotli: false,
+            gzip: true,
+        };
+        let bytes = fetch(&segments, true, false, Some(b"\"x\""), gzip).unwrap();
         let request = read_fetch(&bytes).unwrap();
         assert_eq!(request.segments, segments);
         assert!(request.directory && !request.hidden);
+        assert_eq!(request.accepts, gzip);
         assert_eq!(request.if_none_match.as_deref(), Some(&b"\"x\""[..]));
-        let none = read_fetch(&fetch(&[], false, true, None).unwrap()).unwrap();
+        let none = read_fetch(&fetch(&[], false, true, None, Accepts::default()).unwrap()).unwrap();
         assert!(none.segments.is_empty() && none.hidden && none.if_none_match.is_none());
         for cut in 0..bytes.len() {
             assert_eq!(read_fetch(&bytes[..cut]), Err(Refused), "{cut}");
@@ -176,7 +249,10 @@ mod wire {
         long.push(0);
         assert_eq!(read_fetch(&long), Err(Refused));
         let many: Vec<String> = (0..65).map(|_| "a".to_owned()).collect();
-        assert_eq!(fetch(&many, false, false, None), Err(Refused));
+        assert_eq!(
+            fetch(&many, false, false, None, Accepts::default()),
+            Err(Refused)
+        );
     }
 
     #[test]
@@ -185,6 +261,7 @@ mod wire {
         let found = Fetched::Found {
             content_type: "text/plain".to_owned(),
             etag: [b'"'; 34],
+            encoding: Encoding::Brotli,
             contents: contents.clone(),
         };
         let messages = answer(&found);
@@ -208,6 +285,7 @@ mod wire {
         let messages = answer(&Fetched::Found {
             content_type: "text/plain".to_owned(),
             etag: [b'"'; 34],
+            encoding: Encoding::Brotli,
             contents: b"abc".to_vec(),
         });
         let mut reading = Reading::head(&messages[0]).unwrap();
@@ -233,6 +311,7 @@ mod wire {
             directory: false,
             hidden: false,
             if_none_match: None,
+            accepts: Accepts::default(),
         });
         assert!(
             matches!(fetched, Fetched::Found { ref contents, .. } if contents == b"<h1>home</h1>")

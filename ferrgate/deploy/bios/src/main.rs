@@ -360,6 +360,8 @@ fn run(link: Wire) -> Result<(), i32> {
             peer: None,
             sni: None,
             redirect: false,
+            limiter: None,
+            log: None,
             connection: 0,
         };
         let mut more = received >= 32 || accepts == 24;

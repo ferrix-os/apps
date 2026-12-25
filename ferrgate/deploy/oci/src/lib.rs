@@ -18,14 +18,20 @@
 
 extern crate alloc;
 
+pub mod acme;
 pub mod dns;
 mod http;
+mod kx;
+#[cfg(test)]
+mod live;
 mod session;
 mod settings;
+pub mod store;
 mod tls;
 
+pub use http::Reply;
 pub use session::{Session, login};
-pub use settings::{Settings, SettingsError};
+pub use settings::{Authority, Settings, SettingsError, Store};
 pub use tls::{Client, Link};
 
 /// What went wrong, for the log.
@@ -90,4 +96,8 @@ pub enum Service {
     Identity,
     /// The vault's signing endpoint.
     Vault,
+    /// The object store.
+    Store,
+    /// The certificate authority.
+    Authority,
 }

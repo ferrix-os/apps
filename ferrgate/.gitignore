@@ -1,0 +1,5 @@
+# Cargo output, where a tool ran without a target folder of its own.
+/target/
+/debug/
+/x86_64-unknown-none/
+/.rustc_info.json

@@ -38,7 +38,7 @@ limits from the start (security is not a later phase), and secure headers by def
 | HTTP/1.1 with every rule of PROTOCOLS.md §1, §2 and §7 (smuggling refusals, path rules, limits, phase timeouts, re-serialised upstream requests) | HTTP/2, HTTP/3, WebSockets, WebTransport |
 | TLS 1.3 by rustls, the profile of TLS.md §2: ChaCha20-Poly1305 and AES-128-GCM, **X25519MLKEM768 required**, strict SNI, no tickets, no 0-RTT; **one provider** (A, libcrux, with RustCrypto's AES-GCM, TLS.md §3.2) behind the interface | provider B and the cross mode; mTLS; ECH |
 | `fg-keys`: one ECDSA P-384 key, purpose `tls13-server` only, CertificateVerify built by `fg-keys`, rate-limited; generated and sealed via the TPM, with a CSR for issuance | ACME and JWS purposes |
-| Routing by host, path prefix and method; the `headers` (secure headers by default, SECURITY.md §2), `redirect` and `strip_prefix` middlewares; ferrgate's own error pages | every other middleware: auth, rate limits beyond the connection limits, filter, CORS, compression, cache |
+| Routing by host, path prefix and method; the `headers` (secure headers by default, SECURITY.md §2), `redirect` and `strip_prefix` middlewares; ferrgate's own error pages | every other middleware: auth, a route's own rate limits (each client's requests and handshakes are limited for the whole site, CONFIG.md §4), filter, CORS, compression (a `.br` or `.gz` beside a file in the bundle is served), cache |
 | Static files from a **sealed content bundle** (ROUTING.md §3.6), a handed data image whose digest the row carries (Ferrix's ledger 11576 M2): read-only by construction | `btrfsd` content mounts |
 | A proxy to **one** cleartext HTTP/1.1 backend on a trusted internal network, with a keep-alive pool, timeouts, forwarded headers stripped and set (ROUTING.md §5.1-§5.2, §5.5-§5.6), outbound from a **declared fixed port range** | balancing, health checks, retries, circuit breaking, upstream TLS, PROXY protocol |
 | Configuration validated whole at start (CONFIG.md §5), from the sealed data image with the bundle and the certificate chain (nothing secret in it: the key is in the store) | hot reload (a configuration change is a new image and a restart); last-good plans |
@@ -143,10 +143,12 @@ The opt-in curl check in `proc/http/src/tests/h2_curl.rs` exercises the post-TLS
 File fetch now runs through a bounded queue keyed by stream and by a separate ticket on
 the files link. HTTP/2 resets drop the waiter. Late replies cannot satisfy another fetch.
 
-**Left for A3:** cancel upstream work on reset, bound
-aggregate memory and queued control replies across peers, complete minimum-rate and graceful
-drain handling, and exercise the app test and its negative controls with h2spec
-(VERIFICATION.md §4). Keep `plan::SERVED.h2` off until then. HTTP/2 upstreams remain separate.
+**2026-12-25, A3 closed; `plan::SERVED.h2` is on.** h2spec 2.6.0 passes, all 147 cases with
+`--strict` (`tests/h2spec.sh`, at fg-http's post-TLS boundary). A request given up by a reset or a
+closed connection is told to `fg-proxy`, which drops its upstream connection. All HTTP/2 connections
+hold at most 12 MiB for their streams together, 2 MiB each. A response has to go out at 512 bytes a
+second after its first minute. The app test's negative controls of VERIFICATION.md §4 are still to
+be written. HTTP/2 upstreams remain separate.
 The encoder indexes every field it may: before `fg-proxy` shares an
 HTTP/2 upstream connection between clients it needs a per-field policy (RFC 7541 §7.1.1).
 
@@ -197,7 +199,7 @@ open.
 |---|---|---|
 | Our own TLS 1.3 state machine as a second implementation (`TLS.md` §4.4) | 60 | D-2 |
 | Native upstreams (`ROUTING.md` §6) | 15 | when a native service needs it |
-| Stateful resumption | 8 | D-6 |
+| Stateful resumption for HTTP/3 | 8 | D-6 |
 | QPACK dynamic table | 10 | D-24 |
 | Encrypted Client Hello (server) | 20 | D-25, and rustls's server side |
 | `wt-h3` upstreams (QUIC client in `fg-proxy`) | in P10's 30 if wanted then | D-12 |
@@ -239,7 +241,7 @@ boundary. [Migration and tests](TLS.md#23-signatures).
 | D-3 | QUIC | our own sans-IO `no_std` transport; port `quinn-proto` to a `std` shim | **our own** |
 | D-4 | Post-quantum key exchange | **decided 2026-12-11: X25519MLKEM768 required** | — |
 | D-5 | Server keys | **revised 2026-12-13 to ECDSA P-384 only** | — |
-| D-6 | Session resumption | none; stateful (no ticket key) later | **none** until measured |
+| D-6 | Session resumption | none; stateful (no ticket key) | **none by default**; stateful over TCP by `limits.tls.sessions`, for keys whose signatures are slow or counted |
 | D-7 | Static content on `max` | `btrfsd` read-only mounts; sealed bundles; both | **both**, bundles recommended for `max` |
 | D-8 | Keys at rest | unencrypted on `fg-keys`'s own volume, isolated; wait for a TPM or secure element in the native ABI | **isolated now**, encrypted when a platform key exists |
 | D-9 | Reload trigger | the file's change, polled; an explicit trigger file | **polled** |

@@ -30,11 +30,15 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use ferrgate_pace::{Pace, Rate};
 use ferrgate_proto::{Alpn, Endpoint, Message, Name};
 use ferrgate_ring::Kind;
 use ferrgate_stage::{Out, Record, Stage};
 use ferrgate_tls::conn::{Phase, TlsConnection};
 use rustls::ServerConfig;
+
+/// The most addresses whose handshakes are paced apart.
+const PACED: usize = 4_096;
 
 /// What a finished handshake settled, for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +53,8 @@ pub struct Handshake {
     pub name: String,
     /// The protocol settled.
     pub alpn: String,
+    /// Whether the client came back to an earlier session.
+    pub resumed: bool,
 }
 
 /// The DER of each `CERTIFICATE` block in `text`, in order: a chain as its
@@ -136,6 +142,8 @@ pub struct TlsStage {
     pub refused: Vec<(u32, String)>,
     /// The latest time given, milliseconds.
     now: u64,
+    /// How often each address may begin a handshake, if limited.
+    pace: Option<Pace>,
 }
 
 impl core::fmt::Debug for TlsStage {
@@ -158,7 +166,28 @@ impl TlsStage {
             handshakes: Vec::new(),
             refused: Vec::new(),
             now: 0,
+            pace: None,
         }
+    }
+
+    /// Close at once what an address begins past `rate`: a handshake costs a
+    /// key exchange here and a signature at the key holder.
+    #[must_use]
+    pub fn paced(mut self, rate: Option<Rate>) -> TlsStage {
+        self.pace = rate.map(|rate| Pace::new(rate, PACED));
+        self
+    }
+
+    /// How many connections came too often and were closed.
+    #[must_use]
+    pub fn limited(&self) -> u64 {
+        self.pace.as_ref().map_or(0, Pace::refused)
+    }
+
+    /// Serve new connections with `configs` from here on; the ones there are
+    /// keep what they began with.
+    pub fn renew(&mut self, configs: Vec<Option<Arc<ServerConfig>>>) {
+        self.configs = configs;
     }
 
     /// How many connections it holds.
@@ -200,6 +229,7 @@ impl TlsStage {
                     .unwrap_or_default(),
                 name: String::from(name),
                 alpn: String::from_utf8_lossy(alpn).into_owned(),
+                resumed: flow.tls.resumed(),
             });
         }
         if flow.opened {
@@ -239,6 +269,16 @@ impl Stage for TlsStage {
         else {
             return;
         };
+        let now = self.now;
+        if let Some(pace) = &mut self.pace
+            && !pace.allows(peer.address, peer.v6, now)
+        {
+            out.control_to_network.push(Message::Close {
+                connection,
+                graceful: false,
+            });
+            return;
+        }
         let Some(Some(config)) = self.configs.get(usize::from(listener)) else {
             out.control_to_network.push(Message::Close {
                 connection,

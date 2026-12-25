@@ -10,8 +10,8 @@
 //!   TLS 1.3 only, `X25519MLKEM768` only (D-4), ECDSA P-384 only (D-5),
 //!   strict SNI, ALPN from the listener's protocols ([`alpn_offer`]: `h2`
 //!   first, then `http/1.1`; one the client offers none of is
-//!   `no_application_protocol`), no tickets, no
-//!   resumption, no 0-RTT, no certificate compression, no client
+//!   `no_application_protocol`), no
+//!   resumption unless [`sessions::resuming`] adds it, no 0-RTT, no certificate compression, no client
 //!   authentication. The certificate chain is checked at setup: its leaf's
 //!   key must be a P-384 key (an RSA leaf is refused by name) and must be the
 //!   key holder's key for the configured id.
@@ -41,6 +41,7 @@ use rustls::{ServerConfig, version};
 
 pub mod conn;
 pub mod hello;
+pub mod sessions;
 pub mod signer;
 
 /// HTTP/1.1's ALPN name.
@@ -180,9 +181,10 @@ pub fn server_config(
             key: Arc::new(certified),
         }));
     config.alpn_protocols = alpn;
-    // No resumption of any kind (TLS.md §2.4): no tickets, no session cache.
+    // No resumption (TLS.md §2.4) until sessions::resuming adds a store.
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
+    config.max_tls13_tickets = 0;
     config.max_early_data_size = 0;
     config.send_half_rtt_data = false;
     // No certificate compression (RUSTSEC-2026-0348).

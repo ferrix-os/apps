@@ -351,6 +351,7 @@ mod tests {
         fn fetch(&self, _: &Fetch<'_>) -> Fetched {
             assert!(!self.fetched.replace(true));
             Fetched::Found {
+                encoding: ferrgate_files::Encoding::Plain,
                 content_type: "text/html".into(),
                 etag: [b'a'; 34],
                 contents: b"index".to_vec(),
@@ -392,6 +393,8 @@ mod tests {
                 }),
                 sni: None,
                 redirect: false,
+                limiter: None,
+                log: None,
                 connection: ID.connection,
             }
         }

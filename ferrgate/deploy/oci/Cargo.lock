@@ -365,6 +365,7 @@ dependencies = [
  "digest 0.11.3",
  "ff",
  "group",
+ "hkdf",
  "hybrid-array",
  "rand_core 0.10.1",
  "sec1",
@@ -388,6 +389,7 @@ version = "0.1.0"
 name = "ferrgate-fgconf"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-pace",
  "ferrgate-pathrules",
 ]
 
@@ -431,13 +433,16 @@ dependencies = [
  "ferrgate-http1",
  "ferrgate-keyproto",
  "ferrgate-keys",
+ "ferrgate-latest",
  "ferrgate-net",
  "ferrgate-proto",
  "ferrgate-provider-a",
+ "ferrgate-status-unit",
  "ferrgate-tls-unit",
  "ferrgate-tlsglue",
  "ferrgate-unit",
  "ferrix-rt",
+ "p384",
  "rand_chacha",
  "rsa",
  "rustls",
@@ -446,6 +451,10 @@ dependencies = [
  "sha2 0.10.9",
  "zeroize",
 ]
+
+[[package]]
+name = "ferrgate-latest"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-net"
@@ -462,6 +471,10 @@ dependencies = [
  "ferrix-netswitch",
  "ferrix-rt",
 ]
+
+[[package]]
+name = "ferrgate-pace"
+version = "0.1.0"
 
 [[package]]
 name = "ferrgate-pathrules"
@@ -487,6 +500,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-proxy"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-http1",
+]
+
+[[package]]
+name = "ferrgate-proxy-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-heap",
+ "ferrgate-http1",
+ "ferrgate-proto",
+ "ferrgate-proxy",
+ "ferrgate-ring",
+ "ferrgate-unit",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-ring"
 version = "0.1.0"
 
@@ -507,11 +540,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrgate-status-unit"
+version = "0.1.0"
+dependencies = [
+ "ferrgate-heap",
+ "ferrgate-http1",
+ "ferrgate-proxy",
+ "ferrgate-proxy-unit",
+ "ferrgate-unit",
+ "ferrix-rt",
+]
+
+[[package]]
 name = "ferrgate-tls"
 version = "0.1.0"
 dependencies = [
  "ferrgate-keyproto",
+ "ferrix-sync",
  "rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -519,8 +566,11 @@ name = "ferrgate-tls-unit"
 version = "0.1.0"
 dependencies = [
  "ferrgate-crypto",
+ "ferrgate-fgconf",
  "ferrgate-heap",
  "ferrgate-keyproto",
+ "ferrgate-latest",
+ "ferrgate-pace",
  "ferrgate-proto",
  "ferrgate-provider-a",
  "ferrgate-ring",
@@ -547,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "ferrgate-bundle",
  "ferrgate-fgconf",
+ "ferrgate-latest",
  "ferrgate-proto",
  "ferrgate-ring",
  "ferrgate-shm",
@@ -853,6 +904,15 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+]
+
+[[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac",
 ]
 
 [[package]]

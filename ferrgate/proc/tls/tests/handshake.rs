@@ -16,6 +16,17 @@ mod tests {
         LEAF, LEAF_KEY, TestRandom, client_config, failed, handshake, provider, pump, server,
     };
 
+    /// A clock that knows no date, as a ticket's age needs none.
+    #[derive(Debug)]
+    struct Uptime;
+
+    impl rustls::time_provider::TimeProvider for Uptime {
+        fn current_time(&self) -> Option<rustls::pki_types::UnixTime> {
+            let up = std::time::Duration::from_secs(5);
+            Some(rustls::pki_types::UnixTime::since_unix_epoch(up))
+        }
+    }
+
     /// The server's configuration over the leaf and its key.
     fn config() -> Arc<rustls::ServerConfig> {
         server(LEAF, LEAF_KEY).0.unwrap()
@@ -113,6 +124,26 @@ mod tests {
             outcome.client_error,
             Some(rustls::Error::AlertReceived(AlertDescription::AccessDenied))
         );
+    }
+
+    #[test]
+    fn a_client_comes_back_without_a_signature_and_with_the_hybrid_exchange() {
+        let (config, holder) = server(LEAF, LEAF_KEY);
+        let config = ferrgate_tls::sessions::resuming(config.unwrap(), Arc::new(Uptime), 10);
+        let client = client_config(provider());
+        let mut asked = Vec::new();
+        for resumed in [false, true, true] {
+            let outcome = handshake(client.clone(), "ferrgate.test", Arc::clone(&config));
+            assert_eq!(outcome.client_error, None);
+            assert_eq!(outcome.server.phase(), &Phase::Open);
+            assert_eq!(outcome.server.resumed(), resumed);
+            assert_eq!(
+                outcome.server.key_exchange_group(),
+                Some(NamedGroup::X25519MLKEM768)
+            );
+            asked.push(holder.tap.lock().unwrap().len());
+        }
+        assert!(asked[0] > 0 && asked[2] == asked[0], "{asked:?}");
     }
 
     #[test]

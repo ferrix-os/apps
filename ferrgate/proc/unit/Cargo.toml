@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 ferrgate-bundle.workspace = true
 ferrgate-fgconf.workspace = true
+ferrgate-latest.workspace = true
 ferrgate-proto.workspace = true
 ferrgate-ring.workspace = true
 ferrgate-shm.workspace = true

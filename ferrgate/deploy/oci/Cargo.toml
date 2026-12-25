@@ -28,6 +28,8 @@ ferrgate-provider-a = { path = "../../crypto/provider-a" }
 ferrgate-tlsglue = { path = "../../crypto/tlsglue" }
 rustls = { version = "=0.23.48", default-features = false }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
+# The exchange with services that have no hybrid one, and ACME's signatures.
+p384 = { version = "=0.14.0", default-features = false, features = ["ecdh", "ecdsa"] }
 rand_chacha = { version = "=0.3.1", default-features = false }
 rsa = { version = "=0.9.10", default-features = false, features = ["u64_digit"] }
 serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
@@ -39,8 +41,10 @@ zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
 ferrgate-heap = { path = "../../proc/heap" }
 ferrgate-keyproto = { path = "../../lib/keyproto" }
 ferrgate-keys = { path = "../../proc/keys" }
+ferrgate-latest = { path = "../../lib/latest" }
 ferrgate-net = { path = "../../proc/net" }
 ferrgate-proto = { path = "../../lib/proto" }
+ferrgate-status-unit = { path = "../../proc/status-unit" }
 ferrgate-tls-unit = { path = "../../proc/tls-unit" }
 ferrgate-unit = { path = "../../proc/unit" }
 ferrix-rt = { path = "../../../../system/native/rt" }

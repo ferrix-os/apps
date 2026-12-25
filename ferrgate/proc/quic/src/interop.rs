@@ -152,6 +152,8 @@ mod tests {
             peer: None,
             sni: Some(Name::new(b"ferrgate.test").unwrap()),
             redirect: false,
+            limiter: None,
+            log: None,
             connection: 7,
         };
         let date = HttpDate::from_unix(1797120000);

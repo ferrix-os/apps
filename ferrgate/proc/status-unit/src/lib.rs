@@ -47,7 +47,17 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "cookiesTaken",
         ],
     ),
-    ("tls", &["handshakes", "failed", "classical", "unsigned"]),
+    (
+        "tls",
+        &[
+            "handshakes",
+            "failed",
+            "classical",
+            "unsigned",
+            "resumed",
+            "limited",
+        ],
+    ),
     (
         "quic",
         &[
@@ -60,6 +70,8 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "repeated",
             "broken",
             "noPlace",
+            "limited",
+            "limitedRequests",
         ],
     ),
     (
@@ -71,6 +83,7 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "notFound",
             "failed",
             "unavailable",
+            "limitedRequests",
         ],
     ),
     ("files", &["sent", "current", "missing", "bytes"]),
@@ -85,6 +98,12 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "logins",
             "connections",
             "limited",
+            "until",
+            "published",
+            "looks",
+            "lookFailures",
+            "renewals",
+            "renewalFailures",
         ],
     ),
     ("status", &["answers"]),
@@ -258,19 +277,60 @@ fn value(units: &[Heard], name: &str, counter: &str) -> Option<u64> {
         .copied()
 }
 
+/// The proofs a certificate authority may ask this site for (RFC 8555 §8.3), as
+/// who renews the certificate told them. The latest few.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Proofs(Vec<(String, String)>);
+
+/// Where they are asked for.
+const PROOFS: &[u8] = b"/.well-known/acme-challenge/";
+/// How a proof is told: this, the token, a space, the proof.
+pub const PROOF: &[u8] = b"PROOF ";
+/// The most kept.
+const MOST_PROOFS: usize = 4;
+
+impl Proofs {
+    /// Take one, if `message` tells one.
+    pub fn hear(&mut self, message: &[u8]) {
+        let told = message
+            .strip_prefix(PROOF)
+            .and_then(|told| core::str::from_utf8(told).ok())
+            .and_then(|told| told.split_once(' '));
+        if let Some((token, proof)) = told {
+            if self.0.len() >= MOST_PROOFS {
+                self.0.remove(0);
+            }
+            self.0.push((token.into(), proof.into()));
+        }
+    }
+
+    /// The proof `request` asks for: none for a request for anything else, and
+    /// an empty one where there is none.
+    #[must_use]
+    pub fn asked(&self, request: &[u8]) -> Option<&str> {
+        let token = asked_path(request).strip_prefix(PROOFS)?;
+        let known = self.0.iter().find(|(known, _)| known.as_bytes() == token);
+        Some(known.map_or("", |(_, proof)| proof.as_str()))
+    }
+}
+
+/// A request's path, without its query.
+fn asked_path(request: &[u8]) -> &[u8] {
+    let line = request.split(|&byte| byte == b'\r').next().unwrap_or(&[]);
+    let path = line.split(|&byte| byte == b' ').nth(1).unwrap_or(&[]);
+    path.split(|&byte| byte == b'?').next().unwrap_or(&[])
+}
+
 /// What a request's path asks for: its last segment.
 #[must_use]
 pub fn asked_name(request: &[u8]) -> &str {
-    let line = request.split(|&byte| byte == b'\r').next().unwrap_or(&[]);
-    let path = line.split(|&byte| byte == b' ').nth(1).unwrap_or(&[]);
-    let path = path.split(|&byte| byte == b'?').next().unwrap_or(&[]);
-    core::str::from_utf8(path)
+    core::str::from_utf8(asked_path(request))
         .ok()
         .and_then(|path| path.rsplit('/').next())
         .unwrap_or("")
 }
 
-/// The whole answer to a client: 200 with `json`, 404 without one, or 405 for
+/// The whole answer to a client: 200 with `body` of `kind`, 404 without one, or 405 for
 /// a method that asks for more than to read.
 ///
 /// # Errors
@@ -278,18 +338,19 @@ pub fn asked_name(request: &[u8]) -> &str {
 /// [`Refusal::Exhausted`] when memory is short.
 pub fn respond(
     reads: bool,
-    json: Option<&str>,
+    kind: &str,
+    body: Option<&str>,
     side: &ClientSide,
     date: &HttpDate,
 ) -> Result<Vec<u8>, Refusal> {
-    let status = match json {
+    let status = match body {
         _ if !reads => 405,
         Some(_) => 200,
         None => 404,
     };
     let mut response = Response::new(status);
     if status == 200 {
-        response.add("content-type", b"application/json")?;
+        response.add("content-type", kind.as_bytes())?;
     } else if status == 405 {
         response.add("allow", b"GET, HEAD")?;
     }
@@ -302,7 +363,7 @@ pub fn respond(
             html: false,
         },
     )?;
-    let body = json.filter(|_| reads).unwrap_or("").as_bytes();
+    let body = body.filter(|_| reads).unwrap_or("").as_bytes();
     let length = Body::Length(u64::try_from(body.len()).unwrap_or(0));
     let mut out = Vec::new();
     response.write(date, length, side.persist, &mut out)?;
@@ -321,6 +382,7 @@ pub fn closes(side: &ClientSide) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     fn heard(name: &str, facts: &[u64], at: u64) -> Heard {
         Heard {
@@ -340,7 +402,7 @@ mod tests {
     #[test]
     fn units_are_named_with_their_counters_and_a_silent_one_is_not_live() {
         let units = [
-            heard("tls", &facts(10, &[4, 5, 6, 7]), 9_000),
+            heard("tls", &facts(10, &[4, 5, 6, 7, 1, 2]), 9_000),
             heard("status", &facts(20, &[8]), 1_000),
         ];
         assert_eq!(
@@ -349,7 +411,7 @@ mod tests {
                 r#"{"uptimeMs":9500,"samples":3,"units":{"#,
                 r#""tls":{"live":true,"memory":10,"limit":11,"uptimeMs":12,"peak":13,"objects":14,"#,
                 r#""quotaRefusals":15,"wakes":16,"awakeMs":17,"start":18,"#,
-                r#""handshakes":4,"failed":5,"classical":6,"unsigned":7},"#,
+                r#""handshakes":4,"failed":5,"classical":6,"unsigned":7,"resumed":1,"limited":2},"#,
                 r#""status":{"live":false,"memory":20,"limit":21,"uptimeMs":22,"peak":23,"objects":24,"#,
                 r#""quotaRefusals":25,"wakes":26,"awakeMs":27,"start":28,"answers":8}}}"#
             )
@@ -420,18 +482,43 @@ mod tests {
     fn a_read_is_answered_and_anything_else_refused() {
         let date = HttpDate::NO_CLOCK;
         let text = |reads, head| {
-            String::from_utf8(respond(reads, Some("{}"), &side(head), &date).unwrap()).unwrap()
+            String::from_utf8(
+                respond(reads, "application/json", Some("{}"), &side(head), &date).unwrap(),
+            )
+            .unwrap()
         };
         let read = text(true, false);
         assert!(read.starts_with("HTTP/1.1 200 "));
         assert!(read.contains("cache-control: no-store\r\n"));
         assert!(read.ends_with("content-length: 2\r\n\r\n{}"));
         assert!(text(true, true).ends_with("content-length: 2\r\n\r\n"));
-        let none = String::from_utf8(respond(true, None, &side(false), &date).unwrap()).unwrap();
+        let none =
+            String::from_utf8(respond(true, "", None, &side(false), &date).unwrap()).unwrap();
         assert!(none.starts_with("HTTP/1.1 404 "));
         let refused = text(false, false);
         assert!(refused.starts_with("HTTP/1.1 405 "));
         assert!(refused.contains("allow: GET, HEAD\r\n"));
         assert!(refused.ends_with("content-length: 0\r\n\r\n"));
+    }
+
+    #[test]
+    fn a_proof_is_found_by_its_token_alone_and_the_oldest_goes() {
+        let mut proofs = Proofs::default();
+        for at in 0..6 {
+            proofs.hear(format!("PROOF token{at} token{at}.print").as_bytes());
+        }
+        proofs.hear(b"PROOF broken");
+        proofs.hear(b"FACT");
+        let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n");
+        let of = |path: &str| proofs.asked(get(path).as_bytes()).map(String::from);
+        assert_eq!(
+            of("/.well-known/acme-challenge/token5").as_deref(),
+            Some("token5.print")
+        );
+        for none in ["token1", "token", "", "x/token5"] {
+            let path = format!("/.well-known/acme-challenge/{none}");
+            assert_eq!(of(&path).as_deref(), Some(""), "{none}");
+        }
+        assert_eq!(of("/metrics/now.json"), None);
     }
 }

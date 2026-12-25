@@ -4,6 +4,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use ferrgate_latest::{Fetch, Got, What};
 use ferrgate_proto::{MOST, Message, decode, encode};
 use ferrgate_ring::{Reader, Shared, Writer};
 use ferrgate_shm::{Region, size_for};
@@ -185,6 +186,12 @@ impl Facts {
         self.link.is_some()
     }
 
+    /// The link itself, for what a unit has to say to that one besides.
+    #[must_use]
+    pub const fn link(&self) -> Option<&Channel<Kernel>> {
+        self.link.as_ref()
+    }
+
     /// What every unit says ([`crate::COMMON`]), of this one now.
     pub fn common(&mut self) -> Vec<u64> {
         let quota = |resource| self.job.as_ref().and_then(|job| job.quota(resource).ok());
@@ -311,6 +318,41 @@ impl Bell {
         }
     }
 }
+
+/// A newer `what` than the version `have`, from the unit at the other end of
+/// `link`, if it has one and says so soon: everybody this unit serves waits
+/// meanwhile. The link is this side's to ask on, so any other message there is
+/// an answer nobody waits for any more.
+#[must_use]
+pub fn newer(link: &Channel<Kernel>, what: What, have: u64) -> Option<(u64, Vec<u8>)> {
+    let mut buffer = alloc::vec![0_u8; ferrgate_latest::LONGEST];
+    let mut fetch = Fetch::new(what, have);
+    loop {
+        link.write(&fetch.ask().encode()).ok()?;
+        let deadline = now().saturating_add(LATE);
+        loop {
+            let Some((length, _)) = read(link, &mut buffer).ok()? else {
+                if now() >= deadline {
+                    return None;
+                }
+                let signals = Signals::READABLE | Signals::PEER_CLOSED;
+                let _ = link.wait_one(signals, Deadline::At(deadline));
+                continue;
+            };
+            match fetch.take(buffer.get(..length).unwrap_or(&[])) {
+                Got::Other => {}
+                Got::Nothing => return None,
+                Got::More => break,
+                Got::Whole(version, bytes) => return Some((version, bytes)),
+            }
+        }
+    }
+}
+
+/// How long an answer to [`newer`] is waited for, nanoseconds.
+const LATE: u64 = 300_000_000;
+/// How often a unit asks, nanoseconds.
+pub const ASK_EVERY: u64 = 15_000_000_000;
 
 /// Ring the bell of `link`'s peer: records are in its ring.
 pub fn ring(link: &Channel<Kernel>) {

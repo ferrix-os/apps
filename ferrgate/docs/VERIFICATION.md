@@ -179,14 +179,14 @@ an HTTP/2 curl that supports overriding `:scheme`. The client uses loopback afte
 boundary. The regular library tests exercise window stalls, fragmented headers, concurrent
 proxy responses, late replies after reset, trailer completion, timeouts and flood budgets.
 
-For a guest candidate, use a disposable worktree with only the HTTP/2 serving bit enabled
-in `plan::SERVED`. Add `protocols = ["http1", "h2"]` to the TLS listener in
+h2spec runs at the same boundary (`tests/h2spec.sh` says how): 147 of 147 cases on 2026-12-25.
+
+For a guest, use a disposable worktree. Add `protocols = ["http1", "h2"]` to the TLS listener in
 `tests/browser.fgconf.toml` and select `tests/h2.sh` as the browser row's host script.
 From Ferrix run `cargo xtask test-app --app ferrgate --test browser --kernel-profile max`.
 The script verifies the local test CA, HTTP/2 GET and HEAD, Date, a second request on the
 same connection and an identical page over HTTP/1.1. Discard the fixture changes after the
-run. The shipped plans stay on HTTP/1.1. The candidate check covers neither h2spec nor the
-complete set of controls in §4.
+run. The shipped plans stay on HTTP/1.1. This does not cover the complete set of controls in §4.
 
 ## HTTP/3 over QUIC v1
 

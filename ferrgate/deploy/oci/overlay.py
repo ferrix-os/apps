@@ -13,8 +13,10 @@ it with `git checkout app.toml`; never commit it.
 import pathlib
 import re
 import shutil
-import subprocess
 import sys
+import time
+
+from site_bundle import bundle
 
 HERE = pathlib.Path(__file__).resolve().parent
 APP = HERE.parent.parent
@@ -27,11 +29,11 @@ shutil.copy(chain, OUT / "chain.pem")
 shutil.copy(settings, OUT / "oracle.conf")
 if "PRIVATE KEY" in (OUT / "chain.pem").read_text():
     sys.exit("the chain holds a private key")
-said = subprocess.run(
-    ["cargo", "run", "--quiet", "--locked", "-p", "ferrgate-bundle-tool", "--features", "host", "--", str(site.resolve()), str(OUT / "site.fgb")],
-    cwd=APP, check=True, capture_output=True, text=True,
-).stdout
-digest = re.search(r"\b[0-9a-f]{64}\b", said)[0]
+# A site published later than now is a newer one than the image's.
+if re.search(r"^store *=", (OUT / "oracle.conf").read_text(), re.M):
+    with open(OUT / "oracle.conf", "a") as file:
+        file.write(f"since = {int(time.time())}\n")
+digest = bundle(site, OUT / "site.fgb")
 config = (HERE / "ferrgate.fgconf.toml").read_text().replace("@SITE@", digest)
 (OUT / "ferrgate.toml").write_text(config)
 

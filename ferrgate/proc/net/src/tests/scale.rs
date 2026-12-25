@@ -217,6 +217,7 @@ impl Files for Dashboard<'_> {
         let contents = self.counters.render(16500).unwrap().into_bytes();
         let hash = ferrix_sha256::digest(&contents);
         Fetched::Found {
+            encoding: ferrgate_files::Encoding::Plain,
             contents,
             content_type: "application/json".into(),
             etag: quoted_etag(hash[..16].try_into().unwrap()),
@@ -303,6 +304,8 @@ fn worker(start: Instant, connections: usize) -> (usize, u64, Vec<usize>) {
                 peer: None,
                 sni: None,
                 redirect: false,
+                limiter: None,
+                log: None,
                 connection: 1,
             };
             let after = s.request(

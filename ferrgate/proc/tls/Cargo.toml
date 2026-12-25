@@ -12,6 +12,9 @@ publish.workspace = true
 [dependencies]
 ferrgate-keyproto.workspace = true
 rustls.workspace = true
+zeroize.workspace = true
+# The session store's lock (sessions.rs): rustls shares its configuration.
+ferrix-sync = { path = "../../../../../lib/kernel/sync" }
 
 [dev-dependencies]
 ferrgate-crypto.workspace = true

@@ -345,6 +345,9 @@ fn a_listener_serves_http1_alone_by_default_and_the_defaults_are_config_mds() {
             h2_concurrent_streams: 100,
             h2_connection_window: 1 << 20,
             quic_streams: 100,
+            requests: None,
+            handshakes: None,
+            tls_sessions: 0,
         }
     );
     assert_eq!(
@@ -444,6 +447,9 @@ fn with_the_gate_open_h2_and_h3_listeners_become_a_plan() {
             h2_concurrent_streams: 250,
             h2_connection_window: 16 << 20,
             quic_streams: 1000,
+            requests: None,
+            handshakes: None,
+            tls_sessions: 0,
         }
     );
     assert_eq!(plan.timeouts.handshake_ms, 500);
@@ -638,4 +644,46 @@ fn sizes_and_durations_read_with_their_units() {
     for bad in ["", "s", "10", "10S", "1h30m"] {
         assert_eq!(duration_of(bad), None, "{bad}");
     }
+}
+
+#[test]
+fn a_clients_limits_and_the_sessions_kept_are_read_and_bounded() {
+    let with = |limits: &str| {
+        read_changed(
+            "[[certificate]]",
+            &format!("{limits}\n[[certificate]]"),
+            SERVED,
+        )
+    };
+    let limits = with(
+        "[limits]\nrequests = { per_second = 50, burst = 200 }\nhandshakes = { per_second = 2 }\ntls = { sessions = 500 }",
+    )
+    .unwrap()
+    .limits;
+    let rate = |per_second, burst| Some(ferrgate_pace::Rate { per_second, burst });
+    assert_eq!(limits.requests, rate(50_000, 200));
+    assert_eq!(limits.handshakes, rate(2_000, 20));
+    assert_eq!(limits.tls_sessions, 500);
+    for bad in [
+        "requests = { burst = 5 }",
+        "requests = { per_second = 0 }",
+        "requests = 5",
+        "handshakes = { per_second = 1, burst = 0 }",
+        "handshakes = { per_minute = 1 }",
+        "tls = { sessions = 10001 }",
+    ] {
+        assert!(with(&format!("[limits]\n{bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_access_log_is_off_until_asked_for() {
+    let with = |log: &str| {
+        read_changed("version = 1\n", &format!("version = 1\n{log}\n"), SERVED)
+            .map(|plan| plan.access_log)
+    };
+    assert_eq!(with("").ok(), Some(false));
+    assert_eq!(with("log = { access = \"json\" }").ok(), Some(true));
+    assert!(with("log = { access = \"text\" }").is_err());
+    assert!(with("log = { access = \"json\", query = \"keep\" }").is_err());
 }

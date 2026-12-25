@@ -25,16 +25,20 @@ use ferrgate_keyproto::{KeyId, Refusal, Request, encode_response, parse_request}
 use ferrgate_keys_oci::{
     Client, Error, Link, Network, Result, Service, Session, Settings, Stream, dns, login,
 };
+use ferrgate_latest::Ask;
 use ferrgate_net::ring::Ring;
 use ferrgate_net::{Net, Plan, Read};
 use ferrgate_proto::Endpoint;
 use ferrgate_tls_unit::certificates;
 use ferrgate_tls_unit::identity::RANDOM;
-use ferrgate_unit::{Bell, Unit, now, read, wall_seconds};
+use ferrgate_unit::{Bell, Unit, encode_for, now, read, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 use ferrix_rt::native::vmo::Vmo;
 use sha2::Digest as _;
+
+mod errands;
+use errands::Errands;
 
 ferrix_rt::entry!(main);
 
@@ -207,25 +211,25 @@ struct Named {
 struct Reach<'s> {
     wire: Wire,
     settings: &'s Settings,
-    identity: Named,
-    vault: Named,
+    named: [Named; 4],
 }
 
 impl Reach<'_> {
     /// `service`'s addresses, asked again when they are old. An old answer
     /// stands when the resolver gives no new one.
     fn addresses(&mut self, service: Service) -> Result<(Vec<[u8; 4]>, u16)> {
-        let (name, port) = match service {
+        let none = Error::What("the settings name no such service");
+        let settings = self.settings;
+        let [identity, vault, store, authority] = &mut self.named;
+        let ((name, port), known) = match service {
             Service::Metadata => {
-                let (address, port) = self.settings.metadata;
+                let (address, port) = settings.metadata;
                 return Ok((vec![address], port));
             }
-            Service::Identity => &self.settings.identity,
-            Service::Vault => &self.settings.vault,
-        };
-        let known = match service {
-            Service::Vault => &mut self.vault,
-            _ => &mut self.identity,
+            Service::Identity => (&settings.identity, identity),
+            Service::Vault => (&settings.vault, vault),
+            Service::Store => (&settings.store.as_ref().ok_or(none)?.host, store),
+            Service::Authority => (&settings.authority.as_ref().ok_or(none)?.host, authority),
         };
         let t = millis();
         if known.addresses.is_empty() || t.saturating_sub(known.asked) >= NAMED {
@@ -359,25 +363,25 @@ impl Vault<'_> {
         }
     }
 
-    /// A signature over `digest`; a token the vault no longer takes is replaced
+    /// A signature by `key` over `digest`; a token the vault no longer takes is replaced
     /// once, so that the visitor who meets it is served all the same.
-    fn sign(&mut self, digest: &[u8; 48]) -> Result<Vec<u8>> {
+    fn sign(&mut self, key: &str, digest: &[u8; 48]) -> Result<Vec<u8>> {
         self.session()?;
-        match self.sign_once(digest) {
+        match self.sign_once(key, digest) {
             Err(Error::Status(401)) => {
                 self.session = None;
                 self.session()?;
-                self.sign_once(digest)
+                self.sign_once(key, digest)
             }
             answered => answered,
         }
     }
 
-    fn sign_once(&mut self, digest: &[u8; 48]) -> Result<Vec<u8>> {
+    fn sign_once(&mut self, key: &str, digest: &[u8; 48]) -> Result<Vec<u8>> {
         let kept = self.kept.take();
         if let Some(kept) = kept {
             if usable(&kept, millis()) {
-                match self.sign_on(kept.id, kept.link, kept.made, digest) {
+                match self.sign_on(kept.id, kept.link, kept.made, key, digest) {
                     // The vault had let go of it, or it failed: once more, anew.
                     Err(Error::What(_)) => {}
                     answered => return answered,
@@ -390,7 +394,7 @@ impl Vault<'_> {
         let link = self.client.link(&self.reach.settings.vault.0)?;
         let id = self.reach.connect(Service::Vault)?;
         self.connections += 1;
-        self.sign_on(id, link, millis(), digest)
+        self.sign_on(id, link, millis(), key, digest)
     }
 
     /// Sign over the connection `id`, and keep it if it lives on.
@@ -399,6 +403,7 @@ impl Vault<'_> {
         id: u32,
         mut link: Link,
         made: u64,
+        key: &str,
         digest: &[u8; 48],
     ) -> Result<Vec<u8>> {
         let clock = self.reach.clock();
@@ -410,7 +415,7 @@ impl Vault<'_> {
             keep: false,
         };
         let session = self.session.as_mut().ok_or(Error::What("no login"))?;
-        let answered = session.sign_digest(settings, clock, digest, |request| {
+        let answered = session.sign_digest(settings, key, clock, digest, |request| {
             link.request(&mut stream, request)
         });
         stream.keep = answered.is_ok() && link.is_open();
@@ -463,7 +468,7 @@ impl Holder<'_> {
         vault.second.1 += 1;
         let content = ferrgate_keyproto::server_verify_content(transcript_hash);
         let digest: [u8; 48] = sha2::Sha384::digest(&content).into();
-        match vault.sign(&digest) {
+        match vault.sign(&vault.reach.settings.key, &digest) {
             Ok(signature) => {
                 vault.signed += 1;
                 vault.took = millis().saturating_sub(began);
@@ -504,7 +509,7 @@ fn said(why: Error) -> String {
 }
 
 /// A handed file as text.
-fn text(file: Option<&Vmo<Kernel>>) -> Option<String> {
+pub fn text(file: Option<&Vmo<Kernel>>) -> Option<String> {
     let file = file?;
     let size = usize::try_from(file.size().ok()?).ok()?.min(LONGEST);
     let mut bytes = vec![0_u8; size];
@@ -545,6 +550,12 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     if keys.is_empty() {
         return Err("no `keys` link".into());
     }
+    // fg-files', which asks for a newer site and says its facts.
+    let mut links = keys;
+    let content = unit.end("content").map(|link| {
+        links.push(link);
+        links.len() - 1
+    });
     let end = unit.net_end().ok_or("no `net` end: it has no ports")?;
     let bell = Bell::new(3)?;
     let ring = Ring::take(end, bell.port(), "fg-keys-oci")?;
@@ -560,13 +571,13 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     let mut secret = [0_u8; 32];
     RANDOM.fill(&mut secret).map_err(|_| "no random bytes")?;
     let net = Net::new(plan, &secret).map_err(|_| "its network plan was refused")?;
-    let client = Client::new(&RANDOM, &settings.root, wall_seconds().unwrap_or(0)).map_err(said)?;
+    let client =
+        Client::new(&RANDOM, &settings.root, wall_seconds().unwrap_or(0), false).map_err(said)?;
     let vault = Vault {
         reach: Reach {
             wire: Wire { ring, net, bell },
             settings: &settings,
-            identity: Named::default(),
-            vault: Named::default(),
+            named: Default::default(),
         },
         client,
         session: None,
@@ -585,6 +596,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     if ferrgate_keyproto::p384_point_of_spki(&spki).is_none() {
         return Err("the leaf's key is not P-384".into());
     }
+    let mut errands = Errands::new(&settings, &chain, &leaf)?;
     let mut holder = Holder { vault, spki };
     ferrix_rt::notice!(
         "fg-keys-oci start {}: the web key is in the vault at {}; serving fg-tls",
@@ -593,19 +605,34 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
     );
     let mut facts = unit.facts();
     let mut request = vec![0_u8; 4096];
+    let mut lines = vec![0_u8; 65_536];
     let (mut logged_in, mut refused) = (false, 0_u64);
     loop {
         let mut moved = false;
         // One of each in turn, so that neither starves the other.
-        for link in &keys {
-            if let Some((length, _)) = read(link, &mut request)? {
-                moved = true;
-                let answer = holder.serve(request.get(..length).unwrap_or(&[]));
-                let _ = link.write(&answer);
+        for (at, link) in links.iter().enumerate() {
+            let Some((length, _)) = read(link, &mut request)? else {
+                continue;
+            };
+            moved = true;
+            let asked = request.get(..length).unwrap_or(&[]);
+            if let Some(ask) = Ask::decode(asked) {
+                let _ = link.write(&ask.answer(errands.latest(ask.what)));
+            } else if content != Some(at) {
+                let _ = link.write(&holder.serve(asked));
+            } else if let Some(status) = facts.link() {
+                let _ = status.write(&encode_for("files", asked));
+            }
+        }
+        // The access log's lines, by way of fg-status.
+        if let Some(status) = facts.link() {
+            while let Some((length, _)) = read(status, &mut lines)? {
+                errands.log(lines.get(..length).unwrap_or(&[]));
             }
         }
         let vault = &mut holder.vault;
-        facts.tell(&[
+        let errand = errands.facts();
+        let mut own = vec![
             vault.signed,
             vault.failed,
             vault.took,
@@ -614,7 +641,9 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
             vault.logins,
             vault.connections,
             vault.limited,
-        ]);
+        ];
+        own.extend_from_slice(&errand);
+        facts.tell(&own);
         moved |= vault.reach.wire.turn().map_err(said)?;
         if vault.reach.wire.net.current_lease().is_some() {
             let waiting = millis() < vault.login_at;
@@ -635,9 +664,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
                 }
                 _ => {}
             }
+            // Visitors first: an errand only when nobody asked for anything.
+            if logged_in && !moved {
+                errands.run(vault, facts.link());
+            }
         }
         if !moved {
-            vault.reach.wire.sleep(&keys, now().saturating_add(CEILING));
+            vault
+                .reach
+                .wire
+                .sleep(&links, now().saturating_add(CEILING));
         }
     }
 }

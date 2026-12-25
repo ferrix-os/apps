@@ -119,7 +119,15 @@ impl Session {
         now.checked_sub(self.issued).is_some_and(|age| age < FRESH)
     }
 
-    /// The vault's ECDSA P-384 signature over a SHA-384 `digest`, DER. `ask`
+    /// The `Authorization` of a request: the session key's signature over the
+    /// named headers.
+    pub(crate) fn authorize(&mut self, headers: &str, signed: &str) -> Result<Zeroizing<String>> {
+        let id = Zeroizing::new(format!("ST${}", *self.token));
+        authorization(&self.key, &mut self.random, &id, headers, signed)
+    }
+
+    /// The vault's ECDSA P-384 signature over a SHA-384 `digest`, DER, by the
+    /// key the settings call `key`. `ask`
     /// carries the request to the vault and brings its reply's body back.
     ///
     /// # Errors
@@ -128,13 +136,13 @@ impl Session {
     pub fn sign_digest(
         &mut self,
         settings: &Settings,
+        key: &str,
         now: u64,
         digest: &[u8; 48],
         ask: impl FnOnce(&[u8]) -> Result<Zeroizing<Vec<u8>>>,
     ) -> Result<Vec<u8>> {
         const PATH: &str = "/20180608/sign";
         let (host, _) = &settings.vault;
-        let key = &settings.key;
         let date = date(now)?;
         let body = format!(
             r#"{{"keyId":"{key}","message":"{}","messageType":"DIGEST","signingAlgorithm":"ECDSA_SHA_384"}}"#,
@@ -142,11 +150,7 @@ impl Session {
         );
         let hash = BASE64.encode(Sha256::digest(body.as_bytes()));
         let length = body.len();
-        let id = Zeroizing::new(format!("ST${}", *self.token));
-        let authorization = authorization(
-            &self.key,
-            &mut self.random,
-            &id,
+        let authorization = self.authorize(
             "date (request-target) host content-length content-type x-content-sha256",
             &format!(
                 "date: {date}\n(request-target): post {PATH}\nhost: {host}\ncontent-length: {length}\ncontent-type: application/json\nx-content-sha256: {hash}"
@@ -157,7 +161,7 @@ impl Session {
             *authorization
         ));
         let reply = ask(request.as_bytes())?;
-        if *value(&reply, "/keyId")? != *key {
+        if *value(&reply, "/keyId")? != key {
             return Err(Error::What("another key's signature"));
         }
         let signature = BASE64
@@ -234,7 +238,7 @@ fn tenancy(certificate: &[u8]) -> Result<&str> {
     core::str::from_utf8(id).map_err(|_| missing)
 }
 
-fn date(now: u64) -> Result<String> {
+pub(crate) fn date(now: u64) -> Result<String> {
     let date = ferrgate_http1::HttpDate::from_unix(now);
     String::from_utf8(date.as_bytes().to_vec()).map_err(what("no date"))
 }

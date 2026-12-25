@@ -3,8 +3,15 @@
 
 [ferrgate]
 version = 1
-# HTTP/2 before its phase is closed (docs/PHASES.md A3).
-preview = ["h2"]
+# Kept in the bucket (src/errands.rs), without whole addresses.
+log = { access = "json" }
+
+# For each visitor: a page takes about ten requests and one or two connections.
+# The vault signs 16 times a second, for everybody.
+[limits]
+requests = { per_second = 20, burst = 200 }
+handshakes = { per_second = 1, burst = 20 }
+tls = { sessions = 2000 }
 
 [[listener]]
 name = "http"
@@ -49,6 +56,12 @@ upstream = "127.0.0.1:9"
 [[router]]
 name = "figures"
 rule = { host = ["demo.ferrix-os.org"], path_prefix = "/metrics/" }
+service = "figures"
+
+# A certificate authority's question, which fg-status answers too, in clear.
+[[router]]
+name = "proof"
+rule = { host = ["demo.ferrix-os.org"], path_prefix = "/.well-known/acme-challenge/" }
 service = "figures"
 
 # How a browser hears of HTTP/3: from its second request on.
