@@ -18,9 +18,9 @@ use ferrgate_fgconf::toml::parse;
 
 /// The ports steered to ferrgate, until NS-6a's grant says them.
 pub const STEERED: [u16; 2] = [80, 443];
-/// The UDP ports steered to ferrgate where its configuration previews HTTP/3
-/// (PHASES.md A8), whose service then declares UDP 443; none otherwise.
-pub const PREVIEW_UDP: [u16; 1] = [443];
+/// The UDP ports a service with an `h3` listener declares. fg-net has no
+/// `quic` link in one without, and does not start on such a plan.
+pub const STEERED_UDP: [u16; 1] = [443];
 /// A unit's promise, bytes: its row's `limit_bytes`.
 pub const PROMISE: u64 = 33_554_432;
 /// The longest configuration read.
@@ -31,7 +31,7 @@ pub const MOST_BYTES: usize = 1_048_576;
 pub fn grants() -> Grants {
     Grants {
         steered: STEERED.to_vec(),
-        steered_udp: Vec::new(),
+        steered_udp: STEERED_UDP.to_vec(),
         promise: PROMISE,
     }
 }
@@ -57,10 +57,7 @@ pub(crate) fn read_for(bytes: &[u8], test_wire: bool) -> Result<Plan, Vec<String
     let text = core::str::from_utf8(text)
         .map_err(|_| vec![String::from("the configuration is not UTF-8")])?;
     let root = parse(text).map_err(|error| vec![format!("line {error}")])?;
-    let mut grant = grants();
-    if test_wire || ferrgate_fgconf::plan::previewed(&root).h3 {
-        grant.steered_udp.extend(PREVIEW_UDP);
-    }
+    let grant = grants();
     let result = if test_wire {
         let mut serving = ferrgate_fgconf::plan::SERVED;
         serving.h3 = true;
@@ -185,33 +182,27 @@ mod tests {
     }
 
     #[test]
-    fn private_udp_grant_does_not_change_the_deployment() {
+    fn the_h3_test_s_configuration_is_a_plan() {
         let config = include_str!("../../../tests/h3.fgconf.toml");
         let test = read_for(&padded(config), true).unwrap();
         assert_eq!(test.listeners.len(), 1);
         assert!(test.listeners[0].udp());
         assert_eq!(test.listeners[0].port, 443);
-        assert!(read_plan(&padded(config)).is_err());
+        assert!(read_plan(&padded(config)).is_ok());
         assert!(read_for(&padded(&config.replace(":443", ":8443")), true).is_err());
         let files = read_plan(&padded(HTTPS)).unwrap();
         assert_eq!(static_files(&test), static_files(&files));
     }
 
     #[test]
-    fn the_image_steers_no_udp_port_yet() {
+    fn an_h3_listener_is_on_udp_443_alone() {
         let quic = HTTPS.replacen("tls = true\n", "protocols = [\"h3\"]\n", 1);
-        let problems = read_plan(quic.as_bytes()).unwrap_err();
+        let plan = read_plan(quic.as_bytes()).unwrap();
+        assert!(plan.listeners.iter().any(|listener| listener.udp()));
+        let problems = read_plan(quic.replace(":443", ":8443").as_bytes()).unwrap_err();
         assert!(
             problems.iter().any(|problem| problem
-                .contains("port 443 is not one the image steers to ferrgate (UDP)")),
-            "{problems:?}"
-        );
-        // And, until QUIC is served, the gate says so too.
-        assert_eq!(
-            problems
-                .iter()
-                .any(|problem| problem.contains("`h3` is not served by this build yet")),
-            !ferrgate_fgconf::plan::SERVED.h3,
+                .contains("port 8443 is not one the image steers to ferrgate (UDP)")),
             "{problems:?}"
         );
     }
@@ -233,8 +224,8 @@ mod tests {
         };
         let plan = read_plan(preview("[\"h2\"]").as_bytes()).unwrap();
         assert!(plan.listeners.iter().any(|listener| listener.protocols.h2));
-        assert!(read_plan(preview("[\"h3\"]").as_bytes()).is_err());
-        assert!(read_plan(preview("[\"h4\"]").as_bytes()).is_err());
+        assert!(read_plan(preview("[\"h3\"]").as_bytes()).is_err(), "served");
+        assert!(read_plan(preview("[]").as_bytes()).is_err());
         let deployed = include_str!("../../../deploy/oci/ferrgate.fgconf.toml")
             .replace("@SITE@", &"0".repeat(64));
         let plan = read_plan(deployed.as_bytes()).unwrap();

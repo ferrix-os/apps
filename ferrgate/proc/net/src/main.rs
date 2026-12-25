@@ -332,7 +332,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         steered: ferrgate_unit::config::STEERED.to_vec(),
         // A plan with such a listener was read against the same grant.
         steered_udp: if udp {
-            ferrgate_unit::config::PREVIEW_UDP.to_vec()
+            ferrgate_unit::config::STEERED_UDP.to_vec()
         } else {
             Vec::new()
         },

@@ -193,6 +193,7 @@ mod tests {
         let mut conn: Option<(Box<Connection>, SocketAddrV4)> = None;
         let mut retries = 0;
         let start = Instant::now();
+        let clock = || start.elapsed().as_millis() as u64;
         while child.try_wait().unwrap().is_none() {
             assert!(start.elapsed() < Duration::from_secs(15));
             let mut buf = [0; 2048];
@@ -234,9 +235,9 @@ mod tests {
                 }
             }
             let (live, _) = conn.as_mut().unwrap();
-            let mut datagrams = live.receive(peer, packet, &site, date).unwrap();
+            let mut datagrams = live.receive(peer, &clock, packet, &site, date).unwrap();
             // A replay must not dispatch the exchange twice or advance TLS.
-            let repeated = live.receive(peer, packet, &site, date).unwrap();
+            let repeated = live.receive(peer, &clock, packet, &site, date).unwrap();
             assert!(repeated.is_empty());
             datagrams.extend(live.tick(start.elapsed().as_millis() as u64).unwrap());
             for d in datagrams {
@@ -247,7 +248,11 @@ mod tests {
             }
         }
         let (conn, _) = conn.unwrap();
-        assert_eq!(conn.repeated() > 0, lost.is_some());
+        // A busy peer may be probed on a clean wire; no loss is found there.
+        assert_eq!(conn.cuts() > 0, lost.is_some());
+        assert!(conn.repeated() > 0 || lost.is_none());
+        // The peer moves when it may, which a loss can put off past its end.
+        assert!(conn.updates() == 1 || lost.is_some());
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{:?}", output.status);
         assert!(retries > 0);

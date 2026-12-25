@@ -29,5 +29,5 @@ The figures at `/metrics/now.json` are counts each unit made itself, so a unit
 that restarts starts again at zero. `/metrics/history.json` has the whole
 uptime in at most 240 moments: when they are full, every second one goes.
 
-HTTP/2 and HTTP/3 are previews here (docs/CONFIG.md). HTTP/3 needs UDP 443 open
-in the cloud's network rules too.
+HTTP/2 is a preview here (docs/CONFIG.md). HTTP/3 needs UDP 443 open in the
+cloud's network rules too.

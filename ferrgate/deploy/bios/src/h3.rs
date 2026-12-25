@@ -156,12 +156,7 @@ impl H3 {
                 let old = conn.replies();
                 let failed = conn.failed_replies();
                 conn.access().enable();
-                let result = conn
-                    .receive(peer, body, &site, date)
-                    .and_then(|mut frames| {
-                        frames.extend(conn.tick(t)?);
-                        Ok(frames)
-                    });
+                let result = conn.receive(peer, &|| t, body, &site, date);
                 log.drain(2, conn.access());
                 self.replies += conn.replies().saturating_sub(old) as u64;
                 self.failed += conn.failed_replies().saturating_sub(failed);

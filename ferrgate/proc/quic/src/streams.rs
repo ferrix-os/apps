@@ -7,7 +7,11 @@ use ferrgate_http::{
 };
 use ferrgate_http1::HttpDate;
 use ferrgate_http3::{CriticalStreams, Event, Settings, UniStream, writer};
-use ferrgate_quic::{put, reassembly::Buffer};
+use ferrgate_quic::{
+    frames::{self, Frame},
+    put,
+    reassembly::Buffer,
+};
 
 struct Inbound {
     buffer: Buffer,
@@ -34,6 +38,9 @@ pub(super) struct Streams {
     inbound: BTreeMap<u64, Inbound>,
     critical: CriticalStreams,
     peer: Settings,
+    /// Streams with frames that wait to be sent: the peer's limit, and how
+    /// many wait.
+    writing: BTreeMap<u64, (u64, usize)>,
     pub credit: Credit,
 }
 
@@ -52,6 +59,9 @@ impl Streams {
         }))
     }
     pub fn increase(&mut self, id: u64, limit: u64) -> Result<(), Error> {
+        if let Some((known, _)) = self.writing.get_mut(&id) {
+            *known = (*known).max(limit);
+        }
         if self.is_finished(id) {
             return Ok(());
         }
@@ -76,11 +86,9 @@ impl Streams {
         fin: bool,
     ) -> Result<Vec<Vec<u8>>, Error> {
         let size = data.len() as u64;
-        if size > 65536 || size > limit || size > self.credit.total.saturating_sub(self.credit.sent)
-        {
+        if size > 65536 {
             return Err(Error::Limit);
         }
-        self.credit.sent += size;
         let mut frames = Vec::new();
         let mut offset = 0;
         for chunk in data.chunks(1024) {
@@ -93,7 +101,34 @@ impl Streams {
             frames.push(frame);
             offset = next;
         }
+        if !frames.is_empty() {
+            self.writing.insert(id, (limit, frames.len()));
+        }
         Ok(frames)
+    }
+
+    /// Whether the peer has room for `frame`, never sent before, and that
+    /// room taken. Only stream data needs any.
+    pub fn admit(&mut self, mut frame: &[u8]) -> bool {
+        let Ok(Frame::Stream {
+            id, offset, data, ..
+        }) = frames::next(&mut frame)
+        else {
+            return true;
+        };
+        let size = data.len() as u64;
+        let Some((limit, left)) = self.writing.get_mut(&id) else {
+            return true;
+        };
+        if offset + size > *limit || self.credit.sent + size > self.credit.total {
+            return false;
+        }
+        self.credit.sent += size;
+        *left -= 1;
+        if *left == 0 {
+            self.writing.remove(&id);
+        }
+        true
     }
     pub fn receive(
         &mut self,
@@ -226,5 +261,38 @@ impl Streams {
         self.inbound.remove(&id);
         self.requests.remove(&id);
         Ok(vec![self.finish(id, size)?])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_waits_for_the_peer_s_room_and_goes_on_as_it_grows() {
+        let mut streams = Streams {
+            credit: Credit {
+                total: 3000,
+                bidi: 1500,
+                ..Credit::default()
+            },
+            ..Streams::default()
+        };
+        let frames = streams.write(0, 1500, &[7; 2500], true).unwrap();
+        assert_eq!(frames.len(), 3);
+        // The stream's limit first, then the connection's.
+        assert!(streams.admit(&frames[0]));
+        assert!(!streams.admit(&frames[1]));
+        streams.increase(0, 4000).unwrap();
+        assert!(streams.admit(&frames[1]));
+        assert!(streams.admit(&frames[2]));
+        assert_eq!(streams.credit.sent, 2500);
+        assert!(streams.writing.is_empty());
+        let more = streams.write(4, 4000, &[7; 600], true).unwrap();
+        assert!(!streams.admit(&more[0]));
+        streams.credit.total = 3100;
+        assert!(streams.admit(&more[0]));
+        // Anything else needs no room.
+        assert!(streams.admit(&[0x1e]));
     }
 }

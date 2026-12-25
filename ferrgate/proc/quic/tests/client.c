@@ -75,6 +75,18 @@ int main(int argc, char **argv) {
     const unsigned char settings[] = {0,4,0};
     CHECK(SSL_write(control, settings, sizeof(settings)) == 3);
     request(conn, 0xd1);
+    /* The next packets are sealed with the next keys (RFC 9001, 6). It may
+     * take HANDSHAKE_DONE, on its way still, before the peer allows it. */
+    int moved = 0;
+    for (int i = 0; i < 300 && !moved; i++) {
+        CHECK(SSL_handle_events(conn) == 1);
+        moved = SSL_key_update(conn, SSL_KEY_UPDATE_REQUESTED) == 1;
+        if (!moved) {
+            ERR_clear_error();
+            usleep(10000);
+        }
+    }
+    CHECK(moved);
     request(conn, 0xd2);
     SSL_free(control);
     SSL_free(conn);

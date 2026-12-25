@@ -175,17 +175,21 @@ now carries GET and HEAD over QUIC v1 to an independent OpenSSL client. The priv
 The network process sets IPv4 DF and accepts UDP replies for recent peers on the
 same listener and lease. See VERIFICATION.md for the two tests.
 
-**2026-12-25.** `fg-quic` is a unit a service can have, as a preview (CONFIG.md): it takes the h3
-listener's limits, serves its own bundle, and asks `fg-status` for a figures route. Packets are
-kept until acknowledged and sent again after a timeout that doubles, six tries; an OpenSSL client
-gets its pages with every third datagram lost (`openssl_get_head_over_a_lossy_wire`). A reset or a
-stopped request ends that request alone, and a connection's number of requests has no end.
-`deploy/oci` runs it on UDP 443 through netd, named to browsers by Alt-Svc.
+**2026-12-25.** `fg-quic` is a unit a service can have, and `plan::SERVED.h3` is on. It takes the
+h3 listener's limits, serves its own bundle, and asks `fg-status` for a figures route. Loss
+recovery and congestion control are RFC 9002's (`proc/quic/src/flight.rs`): a measured round trip,
+loss by reordering and by time, probes that double and take turns, NewReno, and pacing. A made-up
+network tests them: a bottleneck is filled and not flooded, noise costs little more than what it
+drops, a wide path is paced. An OpenSSL client gets its pages with every third datagram lost, and
+moves to new 1-RTT keys on the way, which this follows (RFC 9001 §6). A reply waits for the peer's
+flow credit and goes on as it grows; a reset or stopped request ends that request alone; an error
+is told with CONNECTION_CLOSE. `deploy/oci` runs it on UDP 443 through netd, named to browsers by
+Alt-Svc.
 
-**Before closing A8**, implement congestion control and pacing, key updates, connection ID
-retirement and routing, a close that tells the peer, and resumption of writes as flow credit
-rises. It serves one static site and answers one request at a time. Integrate asynchronous file
-and proxy replies, and verify budgets under load. IPv6 and ECN remain open.
+**Open in A8:** it serves one static site and answers one request at a time, so asynchronous file
+and proxy replies are not integrated. A connection has one ID and stays on its address (D-20). It
+never starts a key update itself, and ends a connection after 2^20 packets. IPv6 and ECN remain
+open.
 
 ### Later, each a decision
 

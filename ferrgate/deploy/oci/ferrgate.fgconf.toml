@@ -3,8 +3,8 @@
 
 [ferrgate]
 version = 1
-# HTTP/2 and HTTP/3 before their phases are closed (docs/PHASES.md A3, A8).
-preview = ["h2", "h3"]
+# HTTP/2 before its phase is closed (docs/PHASES.md A3).
+preview = ["h2"]
 
 [[listener]]
 name = "http"

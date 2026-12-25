@@ -27,6 +27,8 @@ pub enum Frame<'a> {
     Ack {
         /// Highest acknowledged packet number.
         largest: u64,
+        /// How long the peer waited, in units it set.
+        delay: u64,
         /// Every range.
         ranges: Ranges<'a>,
     },
@@ -240,7 +242,7 @@ fn check_end(offset: u64, data: &[u8]) -> Result<(), Error> {
 
 fn ack<'a>(input: &mut &'a [u8], ecn: bool) -> Result<Frame<'a>, Error> {
     let largest = integer(input)?;
-    integer(input)?; // Delay.
+    let delay = integer(input)?;
     let additional = integer(input)?;
     if additional >= 64 {
         return Err(Error::AckLimit);
@@ -268,6 +270,7 @@ fn ack<'a>(input: &mut &'a [u8], ecn: bool) -> Result<Frame<'a>, Error> {
     }
     Ok(Frame::Ack {
         largest,
+        delay,
         ranges: Ranges {
             largest,
             additional,
@@ -320,6 +323,7 @@ mod tests {
                 &[2, 5, 0, 1, 1, 0, 2],
                 Frame::Ack {
                     largest: 5,
+                    delay: 0,
                     ranges: Ranges {
                         largest: 5,
                         additional: 1,
@@ -331,6 +335,7 @@ mod tests {
                 &[3, 5, 0, 0, 5, 1, 2, 3],
                 Frame::Ack {
                     largest: 5,
+                    delay: 0,
                     ranges: Ranges {
                         largest: 5,
                         additional: 0,

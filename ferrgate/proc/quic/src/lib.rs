@@ -1,11 +1,12 @@
 //! Bounded QUIC v1 and HTTP/3 datagram engine for direct file responses.
 //! The caller owns UDP, time, admission, the site generation and timers.
-//! A packet nobody acknowledged is sent again, as its frames in a new packet,
-//! after a timeout that doubles ([`Connection::tick`]). There is no congestion
-//! control: what one connection may have in flight is bounded instead.
+//! What is sent waits for the path's and the peer's room, and goes again when
+//! it is lost (`flight.rs`, RFC 9002); the caller keeps time by
+//! [`Connection::due`] and [`Connection::tick`].
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod flight;
 #[cfg(test)]
 mod interop;
 mod packet;
@@ -23,6 +24,7 @@ use ferrgate_quic::{
     frames::{self, Frame},
     put,
 };
+use flight::{Failure, Flight};
 use packet::Space;
 use rustls::{
     CipherSuite, Side, SupportedCipherSuite,
@@ -74,24 +76,18 @@ pub struct Connection {
     ready: bool,
     streams: Streams,
     outgoing: Vec<Vec<u8>>,
-    unacknowledged: Vec<Sent>,
-    repeated: u64,
+    flight: Flight,
+    now: u64,
 }
 
-/// A packet's frames, kept until the peer has them.
-struct Sent {
-    level: Level,
-    number: u64,
-    frame: Vec<u8>,
-    /// When it goes again, once the caller has said the time.
-    due: Option<u64>,
-    tries: u32,
+impl From<Failure> for Error {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Gone => Self::Closed,
+            Failure::Full => Self::Limit,
+        }
+    }
 }
-
-/// How long the first acknowledgement may take, milliseconds; each try
-/// doubles it. A connection ends at the last one unanswered.
-const PATIENCE: u64 = 300;
-const TRIES: u32 = 6;
 
 /// Address validation result.
 pub enum Admission {
@@ -158,8 +154,8 @@ impl Listener {
             ready: false,
             streams: Streams::default(),
             outgoing: Vec::new(),
-            unacknowledged: Vec::new(),
-            repeated: 0,
+            flight: Flight::default(),
+            now,
         })))
     }
 }
@@ -188,82 +184,100 @@ impl Connection {
             Level::Application => &mut self.app,
         }
     }
+    /// Send `frame` when there is room. An acknowledgement goes at once: it
+    /// is never acknowledged itself, and is no load.
     fn send(&mut self, level: Level, frame: Vec<u8>) -> Result<(), Error> {
-        if self.outgoing.len() >= 128 || self.unacknowledged.len() >= 256 {
-            return Err(Error::Limit);
+        if frame.first() == Some(&2) {
+            if self.outgoing.len() >= 640 {
+                return Err(Error::Limit);
+            }
+            let (_, datagram) = self.seal(level, frame)?;
+            self.outgoing.push(datagram);
+            return Ok(());
         }
+        Ok(self.flight.push(level, frame)?)
+    }
+
+    /// `frame` in a packet of `level`, and that packet's number.
+    fn seal(&mut self, level: Level, frame: Vec<u8>) -> Result<(u64, Vec<u8>), Error> {
         let space = match level {
             Level::Initial => &mut self.initial,
             Level::Handshake => &mut self.handshake,
             Level::Application => &mut self.app,
         };
-        // An acknowledgement alone is never acknowledged.
-        if frame.first() != Some(&2) {
-            self.unacknowledged.push(Sent {
-                level,
-                number: space.sent,
-                frame: frame.clone(),
-                due: None,
-                tries: 0,
-            });
-        }
-        self.outgoing
-            .push(space.seal(level, &self.client, &self.local, frame)?);
-        Ok(())
+        let number = space.sent;
+        Ok((number, space.seal(level, &self.client, &self.local, frame)?))
     }
 
-    /// Give the packets sent since the last call their time, and return the
-    /// datagrams to send again. Call it after [`Self::receive`]'s datagrams
-    /// went out, and at [`Self::due`].
+    /// Seal what may go now, and give out every datagram ready.
+    fn flush(&mut self) -> Result<Vec<Vec<u8>>, Error> {
+        while let Some(next) = self
+            .flight
+            .take(self.now, |frame| self.streams.admit(frame))
+        {
+            let (number, datagram) = self.seal(next.level, next.frame.clone())?;
+            self.flight.went(self.now, next, number, datagram.len());
+            self.outgoing.push(datagram);
+        }
+        Ok(core::mem::take(&mut self.outgoing))
+    }
+
+    /// What time brings: call it at [`Self::due`] and send the datagrams.
     ///
     /// # Errors
     ///
     /// The peer is gone: it acknowledged nothing through every try.
     pub fn tick(&mut self, now: u64) -> Result<Vec<Vec<u8>>, Error> {
-        let mut again = Vec::new();
-        let mut waiting = Vec::new();
-        for mut sent in core::mem::take(&mut self.unacknowledged) {
-            let space = match sent.level {
-                Level::Initial => &mut self.initial,
-                Level::Handshake => &mut self.handshake,
-                Level::Application => &mut self.app,
-            };
-            // A level whose keys are gone is settled.
-            if space.keys.is_none() {
-                continue;
-            }
-            if sent.due.is_some_and(|due| due <= now) {
-                sent.tries += 1;
-                if sent.tries >= TRIES {
-                    return Err(Error::Closed);
-                }
-                sent.number = space.sent;
-                again.push(space.seal(
-                    sent.level,
-                    &self.client,
-                    &self.local,
-                    sent.frame.clone(),
-                )?);
-                sent.due = None;
-                self.repeated += 1;
-            }
-            let _ = sent.due.get_or_insert(now + (PATIENCE << sent.tries));
-            waiting.push(sent);
-        }
-        self.unacknowledged = waiting;
-        Ok(again)
+        self.now = now;
+        self.flight.tick(now)?;
+        self.flush()
     }
 
-    /// When [`Self::tick`] has something to send again.
+    /// When [`Self::tick`] has something to send, or to give up.
     #[must_use]
     pub fn due(&self) -> Option<u64> {
-        self.unacknowledged.iter().filter_map(|sent| sent.due).min()
+        self.flight.due()
     }
 
-    /// How many packets went more than once.
+    /// How many packets carried what another had before.
     #[must_use]
     pub const fn repeated(&self) -> u64 {
-        self.repeated
+        self.flight.repeated
+    }
+
+    /// How often congestion cut the window.
+    #[must_use]
+    pub const fn cuts(&self) -> u64 {
+        self.flight.cuts
+    }
+
+    /// How often the peer moved to new 1-RTT keys.
+    #[must_use]
+    pub const fn updates(&self) -> u64 {
+        self.app.updates
+    }
+
+    /// The datagram that tells the peer this connection is over, after an
+    /// error of [`Self::receive`]'s; none for a peer that closed it.
+    pub fn farewell(&mut self) -> Option<Vec<u8>> {
+        let level = if self.ready {
+            Level::Application
+        } else if self.handshake.keys.is_some() {
+            Level::Handshake
+        } else {
+            Level::Initial
+        };
+        // CONNECTION_CLOSE, PROTOCOL_VIOLATION, no frame's type, no reason.
+        self.seal(level, vec![0x1c, 0x0a, 0, 0])
+            .ok()
+            .map(|(_, datagram)| datagram)
+    }
+
+    /// `level` is over: its keys go, and what was on its way with them.
+    fn retire(&mut self, level: Level) {
+        if self.space(level).keys.take().is_some() {
+            self.flight.forget(level);
+        }
     }
     fn crypto(
         &mut self,
@@ -305,8 +319,8 @@ impl Connection {
                     self.handshake.keys = Some(keys);
                     self.writing = Level::Handshake;
                 }
-                Some(KeyChange::OneRtt { keys, .. }) => {
-                    self.app.keys = Some(keys);
+                Some(KeyChange::OneRtt { keys, next }) => {
+                    self.app.ready(keys, next);
                     self.writing = Level::Application;
                 }
                 None => break,
@@ -325,6 +339,7 @@ impl Connection {
                     .ok_or(Error::Parameter)?,
                 &self.client,
             )?;
+            self.flight.ack_delay = self.streams.credit.longest_delay;
             self.ready = true;
             self.send(Level::Application, vec![0x1e])?;
             for frame in self.streams.control()? {
@@ -333,11 +348,14 @@ impl Connection {
         }
         Ok(())
     }
-    /// Process one datagram. Supply the same immutable direct site, with an
+    /// Process one datagram and return those to send. `clock` tells monotonic
+    /// milliseconds: a handshake's signature takes time, which is not the
+    /// path's. Supply the same immutable direct site, with an
     /// updated Date, for the entire lifetime of this connection.
     pub fn receive(
         &mut self,
         peer: SocketAddrV4,
+        clock: &dyn Fn() -> u64,
         mut input: &[u8],
         site: &Site<'_>,
         date: HttpDate,
@@ -348,6 +366,7 @@ impl Connection {
         if !site.tls || !site.routes.is_empty() {
             return Err(Error::Http);
         }
+        self.now = clock();
         let size = input.len();
         while !input.is_empty() {
             let Ok(p) = Packet::parse(&mut input) else {
@@ -375,13 +394,14 @@ impl Connection {
                 self.send(level, frame)?;
             }
             if level == Level::Handshake {
-                self.initial.keys = None
+                self.retire(Level::Initial);
             }
             if self.ready {
-                self.handshake.keys = None
+                self.retire(Level::Handshake);
             }
         }
-        Ok(core::mem::take(&mut self.outgoing))
+        self.now = clock();
+        self.flush()
     }
     fn process(
         &mut self,
@@ -403,9 +423,21 @@ impl Connection {
                 Frame::Ack { largest, .. } if largest >= self.space(level).sent => {
                     return Err(Error::Framing);
                 }
-                Frame::Ack { ranges, .. } => self
-                    .unacknowledged
-                    .retain(|sent| sent.level != level || !ranges.holds(sent.number)),
+                Frame::Ack {
+                    largest,
+                    delay,
+                    ranges,
+                } => {
+                    let delay = if level == Level::Application {
+                        delay.saturating_mul(1 << self.streams.credit.exponent) / 1000
+                    } else {
+                        0
+                    };
+                    self.flight
+                        .acknowledged(self.now, level, largest, delay, |number| {
+                            ranges.holds(number)
+                        });
+                }
                 Frame::Crypto { offset, data } => self.crypto(level, offset, data, site)?,
                 Frame::Stream {
                     id,

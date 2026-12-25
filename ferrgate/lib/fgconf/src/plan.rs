@@ -73,15 +73,15 @@ impl Protocols {
 }
 
 /// What this build serves: a plan naming anything else is refused, since no
-/// process would answer it (`docs/PHASES.md` A3 brings HTTP/2, A8 QUIC and
-/// HTTP/3). Each line is the switch for its protocol.
+/// process would answer it (`docs/PHASES.md` A3 brings HTTP/2; `h3` also
+/// needs `fg-quic` and a UDP port in the service). Each line is the switch for its protocol.
 pub const SERVED: Protocols = Protocols {
     http1: true,
     h2: false,
-    h3: false,
+    h3: true,
 };
 
-/// The protocols `[ferrgate] preview` names: those this build speaks but does
+/// The protocols `[ferrgate] preview` names, `h2` alone now: those this build speaks but does
 /// not count as served, each because a step of its phase is open
 /// (`docs/PHASES.md`). An operator turns one on for a plan by name; a
 /// configuration that says nothing gets [`SERVED`] alone.
@@ -104,7 +104,6 @@ pub fn previewed(root: &Table) -> Protocols {
         for name in names {
             match &name.value {
                 Value::String(name) if name == "h2" => preview.h2 = true,
-                Value::String(name) if name == "h3" => preview.h3 = true,
                 _ => {}
             }
         }
@@ -724,10 +723,10 @@ pub fn read_serving(
             reading.keys(head, "[ferrgate]", &["version", "preview"]);
             if let Some(item) = head.get("preview") {
                 for name in reading.strings(head, "[ferrgate]", "preview") {
-                    if name != "h2" && name != "h3" {
+                    if name != "h2" {
                         reading.problem(
                             item.line,
-                            format!("[ferrgate]: `preview` names h2 and h3, not `{name}`"),
+                            format!("[ferrgate]: `preview` names h2, not `{name}`"),
                         );
                     }
                 }
@@ -740,7 +739,7 @@ pub fn read_serving(
     let served = Protocols {
         http1: served.http1,
         h2: served.h2 || preview.h2,
-        h3: served.h3 || preview.h3,
+        h3: served.h3,
     };
     let listeners = read_listeners(root, grants, served, &mut reading);
     let limits = read_limits(root, &mut reading);

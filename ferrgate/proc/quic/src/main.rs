@@ -369,10 +369,10 @@ impl Peers {
             .min()
     }
 
-    /// The datagrams to send again at `at`; the silent and the gone let go.
+    /// The datagrams to send at `at`; the silent and the gone let go.
     fn tick(&mut self, at: u64) -> Vec<(SocketAddrV4, Vec<Vec<u8>>)> {
         let mut again = Vec::new();
-        let mut lost = 0;
+        let (mut lost, mut repeated) = (0, 0);
         self.map.retain(|peer, (expiry, conn)| {
             if *expiry <= at {
                 return false;
@@ -380,8 +380,10 @@ impl Peers {
             if conn.due().is_none_or(|due| due > at) {
                 return true;
             }
+            let before = conn.repeated();
             match conn.tick(at) {
                 Ok(frames) => {
+                    repeated += conn.repeated().saturating_sub(before);
                     again.push((*peer, frames));
                     true
                 }
@@ -391,11 +393,10 @@ impl Peers {
                 }
             }
         });
+        self.count(5, repeated);
         self.count(6, lost);
         for (_, frames) in &again {
-            let frames = u64::try_from(frames.len()).unwrap_or(0);
-            self.count(1, frames);
-            self.count(5, frames);
+            self.count(1, u64::try_from(frames.len()).unwrap_or(0));
         }
         again
     }
@@ -431,11 +432,9 @@ impl Peers {
         };
         let date = wall_seconds().map_or(HttpDate::NO_CLOCK, HttpDate::from_unix);
         let (replies, failed) = (conn.replies(), conn.failed_replies());
-        let result = conn.receive(peer, body, site, date).and_then(|mut frames| {
-            // Its answer took time: a signature, or the figures.
-            frames.extend(conn.tick(now() / 1_000_000)?);
-            Ok(frames)
-        });
+        let repeated = conn.repeated();
+        let result = conn.receive(peer, &|| now() / 1_000_000, body, site, date);
+        self.count(5, conn.repeated().saturating_sub(repeated));
         let bad = conn.failed_replies().saturating_sub(failed);
         let all = u64::try_from(conn.replies().saturating_sub(replies)).unwrap_or(0);
         self.count(3, all.saturating_sub(bad));
@@ -454,6 +453,7 @@ impl Peers {
             }
             Err(ferrgate_quic_unit::Error::Closed) => Vec::new(),
             Err(error) => {
+                let farewell: Vec<Vec<u8>> = conn.farewell().into_iter().collect();
                 self.count(6, 1);
                 if self
                     .counts
@@ -462,7 +462,7 @@ impl Peers {
                 {
                     ferrix_rt::notice!("fg-quic: connection ended {error:?}");
                 }
-                Vec::new()
+                farewell
             }
         }
     }

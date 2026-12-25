@@ -34,12 +34,29 @@ pub(super) fn server(original: &[u8], retry: &[u8], local: &[u8]) -> Result<Vec<
     Ok(out)
 }
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub(super) struct Credit {
     pub total: u64,
     pub bidi: u64,
     pub uni: u64,
     pub sent: u64,
+    /// The peer's acknowledgement delays: their unit, as a power of two of
+    /// microseconds, and the longest, milliseconds.
+    pub exponent: u32,
+    pub longest_delay: u64,
+}
+
+impl Default for Credit {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            bidi: 0,
+            uni: 0,
+            sent: 0,
+            exponent: 3,
+            longest_delay: 25,
+        }
+    }
 }
 
 impl Credit {
@@ -70,7 +87,9 @@ impl Credit {
                         8 | 9 if n > 1 << 60 => return Err(Error::Parameter),
                         9 => uni_count = n,
                         10 if n > 20 => return Err(Error::Parameter),
+                        10 => c.exponent = n as u32,
                         11 if n >= 1 << 14 => return Err(Error::Parameter),
+                        11 => c.longest_delay = n,
                         14 if n < 2 => return Err(Error::Parameter),
                         _ => (),
                     }
