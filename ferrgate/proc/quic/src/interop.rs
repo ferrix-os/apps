@@ -204,12 +204,12 @@ mod tests {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
-                    if let Some((conn, peer)) = &mut conn {
-                        for d in conn.tick(start.elapsed().as_millis() as u64).unwrap() {
-                            if arrives() {
-                                socket.send_to(&d, *peer).unwrap();
-                            }
-                        }
+                    let Some((conn, peer)) = &mut conn else {
+                        continue;
+                    };
+                    let again = conn.tick(start.elapsed().as_millis() as u64).unwrap();
+                    for d in again.iter().filter(|_| arrives()) {
+                        socket.send_to(d, *peer).unwrap();
                     }
                     continue;
                 }

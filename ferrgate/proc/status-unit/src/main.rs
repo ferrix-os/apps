@@ -78,13 +78,10 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
         if let Some(direct) = &direct {
             while let Some((length, _)) = read(direct, &mut message)? {
                 let said = message.get(..length).unwrap_or(&[]);
-                if let Some(facts) = decode_facts(said) {
-                    if let Some(quic) = units.iter_mut().find(|unit| unit.name == "quic") {
-                        quic.facts = facts;
-                        quic.at = millis;
-                    }
-                } else if questions.len() < 16 {
-                    questions.push(said.to_vec());
+                match decode_facts(said) {
+                    Some(facts) => hear(&mut units, "quic", &facts, millis),
+                    None if questions.len() < 16 => questions.push(said.to_vec()),
+                    None => {}
                 }
             }
         }
@@ -137,6 +134,14 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
             .chain(&links)
             .collect();
         bell.wait(&ends, now().saturating_add(CEILING));
+    }
+}
+
+/// The unit `name` said `facts` at `millis`.
+fn hear(units: &mut [Heard], name: &str, facts: &[u64], millis: u64) {
+    for unit in units.iter_mut().filter(|unit| unit.name == name) {
+        unit.facts = facts.to_vec();
+        unit.at = millis;
     }
 }
 

@@ -215,10 +215,9 @@ fn log(child: &mut Child<TlsStage>, said: &mut u64, settled: &mut [u64; 4]) {
         );
     }
     for (connection, why) in stage.refused.drain(..) {
-        let text = alloc::format!("{why}");
-        if text.contains("NoKxGroupsInCommon") {
+        if why.contains("NoKxGroupsInCommon") {
             *classical = classical.saturating_add(1);
-        } else if text.contains("key holder") {
+        } else if why.contains("key holder") {
             *unsigned = unsigned.saturating_add(1);
         }
         *said = said.wrapping_add(1);
