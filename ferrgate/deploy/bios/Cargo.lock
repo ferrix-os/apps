@@ -418,7 +418,9 @@ version = "0.1.0"
 name = "ferrgate-quic-unit"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-bundle",
  "ferrgate-crypto",
+ "ferrgate-fgconf",
  "ferrgate-files",
  "ferrgate-heap",
  "ferrgate-http",
@@ -495,6 +497,7 @@ dependencies = [
 name = "ferrgate-unit"
 version = "0.1.0"
 dependencies = [
+ "ferrgate-bundle",
  "ferrgate-fgconf",
  "ferrgate-proto",
  "ferrgate-ring",

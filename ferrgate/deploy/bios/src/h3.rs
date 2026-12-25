@@ -17,6 +17,8 @@ pub struct H3 {
     reader: Reader,
     writer: Writer,
     buffer: Box<[u8; MOST_PAYLOAD]>,
+    /// The listener's place in fg-net's plan, once a datagram named it.
+    place: u32,
     pub received: u64,
     pub sent: u64,
     pub errors: u64,
@@ -42,6 +44,7 @@ impl H3 {
                 .into_boxed_slice()
                 .try_into()
                 .map_err(|_| 35)?,
+            place: 0,
             received: 0,
             sent: 0,
             errors: 0,
@@ -51,7 +54,10 @@ impl H3 {
         })
     }
     pub fn deadline(&self) -> Option<u64> {
-        self.peers.values().map(|(expiry, _)| *expiry).min()
+        self.peers
+            .values()
+            .map(|(expiry, conn)| conn.due().map_or(*expiry, |due| due.min(*expiry)))
+            .min()
     }
     pub fn step(
         &mut self,
@@ -62,7 +68,16 @@ impl H3 {
         report: &super::Wire,
         log: &mut super::logging::Log,
     ) -> Result<bool, i32> {
-        self.peers.retain(|_, (expiry, _)| *expiry > t);
+        // What nobody acknowledged goes again; a peer that is gone is let go.
+        let mut again = Vec::new();
+        self.peers.retain(|peer, (expiry, conn)| {
+            *expiry > t
+                && (conn.due().is_none_or(|due| due > t)
+                    || conn
+                        .tick(t)
+                        .map(|frames| again.push((*peer, frames)))
+                        .is_ok())
+        });
         let site = Site {
             routes: &[],
             tls: true,
@@ -75,6 +90,24 @@ impl H3 {
             ..*site
         };
         let mut ring = Bytes(&mut self.memory);
+        for (peer, frames) in again {
+            let endpoint = Endpoint::V4 {
+                address: peer.ip().octets(),
+                port: peer.port(),
+            };
+            for frame in frames {
+                if !self
+                    .writer
+                    .send_datagram(&mut ring, self.place, &endpoint, &frame)
+                    .map_err(|_| 38)?
+                {
+                    break;
+                }
+                net.from_quic(&mut self.reader, &mut ring, &mut self.buffer, t)
+                    .map_err(|_| 39)?;
+                self.sent += 1;
+            }
+        }
         for _ in 0..12 {
             if !net
                 .to_quic(&mut self.writer, &mut ring, &mut self.buffer, t)
@@ -97,6 +130,7 @@ impl H3 {
             };
             let peer = SocketAddrV4::new(address.into(), port);
             self.received += 1;
+            self.place = record.connection;
             let mut frames = Vec::new();
             let conn = if let Some((expiry, c)) = self.peers.remove(&peer) {
                 Some((expiry, c))
@@ -122,7 +156,12 @@ impl H3 {
                 let old = conn.replies();
                 let failed = conn.failed_replies();
                 conn.access().enable();
-                let result = conn.receive(peer, body, &site, date);
+                let result = conn
+                    .receive(peer, body, &site, date)
+                    .and_then(|mut frames| {
+                        frames.extend(conn.tick(t)?);
+                        Ok(frames)
+                    });
                 log.drain(2, conn.access());
                 self.replies += conn.replies().saturating_sub(old) as u64;
                 self.failed += conn.failed_replies().saturating_sub(failed);
