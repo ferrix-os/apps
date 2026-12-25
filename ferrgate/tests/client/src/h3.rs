@@ -271,7 +271,7 @@ impl Peer {
             }
             match change {
                 Some(KeyChange::Handshake { keys }) => self.handshake.keys = Some(keys),
-                Some(KeyChange::OneRtt { keys, .. }) => self.app.keys = Some(keys),
+                Some(KeyChange::OneRtt { keys, next }) => self.app.ready(keys, next),
                 None => break,
             }
         }
