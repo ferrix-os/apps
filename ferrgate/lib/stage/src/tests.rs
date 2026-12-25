@@ -246,3 +246,26 @@ fn a_corrupt_ring_gives_its_side_up() {
     let _ = world.turn(&mut child);
     assert_eq!(child.sides_dead(), (true, false));
 }
+
+#[test]
+fn a_record_that_overtakes_its_announcement_waits_a_turn() {
+    let (mut world, mut child) = world();
+    assert!(world.network_sends(7, Kind::Data, b"early"));
+    let rings = Rings {
+        network_in: Bytes(&mut world.network_in),
+        network_out: Bytes(&mut world.network_out),
+        application_in: Bytes(&mut world.application_in),
+        application_out: Bytes(&mut world.application_out),
+    };
+    child.look(&rings);
+    // Between the look and the turn, as another process does.
+    assert!(world.network_sends(8, Kind::Data, b"late"));
+    world.turn(&mut child);
+    let taken = |world: &mut World| -> Vec<u32> {
+        let records = world.at_application();
+        records.iter().map(|(got, _)| got.connection).collect()
+    };
+    assert_eq!(taken(&mut world), [7]);
+    world.turn(&mut child);
+    assert_eq!(taken(&mut world), [8]);
+}

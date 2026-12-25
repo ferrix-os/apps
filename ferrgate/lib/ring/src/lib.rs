@@ -657,6 +657,38 @@ impl Reader {
         Ok(self.capacity.saturating_sub(used) < SLACK)
     }
 
+    /// How far the ring is written now, for [`Self::receive_until`].
+    ///
+    /// A writer says on another channel what a record is about before it writes
+    /// the record. Who reads that channel empty and then the ring can still meet
+    /// a record whose message came in between. So: look here first, then read
+    /// the channel, then the ring up to here.
+    ///
+    /// # Errors
+    ///
+    /// [`Corrupt::Index`] for a writer's index that cannot be.
+    pub fn written<M: Memory>(&self, memory: &M) -> Result<u64, Corrupt> {
+        self.peer(memory)
+    }
+
+    /// [`Self::receive`], for the records written when [`Self::written`] said
+    /// `until`, and no later one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::receive`]'s.
+    pub fn receive_until<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        buffer: &mut [u8; MOST_PAYLOAD],
+        until: u64,
+    ) -> Result<Option<Received>, Corrupt> {
+        if self.read >= until {
+            return Ok(None);
+        }
+        self.receive(memory, buffer)
+    }
+
     /// Read the next record into `buffer` ([`MOST_PAYLOAD`] bytes is always
     /// enough), or `None` when there is none.
     ///

@@ -259,6 +259,8 @@ pub struct Child<S: Stage> {
     life: Life,
     /// Records the last read took.
     taken: usize,
+    /// How far each ring was written at the last [`Child::look`].
+    seen: [u64; 2],
     /// Whether the last read took records from a ring that was full.
     freed: bool,
 }
@@ -272,6 +274,7 @@ impl<S: Stage> Child<S> {
             application,
             life: Life::Starting,
             taken: 0,
+            seen: [u64::MAX; 2],
             freed: false,
         }
     }
@@ -389,6 +392,17 @@ impl<S: Stage> Child<S> {
         out
     }
 
+    /// Before the control messages are read: what is in the rings now is all
+    /// the next [`Child::read`] takes, since a record written later may be of a
+    /// connection whose `Accepted` is not read yet.
+    pub fn look<M: Memory>(&mut self, rings: &Rings<M>) {
+        let written = |side: &Side, memory: &M| side.incoming.written(memory).unwrap_or(u64::MAX);
+        self.seen = [
+            written(&self.network, &rings.network_in),
+            written(&self.application, &rings.application_in),
+        ];
+    }
+
     /// The first half of [`Child::turn`]: read and queue, write nothing to
     /// the rings. A process sends the control messages this answers (an
     /// `Opened` above all) before it calls [`Child::flush`], so the peer
@@ -397,6 +411,7 @@ impl<S: Stage> Child<S> {
         let mut out = Out::default();
         let mut buffer = [0_u8; MOST_PAYLOAD];
         self.taken = 0;
+        let [seen_network, seen_application] = core::mem::replace(&mut self.seen, [u64::MAX; 2]);
         let network_pressed = self
             .network
             .incoming
@@ -411,11 +426,11 @@ impl<S: Stage> Child<S> {
             if self.network.dead {
                 break;
             }
-            match self
-                .network
-                .incoming
-                .receive(&mut rings.network_in, &mut buffer)
-            {
+            match self.network.incoming.receive_until(
+                &mut rings.network_in,
+                &mut buffer,
+                seen_network,
+            ) {
                 Ok(Some(received)) => {
                     let record = Record {
                         connection: received.connection,
@@ -433,11 +448,11 @@ impl<S: Stage> Child<S> {
             if self.application.dead {
                 break;
             }
-            match self
-                .application
-                .incoming
-                .receive(&mut rings.application_in, &mut buffer)
-            {
+            match self.application.incoming.receive_until(
+                &mut rings.application_in,
+                &mut buffer,
+                seen_application,
+            ) {
                 Ok(Some(received)) => {
                     let record = Record {
                         connection: received.connection,
