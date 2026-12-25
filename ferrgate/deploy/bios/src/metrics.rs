@@ -10,6 +10,8 @@ pub struct Public<'a> {
     pub counters: Counters,
     pub challenge: Challenge,
     pub activation: Activation,
+    /// Samples served, part of each sample's entity tag.
+    pub samples: core::cell::Cell<u64>,
 }
 
 // IPC carries public inputs and proofs only. Never accept a short/error reply as a tag.
@@ -72,11 +74,17 @@ impl Files for Public<'_> {
         } else {
             ("application/json", body.into_bytes())
         };
-        let mut hash = [0; 16];
-        hash.copy_from_slice(&digest(&contents)[..16]);
+        // Live numbers never repeat, so the tag only has to be new each time. Hashing the
+        // page cost a slow processor an eighth of the request.
+        let count = self.samples.get().wrapping_add(1);
+        self.samples.set(count);
+        let mut tag = [0; 16];
+        let (time, serial) = tag.split_at_mut(8);
+        time.copy_from_slice(&super::now().to_le_bytes());
+        serial.copy_from_slice(&count.to_le_bytes());
         Fetched::Found {
             content_type: content_type.into(),
-            etag: quoted_etag(&hash),
+            etag: quoted_etag(&tag),
             contents,
         }
     }

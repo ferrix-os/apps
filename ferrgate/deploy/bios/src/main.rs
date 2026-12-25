@@ -3,11 +3,13 @@
 #![no_main]
 #![forbid(unsafe_code)]
 extern crate alloc;
+mod clock;
 mod counters;
 mod h3;
 mod logging;
 mod metrics;
 mod uplink;
+mod wire;
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use ferrgate_bundle::Bundle;
 use ferrgate_heap as _;
@@ -56,21 +58,22 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
+static CLOCK: clock::Clock = clock::Clock::new();
 fn now() -> u64 {
-    lift_calls::clock_read(Kernel, 0).unwrap_or_default()
+    CLOCK.now()
 }
 fn idle(link: &Wire, ns: u64) {
     let _ = link.wait_one(Signals::READABLE, Deadline::At(now().saturating_add(ns)));
 }
 
 fn main(boot: Bootstrap) -> i32 {
-    match boot.and_then(|link| run(&link).err()) {
+    match boot.and_then(|link| run(link).err()) {
         Some(error) => error,
         None => 1,
     }
 }
 
-fn run(link: &Wire) -> Result<(), i32> {
+fn run(link: Wire) -> Result<(), i32> {
     let mut secret = [0; 8];
     let mut handles = [Handle::INVALID];
     let msg = link.read(&mut secret, &mut handles).map_err(|_| 11)?;
@@ -104,9 +107,10 @@ fn run(link: &Wire) -> Result<(), i32> {
     };
     let mut config = None;
     let mut quic: Option<h3::H3> = None;
-    idle(link, 5_000_000_000);
+    idle(&link, 5_000_000_000);
+    let mut wire = wire::Link::new(link);
     let mut mac = [0; 6];
-    if link.read(&mut mac, &mut []).map_err(|_| 14)?.bytes != 6 {
+    if wire.channel.read(&mut mac, &mut []).map_err(|_| 14)?.bytes != 6 {
         return Err(15);
     }
     let plan = Plan {
@@ -156,6 +160,7 @@ fn run(link: &Wire) -> Result<(), i32> {
         counters: Default::default(),
         challenge: Default::default(),
         activation,
+        samples: Default::default(),
     };
     if active {
         config = Some(configure(Arc::clone(&public.activation.keys))?);
@@ -221,29 +226,36 @@ fn run(link: &Wire) -> Result<(), i32> {
     // One outstanding one-shot registration per channel. If the port
     // cannot be created or armed, preserve the bounded link-only wait.
     let mut events = ferrix_rt::native::port::create(Kernel).ok();
-    let mut packet_armed = false;
     let mut report_armed = false;
     let mut report_retry = 0;
     let mut sample_check = 0;
+    let mut date = HttpDate::from_unix(0);
+    let mut date_until = 0;
     loop {
         let t = now() / 1_000_000;
         let mut received = 0;
-        while received < 32 {
-            match link.read(packets.buffer(), &mut []) {
-                Ok(data) if data.bytes == 8 => {
-                    public.counters.driver_drops = packets.counter();
+        // While the registration stands, the port has not said that anything came.
+        while received < 32 && !wire.quiet() {
+            match wire.receive(&mut packets)? {
+                wire::Received::Dropped(drops) => {
+                    public.counters.driver_drops = drops;
                     received += 1;
                 }
-                Ok(data) if packets.decode(data.bytes) => {
-                    received += packets.count();
+                wire::Received::Frames => {
+                    let count = packets.count();
+                    received += count;
                     while let Some(frame) = packets.take_frame() {
                         public.counters.rx += frame.len() as u64;
                         public.counters.rx_frames += 1;
                         net.frame_in(frame, t);
                     }
+                    // One frame was most likely all: where there was more, the
+                    // port says so at once when it is armed again.
+                    if count == 1 && events.is_some() {
+                        break;
+                    }
                 }
-                Err(ReadError::Failed(Error::ShouldWait)) => break,
-                _ => return Err(19),
+                wire::Received::Nothing => break,
             }
         }
         if net.poll_at().is_some_and(|deadline| deadline <= t) {
@@ -277,7 +289,10 @@ fn run(link: &Wire) -> Result<(), i32> {
             }
             sweep = t + 1000;
         }
-        let date = HttpDate::from_unix(lift_calls::clock_read(Kernel, 1).map_err(|_| 21)?);
+        if t >= date_until && (!clients.is_empty() || quic.is_some()) {
+            date = HttpDate::from_unix(lift_calls::clock_read(Kernel, 1).map_err(|_| 21)?);
+            date_until = t.saturating_add(500);
+        }
         // An event sets sample_check to zero. A one-second deadline
         // also recovers a delayed report or failed handle transfer.
         if t >= sample_check {
@@ -379,9 +394,8 @@ fn run(link: &Wire) -> Result<(), i32> {
                 false
             }
         });
-        let mut sent = false;
         let mut retry_tx = u64::MAX;
-        for _ in 0..2 {
+        for turn in 0..2 {
             packets.clear();
             let mut size = 0;
             while !packets.full() {
@@ -394,14 +408,14 @@ fn run(link: &Wire) -> Result<(), i32> {
             if packets.count() == 0 {
                 break;
             }
-            match link.write(packets.bytes()) {
+            let count = packets.count() as u64;
+            match wire.send(&packets) {
                 Ok(()) => {
                     public.counters.tx += size;
-                    public.counters.tx_frames += packets.count() as u64;
-                    sent = true;
+                    public.counters.tx_frames += count;
                 }
                 Err(Error::ShouldWait) => {
-                    public.counters.tx_drops += packets.count() as u64;
+                    public.counters.tx_drops += count;
                     // WRITABLE cannot be watched. A later batch may still
                     // be queued after the refused one was accounted for.
                     retry_tx = t.saturating_add(5);
@@ -412,6 +426,8 @@ fn run(link: &Wire) -> Result<(), i32> {
             if !packets.full() {
                 break;
             }
+            // Two full messages: there may be a third.
+            more |= turn == 1;
         }
         if public.activation.ready.get() && config.is_none() {
             match configure(Arc::clone(&public.activation.keys)) {
@@ -439,7 +455,7 @@ fn run(link: &Wire) -> Result<(), i32> {
                 );
             }
         }
-        if more || (sent && retry_tx == u64::MAX) {
+        if more {
             continue;
         }
         let deadline = net
@@ -465,16 +481,14 @@ fn run(link: &Wire) -> Result<(), i32> {
         }
         if let Some(port) = events.as_ref() {
             let signals = Signals::READABLE | Signals::PEER_CLOSED;
-            if !packet_armed {
-                packet_armed = link.wait_async(port, signals, 1).is_ok();
-            }
+            let packet_armed = wire.arm(port);
             if !report_armed && t >= report_retry {
                 report_armed = report.wait_async(port, signals, 2).is_ok();
             }
             if packet_armed && (report_armed || t < report_retry) {
                 match port.wait(Deadline::At(at)) {
-                    Ok(p) if p.key == 1 => {
-                        packet_armed = false;
+                    Ok(p) if p.key == wire::KEY => {
+                        wire.woken();
                         continue;
                     }
                     Ok(p) if p.key == 2 => {
@@ -487,10 +501,11 @@ fn run(link: &Wire) -> Result<(), i32> {
                 }
             }
             events = None;
+            wire.woken();
         }
         // Under allocation pressure HTTP continues without port delivery.
         idle(
-            link,
+            &wire.channel,
             at.saturating_sub(now()).min(if clients.is_empty() {
                 50_000_000
             } else {

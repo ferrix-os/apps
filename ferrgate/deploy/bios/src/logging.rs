@@ -82,7 +82,7 @@ impl Log {
             g,
             c.drops[1],
             c.drops[2],
-            c.driver_drops,
+            c.driver_drops & 0xffff_ffff,
             c.tx_drops,
         ];
         for ((current, previous), reason) in totals
