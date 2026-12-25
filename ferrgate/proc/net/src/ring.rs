@@ -9,7 +9,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::{Lease, Net};
+use crate::{Lease, LeaseSix, Net};
 use ferrix_blkclient::{Mapped, Shared, held_mapping};
 use ferrix_native_abi::handle::Handle;
 use ferrix_native_abi::rights::Requested;
@@ -18,7 +18,7 @@ use ferrix_netring::control::{HELLO_RIGHTS, MAX_MESSAGE, Message, PORT_RIGHTS, V
 use ferrix_netring::kernel::{Completed, KernelSide};
 use ferrix_netring::layout::{Op, Status};
 use ferrix_netring::{RingMemory, Wait};
-use ferrix_netswitch::unit::Said;
+use ferrix_netswitch::unit::{Said, Six};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 use ferrix_rt::native::handle::{Deadline, Object as _, OwnedHandle};
@@ -179,7 +179,23 @@ impl Ring {
         let mut none = [Handle::INVALID; 0];
         while let Ok(got) = self.end.read(&mut bytes, &mut none) {
             moved = true;
-            match Said::parse(bytes.get(..got.bytes).unwrap_or(&[])) {
+            let bytes = bytes.get(..got.bytes).unwrap_or(&[]);
+            if let Some(Six(known)) = Six::parse(bytes) {
+                match known {
+                    Some(known) => ferrix_rt::notice!(
+                        "{}: netd's IPv6 address: {}",
+                        self.who,
+                        core::net::Ipv6Addr::from(known.address)
+                    ),
+                    None => ferrix_rt::notice!("{}: netd's IPv6 address is gone", self.who),
+                }
+                net.lease_six(known.map(|known| LeaseSix {
+                    address: known.address,
+                    router: known.router,
+                }));
+                continue;
+            }
+            match Said::parse(bytes) {
                 Some(Said::Address {
                     address,
                     prefix,

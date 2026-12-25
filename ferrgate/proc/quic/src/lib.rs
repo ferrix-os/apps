@@ -16,7 +16,7 @@ mod streams;
 pub use retry::Listener;
 
 use alloc::{boxed::Box, vec, vec::Vec};
-use core::net::SocketAddrV4;
+use core::net::SocketAddr;
 use ferrgate_http::Site;
 use ferrgate_http1::HttpDate;
 use ferrgate_quic::{
@@ -64,7 +64,7 @@ impl From<ferrgate_quic::Error> for Error {
 
 /// A single authenticated path. Do not reuse across listeners or site generations.
 pub struct Connection {
-    peer: SocketAddrV4,
+    peer: SocketAddr,
     local: [u8; 16],
     client: Vec<u8>,
     retry: Vec<u8>,
@@ -103,7 +103,7 @@ impl Listener {
     /// Check the first datagram, using monotonic milliseconds for token expiry.
     pub fn accept(
         &self,
-        peer: SocketAddrV4,
+        peer: SocketAddr,
         now: u64,
         mut datagram: &[u8],
     ) -> Result<Admission, Error> {
@@ -354,7 +354,7 @@ impl Connection {
     /// updated Date, for the entire lifetime of this connection.
     pub fn receive(
         &mut self,
-        peer: SocketAddrV4,
+        peer: SocketAddr,
         clock: &dyn Fn() -> u64,
         mut input: &[u8],
         site: &Site<'_>,

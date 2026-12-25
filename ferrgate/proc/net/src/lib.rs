@@ -33,8 +33,8 @@ use alloc::vec::Vec;
 use ferrix_net::iface::Address;
 use ferrix_net::route::Origin;
 use ferrix_net::{
-    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Millis, Route, SocketId,
-    Stack,
+    Config, Endpoint, Error, Family, Interface, IpAddress, IpCidr, Ipv4, Ipv6, Millis, Route,
+    SocketId, Stack,
 };
 
 /// The interface's name inside the stack.
@@ -105,6 +105,28 @@ pub struct Lease {
     pub router: Option<[u8; 4]>,
 }
 
+/// The machine's IPv6 address, as `netd` read it from the Linux side's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseSix {
+    /// The address, alone: what else is on its link is reached by the router.
+    pub address: [u8; 16],
+    /// The router, a link-local address.
+    pub router: Option<[u8; 16]>,
+}
+
+/// Who a client is, for the limits by address: an IPv4 address, or an IPv6 one's
+/// network of /64, since the rest of it is the client's to choose.
+fn who(peer: &ferrgate_proto::Endpoint) -> [u8; 16] {
+    let mut who = peer.address;
+    if peer.v6 {
+        who.iter_mut().skip(8).for_each(|byte| *byte = 0);
+        if let Some(last) = who.last_mut() {
+            *last = 1;
+        }
+    }
+    who
+}
+
 /// A second interface, on the trusted internal network the plan's upstreams
 /// are on, with a fixed address: a test's stand-in until netd routes
 /// outbound connections (Ferrix's NS-6a).
@@ -158,7 +180,9 @@ pub enum Read {
 struct Connection {
     socket: SocketId,
     listener: usize,
+    /// Whose it is ([`who`]), and whether it came over IPv6.
     address: [u8; 16],
+    v6: bool,
     /// An outbound connection not yet established.
     connecting: bool,
     /// The clock when bytes last moved either way, or when it was made.
@@ -214,7 +238,11 @@ pub struct Net {
     interface: u32,
     plan: Plan,
     lease: Option<Lease>,
+    lease_six: Option<LeaseSix>,
+    /// Each listener's socket, by the plan's index, on the IPv4 address and on the IPv6
+    /// one.
     listening: Vec<Option<SocketId>>,
+    listening_six: Vec<Option<SocketId>>,
     /// Sources that may receive replies on the QUIC link.
     peers: quic::Peers,
     connections: BTreeMap<u32, Connection>,
@@ -304,13 +332,16 @@ impl Net {
         stack.seed_secret(secret);
         let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
         let _ = stack.set_up(interface, true);
-        let listening = plan.listeners.iter().map(|_| None).collect();
+        let none = || plan.listeners.iter().map(|_| None).collect();
+        let (listening, listening_six) = (none(), none());
         Ok(Net {
             stack,
             interface,
             plan,
             lease: None,
+            lease_six: None,
             listening,
+            listening_six,
             peers: quic::Peers::default(),
             connections: BTreeMap::new(),
             waiting: Vec::new(),
@@ -323,8 +354,8 @@ impl Net {
         })
     }
 
-    /// The address `netd` says the machine has now: bind the listeners to
-    /// it. A different address than before drops every connection first.
+    /// The IPv4 address `netd` says the machine has now: bind the listeners to
+    /// it. A different address than before drops every connection to it first.
     pub fn lease(&mut self, lease: Lease) {
         if self.lease == Some(lease) {
             return;
@@ -348,12 +379,109 @@ impl Net {
                 origin: Origin::Static,
             });
         }
-        for (slot, listener) in self.listening.iter_mut().zip(&self.plan.listeners) {
+        self.listening = self.listen(address, Family::V4);
+        self.lease = Some(lease);
+    }
+
+    /// The same of the IPv6 address, or none: what came over IPv4 is not touched. A
+    /// router that changed alone changes the route alone.
+    pub fn lease_six(&mut self, lease: Option<LeaseSix>) {
+        if self.lease_six == lease {
+            return;
+        }
+        let stays = self
+            .lease_six
+            .zip(lease)
+            .is_some_and(|(old, new)| old.address == new.address);
+        if let Some(router) = self.lease_six.and_then(|old| old.router) {
+            for (destination, gateway) in Self::ways_six(router) {
+                let _ = self
+                    .stack
+                    .routes_mut()
+                    .remove(destination, self.interface, gateway);
+            }
+        }
+        if !stays {
+            self.drop_connections(true);
+            for socket in self.listening_six.iter_mut().filter_map(Option::take) {
+                self.stack.close(socket);
+            }
+            if let Some(old) = self.lease_six {
+                let address = IpAddress::V6(Ipv6::new(old.address));
+                let _ = self.stack.remove_address(self.interface, address);
+            }
+        }
+        self.lease_six = None;
+        let Some(new) = lease else {
+            return;
+        };
+        let address = IpAddress::V6(Ipv6::new(new.address));
+        if !stays {
+            let cidr = IpCidr::new(address, 128);
+            let added = self
+                .stack
+                .add_address(self.interface, Address { cidr, peer: None });
+            if added.is_err() {
+                return;
+            }
+        }
+        if let Some(router) = new.router {
+            for (destination, gateway) in Self::ways_six(router) {
+                self.stack.routes_mut().add(Route {
+                    destination,
+                    gateway,
+                    interface: self.interface,
+                    metric: 100,
+                    origin: Origin::Static,
+                });
+            }
+        }
+        if !stays {
+            self.listening_six = self.listen(address, Family::V6);
+        }
+        self.lease_six = lease;
+    }
+
+    /// The ways by `router`: to the link's own addresses, its own among them, directly,
+    /// and everywhere through it.
+    fn ways_six(router: [u8; 16]) -> [(IpCidr, Option<IpAddress>); 2] {
+        let mut link = router;
+        link.iter_mut().skip(8).for_each(|byte| *byte = 0);
+        let to = |address, prefix| IpCidr::new(IpAddress::V6(Ipv6::new(address)), prefix);
+        [
+            (to(link, 64), None),
+            (to([0; 16], 0), Some(IpAddress::V6(Ipv6::new(router)))),
+        ]
+    }
+
+    /// Close every connection of one family, and whoever waits to be one.
+    fn drop_connections(&mut self, v6: bool) {
+        self.peers.forget(v6);
+        let stack = &mut self.stack;
+        self.connections.retain(|_, connection| {
+            if connection.v6 == v6 {
+                stack.close(connection.socket);
+            }
+            connection.v6 != v6
+        });
+        self.waiting.retain(|waiting| {
+            if waiting.peer.v6 == v6 {
+                stack.close(waiting.socket);
+            }
+            waiting.peer.v6 != v6
+        });
+    }
+
+    /// A socket for each listener on `address`, by the plan's index.
+    fn listen(&mut self, address: IpAddress, family: Family) -> Vec<Option<SocketId>> {
+        let mut listening = Vec::new();
+        for listener in &self.plan.listeners {
             let local = Endpoint::new(address, listener.port);
             let (socket, bound) = if listener.udp {
-                let socket = self.stack.open_udp(Family::V4);
+                let socket = self.stack.open_udp(family);
                 let Some(open) = self.stack.socket_mut(socket) else {
                     self.stack.close(socket);
+                    listening.push(None);
                     continue;
                 };
                 // Never route a reply onto the private upstreams' uplink.
@@ -362,33 +490,25 @@ impl Net {
                 options.udp_dont_fragment = true;
                 (socket, self.stack.bind(socket, local))
             } else {
-                let socket = self.stack.open_tcp(Family::V4);
+                let socket = self.stack.open_tcp(family);
                 let bound = self
                     .stack
                     .bind(socket, local)
                     .and_then(|()| self.stack.listen(socket, listener.backlog));
                 (socket, bound)
             };
-            if bound.is_ok() {
-                *slot = Some(socket);
-            } else {
+            if bound.is_err() {
                 self.stack.close(socket);
             }
+            listening.push(bound.is_ok().then_some(socket));
         }
-        self.lease = Some(lease);
+        listening
     }
 
-    /// The lease ended: every connection and listener goes, and nothing is
-    /// served until the next.
+    /// The IPv4 lease ended: every connection and listener on it goes, and nothing is
+    /// served there until the next.
     pub fn lease_gone(&mut self) {
-        self.peers = quic::Peers::default();
-        let connections = core::mem::take(&mut self.connections);
-        for connection in connections.values() {
-            self.stack.close(connection.socket);
-        }
-        for waiting in core::mem::take(&mut self.waiting) {
-            self.stack.close(waiting.socket);
-        }
+        self.drop_connections(false);
         for slot in &mut self.listening {
             if let Some(socket) = slot.take() {
                 self.stack.close(socket);
@@ -416,7 +536,7 @@ impl Net {
     /// A frame from the ring.
     pub fn frame_in(&mut self, frame: &[u8], now: Millis) {
         self.clock = self.clock.max(now);
-        if self.lease.is_some() {
+        if self.lease.is_some() || self.lease_six.is_some() {
             self.stack.receive(self.interface, frame, now);
         }
     }
@@ -439,7 +559,7 @@ impl Net {
     #[must_use]
     pub fn poll_at(&self) -> Option<Millis> {
         let waiting = self.waiting.iter().map(|waiting| {
-            let place = match self.place(waiting.listener, &waiting.peer.address) {
+            let place = match self.place(waiting.listener, &who(&waiting.peer)) {
                 Place::Free | Place::Instead(_) => self.clock,
                 Place::At(at) => at,
                 Place::Busy => Millis::MAX,
@@ -502,7 +622,7 @@ impl Net {
 
     /// Give `new` its place, if there is one.
     fn admit(&mut self, new: Waiting) -> Option<Accepted> {
-        match self.place(new.listener, &new.peer.address) {
+        match self.place(new.listener, &who(&new.peer)) {
             Place::Free => {}
             Place::Instead(id) => {
                 self.close(id);
@@ -522,7 +642,8 @@ impl Net {
             Connection {
                 socket: new.socket,
                 listener: new.listener,
-                address: new.peer.address,
+                address: who(&new.peer),
+                v6: new.peer.v6,
                 connecting: false,
                 active: self.clock,
                 last_in: self.clock,
@@ -552,7 +673,7 @@ impl Net {
             .filter(|other| other.listener == new.listener);
         let from = there
             .clone()
-            .filter(|other| other.peer.address == new.peer.address);
+            .filter(|other| who(&other.peer) == who(&new.peer));
         there.count() < listener.backlog && from.count() < listener.max_per_address
     }
 
@@ -572,8 +693,10 @@ impl Net {
                 index = index.saturating_add(1);
             }
         }
-        for at in 0..self.listening.len() {
-            let Some(Some(listening)) = self.listening.get(at).copied() else {
+        let both = [&self.listening, &self.listening_six];
+        let both = both.map(|listening| listening.iter().copied().enumerate().collect::<Vec<_>>());
+        for (at, listening) in both.into_iter().flatten() {
+            let Some(listening) = listening else {
                 continue;
             };
             let listener = *self.plan.listeners.get(at)?;
@@ -731,6 +854,7 @@ impl Net {
                 socket,
                 listener: OUTBOUND,
                 address: to.address,
+                v6: false,
                 connecting: true,
                 active: now,
                 last_in: now,

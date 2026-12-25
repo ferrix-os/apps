@@ -398,6 +398,7 @@ dependencies = [
  "ferrix-net",
  "ferrix-netring",
  "ferrix-netswitch",
+ "ferrix-netwire",
  "ferrix-rt",
  "ferrix-sha256",
  "rustls",

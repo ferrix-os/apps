@@ -41,6 +41,8 @@ ferrgate-heap.workspace = true
 ferrgate-unit.workspace = true
 
 [dev-dependencies]
+ferrix-netwire = { path = "../../../../../lib/network/netwire" }
+ferrix-netswitch = { path = "../../../../../lib/proto/netswitch" }
 ferrgate-bundle.workspace = true
 ferrgate-http.workspace = true
 ferrgate-http1.workspace = true

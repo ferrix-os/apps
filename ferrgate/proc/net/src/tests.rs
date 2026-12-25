@@ -8,6 +8,7 @@
 )]
 
 mod scale;
+mod six;
 
 use ferrgate_bundle::{Bundle, Source, build};
 use ferrgate_http::{After, Connection, Site};

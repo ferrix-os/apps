@@ -13,7 +13,7 @@ mod tests {
     use ferrgate_proto::Name;
     use ferrgate_provider_a::PROVIDER;
     use std::{
-        net::{SocketAddr, SocketAddrV4, UdpSocket},
+        net::{SocketAddr, UdpSocket},
         process::{Command, Stdio},
         sync::Arc,
         time::{Duration, Instant},
@@ -65,7 +65,7 @@ mod tests {
         assert!(Listener::new(cfg.clone(), common::TestRandom::leaked(), &PROVIDER).is_err());
         Arc::get_mut(&mut cfg).unwrap().alpn_protocols = vec![b"h3".to_vec()];
         let l = Listener::new(cfg, common::TestRandom::leaked(), &PROVIDER).unwrap();
-        let peer = SocketAddrV4::new([127, 0, 0, 1].into(), 43000);
+        let peer = SocketAddr::from(([127, 0, 0, 1], 43000));
         let init = Packet {
             level: Level::Initial,
             dst: &[8; 8],
@@ -81,19 +81,18 @@ mod tests {
             ..init
         };
         assert_eq!(l.validate(peer, 101, &packet), Some(vec![8; 8]));
+        // The same bytes in the other family are another client's.
+        let mapped = SocketAddr::new([0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1].into(), 43000);
+        assert!(l.validate(mapped, 101, &packet).is_none());
         assert!(l.validate(peer, 99, &packet).is_none());
         assert!(l.validate(peer, 10101, &packet).is_none());
         assert!(
-            l.validate(SocketAddrV4::new(*peer.ip(), 43001), 101, &packet)
+            l.validate(SocketAddr::new(peer.ip(), 43001), 101, &packet)
                 .is_none()
         );
         assert!(
-            l.validate(
-                SocketAddrV4::new([127, 0, 0, 2].into(), 43000),
-                101,
-                &packet
-            )
-            .is_none()
+            l.validate(SocketAddr::from(([127, 0, 0, 2], 43000)), 101, &packet)
+                .is_none()
         );
         let mut corrupt = packet.token.to_vec();
         corrupt[12] ^= 1;
@@ -192,7 +191,7 @@ mod tests {
             .unwrap();
         std::fs::remove_file(exe).unwrap();
         std::fs::remove_dir(dir).unwrap();
-        let mut conn: Option<(Box<Connection>, SocketAddrV4)> = None;
+        let mut conn: Option<(Box<Connection>, SocketAddr)> = None;
         let mut retries = 0;
         let start = Instant::now();
         let clock = || start.elapsed().as_millis() as u64;
@@ -217,9 +216,6 @@ mod tests {
                     continue;
                 }
                 Err(e) => panic!("{e}"),
-            };
-            let SocketAddr::V4(peer) = peer else {
-                unreachable!()
             };
             let packet = &buf[..n];
             if conn.is_none() {

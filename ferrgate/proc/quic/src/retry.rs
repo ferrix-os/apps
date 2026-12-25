@@ -1,7 +1,7 @@
 //! Address validation before allocating TLS or reassembly state.
 use super::{Error, packet::long};
 use alloc::{sync::Arc, vec::Vec};
-use core::net::SocketAddrV4;
+use core::net::{IpAddr, SocketAddr};
 use ferrgate_crypto::{Provider, Random};
 use ferrgate_quic::Packet;
 use ferrgate_tlsglue::quic::retry_integrity_tag;
@@ -15,8 +15,13 @@ pub struct Listener {
     key: [u8; 16],
 }
 
-fn aad(peer: SocketAddrV4, retry: &[u8], client: &[u8]) -> Vec<u8> {
-    let mut a = peer.ip().octets().to_vec();
+fn aad(peer: SocketAddr, retry: &[u8], client: &[u8]) -> Vec<u8> {
+    // Four bytes or sixteen, which tell the family too: the rest has its own lengths.
+    let mut a = match peer.ip() {
+        IpAddr::V4(address) => address.octets().to_vec(),
+        IpAddr::V6(address) => address.octets().to_vec(),
+    };
+    a.push(u8::from(peer.is_ipv6()));
     a.extend_from_slice(&peer.port().to_be_bytes());
     a.extend_from_slice(retry);
     a.extend_from_slice(client);
@@ -52,7 +57,7 @@ impl Listener {
     }
     pub(super) fn retry(
         &self,
-        peer: SocketAddrV4,
+        peer: SocketAddr,
         now: u64,
         p: &Packet<'_>,
     ) -> Result<Vec<u8>, Error> {
@@ -72,7 +77,7 @@ impl Listener {
         out.extend_from_slice(&tag);
         Ok(out)
     }
-    pub(super) fn validate(&self, peer: SocketAddrV4, now: u64, p: &Packet<'_>) -> Option<Vec<u8>> {
+    pub(super) fn validate(&self, peer: SocketAddr, now: u64, p: &Packet<'_>) -> Option<Vec<u8>> {
         if p.dst.len() != 16 || !(44..=56).contains(&p.token.len()) {
             return None;
         }

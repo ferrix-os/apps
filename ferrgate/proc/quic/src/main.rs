@@ -9,7 +9,10 @@
 #![no_main]
 extern crate alloc;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec, vec::Vec};
-use core::{cell::Cell, net::SocketAddrV4};
+use core::{
+    cell::Cell,
+    net::{IpAddr, SocketAddr},
+};
 use ferrgate_bundle::Bundle;
 use ferrgate_fgconf::plan::{Certificate, ServiceKind};
 use ferrgate_files::{Fetch, Fetched, Files, quoted_etag, wire};
@@ -302,7 +305,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
             let mut incoming = rings.incoming();
             let mut outgoing = rings.outgoing();
             let mut moved = false;
-            let mut send = |peer: &SocketAddrV4, frames| {
+            let mut send = |peer: &SocketAddr, frames| {
                 send(&mut rings.writer, &mut outgoing, place, peer, frames)
             };
             for (peer, frames) in peers.tick(at) {
@@ -324,10 +327,10 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
                 let (endpoint, body) =
                     decode_datagram(buffer.get(..record.length).ok_or("oversize")?)
                         .map_err(|_| "bad datagram")?;
-                let Endpoint::V4 { address, port } = endpoint else {
-                    continue;
+                let peer: SocketAddr = match endpoint {
+                    Endpoint::V4 { address, port } => (address, port).into(),
+                    Endpoint::V6 { address, port } => (address, port).into(),
                 };
-                let peer = SocketAddrV4::new(address.into(), port);
                 let frames = peers.handle(&listener, &site, peer, now() / 1_000_000, body);
                 send(&peer, frames)?;
             }
@@ -362,12 +365,19 @@ fn send<M: Memory>(
     writer: &mut Writer,
     outgoing: &mut M,
     place: u32,
-    peer: &SocketAddrV4,
+    peer: &SocketAddr,
     frames: Vec<Vec<u8>>,
 ) -> Result<(), &'static str> {
-    let endpoint = Endpoint::V4 {
-        address: peer.ip().octets(),
-        port: peer.port(),
+    let port = peer.port();
+    let endpoint = match peer.ip() {
+        IpAddr::V4(address) => Endpoint::V4 {
+            address: address.octets(),
+            port,
+        },
+        IpAddr::V6(address) => Endpoint::V6 {
+            address: address.octets(),
+            port,
+        },
     };
     for frame in frames {
         // A full ring drops the datagram, as a wire does; what it held goes
@@ -473,21 +483,36 @@ const IDLE: u64 = 30_000;
 const PACED: usize = 4_096;
 
 /// `peer` as the other protocols name a client.
-fn endpoint(peer: SocketAddrV4) -> ferrgate_proto::Endpoint {
-    let mut address = [0; 16];
-    address
-        .iter_mut()
-        .zip(peer.ip().octets())
-        .for_each(|(to, from)| *to = from);
+fn endpoint(peer: SocketAddr) -> ferrgate_proto::Endpoint {
+    let address = match peer.ip() {
+        IpAddr::V4(address) => {
+            let mut whole = [0; 16];
+            whole
+                .iter_mut()
+                .zip(address.octets())
+                .for_each(|(to, from)| *to = from);
+            whole
+        }
+        IpAddr::V6(address) => address.octets(),
+    };
     ferrgate_proto::Endpoint {
         address,
-        v6: false,
+        v6: peer.is_ipv6(),
         port: peer.port(),
     }
 }
 
+/// Whether two peers count as one client: an IPv6 client is its /64, since the
+/// rest of its address is its own to choose.
+fn one_client(a: IpAddr, b: IpAddr) -> bool {
+    match (a, b) {
+        (IpAddr::V6(a), IpAddr::V6(b)) => a.to_bits() >> 64 == b.to_bits() >> 64,
+        _ => a == b,
+    }
+}
+
 struct Peers {
-    map: BTreeMap<SocketAddrV4, (u64, Box<Connection>)>,
+    map: BTreeMap<SocketAddr, (u64, Box<Connection>)>,
     most: usize,
     most_per_address: usize,
     /// Datagrams in and out, connections made, replies below 400 and from it,
@@ -522,7 +547,7 @@ impl Peers {
     }
 
     /// The datagrams to send at `at`; the silent and the gone let go.
-    fn tick(&mut self, at: u64) -> Vec<(SocketAddrV4, Vec<Vec<u8>>)> {
+    fn tick(&mut self, at: u64) -> Vec<(SocketAddr, Vec<Vec<u8>>)> {
         let mut again = Vec::new();
         let (mut lost, mut repeated) = (0, 0);
         self.map.retain(|peer, (expiry, conn)| {
@@ -557,7 +582,7 @@ impl Peers {
         &mut self,
         listener: &Listener,
         site: &Site<'_>,
-        peer: SocketAddrV4,
+        peer: SocketAddr,
         at: u64,
         body: &[u8],
     ) -> Vec<Vec<u8>> {
@@ -565,7 +590,10 @@ impl Peers {
         let (expiry, mut conn) = if let Some(current) = self.map.remove(&peer) {
             current
         } else {
-            let from = self.map.keys().filter(|other| other.ip() == peer.ip());
+            let from = self
+                .map
+                .keys()
+                .filter(|other| one_client(other.ip(), peer.ip()));
             if self.map.len() >= self.most || from.count() >= self.most_per_address {
                 self.count(7, 1);
                 return Vec::new();
