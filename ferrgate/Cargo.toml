@@ -31,6 +31,8 @@ members = [
     "lib/ring",
     "lib/proto",
     "lib/fgconf",
+    "lib/pace",
+    "lib/latest",
     "lib/stage",
     "proc/heap",
     "proc/files",
@@ -77,6 +79,8 @@ ferrgate-bundle = { path = "lib/bundle" }
 ferrgate-ring = { path = "lib/ring" }
 ferrgate-proto = { path = "lib/proto" }
 ferrgate-fgconf = { path = "lib/fgconf" }
+ferrgate-pace = { path = "lib/pace" }
+ferrgate-latest = { path = "lib/latest" }
 ferrgate-stage = { path = "lib/stage" }
 ferrgate-heap = { path = "proc/heap" }
 ferrgate-files = { path = "proc/files" }

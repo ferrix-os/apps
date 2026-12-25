@@ -1,0 +1,8 @@
+[package]
+name = "ferrgate-latest"
+description = "How a running unit asks another for a newer certificate chain or site than its image has"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
