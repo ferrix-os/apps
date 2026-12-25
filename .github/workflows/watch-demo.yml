@@ -1,0 +1,35 @@
+name: Watch demo.ferrix-os.org
+
+# From outside, as a visitor sees it: the page answers, over the post-quantum
+# exchange it needs, and its certificate, which the site renews itself, has at
+# least two weeks left. GitHub writes to whoever last changed this schedule when
+# a run fails, and stops it after 60 days without a change to the repository.
+
+on:
+  schedule:
+    - cron: "7,27,47 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    name: The site answers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ask for the page, up to five times in four minutes
+        run: |
+          for try in 1 2 3 4 5; do
+            if said=$(docker run --rm curlimages/curl -sSv -m 20 -o /dev/null -w '%{http_code}\n' https://demo.ferrix-os.org/ 2>&1); then
+              echo "$said" | grep -E '^200|SSL connection|expire date'
+              ends=$(date -d "$(echo "$said" | sed -n 's/.*expire date: //p')" +%s)
+              [ "$(echo "$said" | tail -1)" = 200 ] || { echo "::error::the page was not answered with 200"; exit 1; }
+              [ "$ends" -gt "$(date -d '14 days' +%s)" ] || { echo "::error::the certificate ends within two weeks"; exit 1; }
+              exit 0
+            fi
+            echo "$said" | tail -1
+            sleep 60
+          done
+          echo "::error::the site did not answer"
+          exit 1
