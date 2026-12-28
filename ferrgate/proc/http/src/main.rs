@@ -204,13 +204,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         };
         let mut own = state.endpoint.replies().to_vec();
         own.push(limiter.as_ref().map_or(0, Limiter::refused));
+        own.push(log.as_ref().map_or(0, Logbook::lost));
         facts.tell(&own);
         if let (Some(log), Some(link)) = (&log, facts.link())
             && now() >= log_at
-            && let Some(lines) = log.take()
         {
             log_at = now().saturating_add(1_000_000_000);
-            let _ = link.write(&encode_log(&lines));
+            log.flush(|lines| link.write(&encode_log(lines)).is_ok());
         }
         if !moved {
             // A peer that frees room in a full ring rings this bell too.

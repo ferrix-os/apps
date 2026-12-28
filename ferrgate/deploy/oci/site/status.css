@@ -22,6 +22,7 @@ small{font-size:13px}
 .plot svg{display:block;width:100%;height:130px;margin:12px 0 4px}
 dl{display:grid;grid-template-columns:1fr auto;gap:10px;font-size:14px;margin:16px 0 0}
 dd{text-align:right;margin:0;font-family:var(--mono)}
+dd.retained{color:#ffb547;font-weight:700}
 footer{padding:18px 0 30px;font-size:13px;border:0;margin:0}
 button{color:var(--text);background:var(--surface);border:1px solid #485363;border-radius:8px;padding:7px 14px;cursor:pointer}
 @media(max-width:850px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}

@@ -29,10 +29,12 @@ use alloc::vec::Vec;
 
 pub mod config;
 mod facts;
+mod log_ring;
 pub use facts::{
     COMMON, FACTS_BYTES, FACTS_LINK, LOG, MOST_FACTS, decode_facts, decode_for, encode_facts,
     encode_for, encode_log,
 };
+pub use log_ring::{LOG_LIFETIME, LogRing};
 #[cfg(target_os = "none")]
 mod native;
 #[cfg(target_os = "none")]

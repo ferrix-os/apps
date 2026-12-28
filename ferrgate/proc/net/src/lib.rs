@@ -232,6 +232,25 @@ enum Place {
 /// The listener index of an outbound connection.
 const OUTBOUND: usize = usize::MAX;
 
+/// A snapshot after a turn, including TCP streams the application cannot see.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TcpMemory {
+    /// All stream sockets, including TIME-WAIT, excluding listeners.
+    pub streams: u64,
+    /// On a listener's pending or ready queue, or waiting for admission.
+    pub pending: u64,
+    /// Given back to TCP for teardown, including TIME-WAIT.
+    pub closing: u64,
+    /// Streams left after accounting for every owner and the closing set.
+    pub unaccounted: u64,
+    /// Native heap blocks for those stream records alone, excluding buffers.
+    pub unaccounted_bytes: u64,
+    /// Payload waiting to be read.
+    pub rx_queued: u64,
+    /// Payload written but not yet acknowledged.
+    pub tx_queued: u64,
+}
+
 /// `fg-net`'s state.
 pub struct Net {
     stack: Stack,
@@ -986,6 +1005,53 @@ impl Net {
         let c = self.stack.counters();
         [c.cookies_sent, c.cookies_taken]
     }
+    /// Account for the stack's streams without building a second socket table.
+    /// Each stream belongs to one queue, an open connection, or TCP teardown.
+    /// A failed handshake left in the table after losing its listener shows
+    /// up in the remainder even though it never reached `accept`.
+    #[must_use]
+    pub fn tcp_memory(&self) -> TcpMemory {
+        use ferrix_net::Socket;
+        use ferrix_net::socket::StreamSocket;
+
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let mut sample = TcpMemory {
+            pending: count(self.waiting.len()),
+            ..TcpMemory::default()
+        };
+        for (_, socket) in self.stack.sockets() {
+            match socket {
+                Socket::Listen(queue) => {
+                    sample.pending = sample
+                        .pending
+                        .saturating_add(count(queue.pending.len()))
+                        .saturating_add(count(queue.ready.len()));
+                }
+                Socket::Stream(stream) => {
+                    sample.streams = sample.streams.saturating_add(1);
+                    sample.closing = sample.closing.saturating_add(u64::from(stream.closing));
+                    sample.rx_queued = sample
+                        .rx_queued
+                        .saturating_add(count(stream.connection.receive_queued()));
+                    sample.tx_queued = sample
+                        .tx_queued
+                        .saturating_add(count(stream.connection.send_queued()));
+                }
+                _ => {}
+            }
+        }
+        sample.unaccounted = sample
+            .streams
+            .saturating_sub(count(self.open()))
+            .saturating_sub(sample.pending)
+            .saturating_sub(sample.closing);
+        let layout = core::alloc::Layout::new::<StreamSocket>();
+        if let Some((_, block)) = ferrgate_heap::class_of(layout.size(), layout.align()) {
+            sample.unaccounted_bytes = sample.unaccounted.saturating_mul(count(block));
+        }
+        sample
+    }
+
     /// How many connections are open.
     #[must_use]
     pub fn open(&self) -> usize {

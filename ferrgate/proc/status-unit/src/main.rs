@@ -69,21 +69,32 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
     let mut facts = vec![0_u8; 65_536];
     let mut proofs = Proofs::default();
     let mut samples = 0_u64;
+    let keeper = units
+        .iter()
+        .position(|unit| unit.name == "keys")
+        .and_then(|at| links.get(at));
+    let mut relay_lost = 0_u64;
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
         let mut others: Vec<(String, Vec<u64>)> = Vec::new();
-        // The access log's lines go on to the unit that can keep them.
-        let mut lines: Vec<Vec<u8>> = Vec::new();
+        // Forward from the read buffer. Never accumulate a turn's worth of logs.
+        let mut forward = |batch: &[u8]| {
+            if !keeper.is_some_and(|link| link.write(batch).is_ok()) {
+                let count = batch.iter().filter(|&&b| b == b'\n').count();
+                relay_lost = relay_lost.saturating_add(count as u64);
+            }
+        };
         for (unit, link) in units.iter_mut().zip(&links) {
             while let Some((length, _)) = read(link, &mut facts)? {
                 let message = facts.get(..length).unwrap_or(&[]);
                 if let Some(said) = decode_facts(message) {
                     unit.facts = said;
                     unit.at = millis;
+                    history.note_tcp(unit);
                 } else if let Some((name, said)) = decode_for(message) {
                     others.push((name.into(), said));
                 } else if message.starts_with(LOG) {
-                    lines.push(message.to_vec());
+                    forward(message);
                 } else if unit.name == "keys" {
                     proofs.hear(message);
                 }
@@ -98,21 +109,16 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<core::convert::Infallible, &'s
                 let said = message.get(..length).unwrap_or(&[]);
                 match decode_facts(said) {
                     Some(facts) => hear(&mut units, "quic", &facts, millis),
-                    None if said.starts_with(LOG) => lines.push(said.to_vec()),
+                    None if said.starts_with(LOG) => forward(said),
                     None if questions.len() < 16 => questions.push(said.to_vec()),
                     None => {}
                 }
             }
         }
-        let keeper = units.iter().position(|unit| unit.name == "keys");
-        if let Some(keeper) = keeper.and_then(|at| links.get(at)) {
-            for lines in lines {
-                let _ = keeper.write(&lines);
-            }
-        }
         if let Some(this) = units.last_mut() {
             this.facts = own.common();
             this.facts.push(samples);
+            this.facts.push(relay_lost);
             this.at = millis;
         }
         history.note(&units, millis);

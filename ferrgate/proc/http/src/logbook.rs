@@ -13,6 +13,7 @@ use core::fmt::Write as _;
 
 use ferrgate_http1::RequestHead;
 use ferrgate_proto::Endpoint;
+use ferrgate_unit::LogRing;
 
 /// The most bytes waiting to be taken; past it a line is lost, and counted.
 const MOST_WAITING: usize = 32_768;
@@ -34,8 +35,8 @@ pub struct Logbook {
 
 #[derive(Default)]
 struct Pages {
-    lines: String,
-    lost: u64,
+    lines: LogRing<MOST_WAITING, 512>,
+    reported: u64,
     open: BTreeMap<u64, String>,
 }
 
@@ -124,24 +125,53 @@ impl Logbook {
     fn end(&self, mut line: String, status: u16, bytes: usize) {
         let _ = writeln!(line, r#","status":{status},"bytes":{bytes}}}"#);
         if let Ok(mut pages) = self.pages.try_borrow_mut() {
-            if pages.lines.len().saturating_add(line.len()) > MOST_WAITING {
-                pages.lost = pages.lost.saturating_add(1);
-            } else {
-                pages.lines.push_str(&line);
-            }
+            pages.lines.push(line.as_bytes(), self.seconds());
+        }
+    }
+
+    // Use elapsed time for retention even when wall time isn't available.
+    fn seconds(&self) -> u64 {
+        #[cfg(target_os = "none")]
+        return ferrgate_unit::now() / 1_000_000_000;
+        #[cfg(not(target_os = "none"))]
+        (self.clock)().unwrap_or(0)
+    }
+
+    /// Lines evicted or discarded since startup.
+    #[must_use]
+    pub fn lost(&self) -> u64 {
+        self.pages.try_borrow().map_or(0, |p| p.lines.lost())
+    }
+
+    /// A failed send leaves both the lines and their loss report for retry.
+    pub fn flush(&self, send: impl FnOnce(&[u8]) -> bool) {
+        let Ok(mut pages) = self.pages.try_borrow_mut() else {
+            return;
+        };
+        pages.lines.expire(self.seconds());
+        let lost = pages.lines.lost().saturating_sub(pages.reported);
+        let sent = if lost > 0 {
+            let mut lines = pages.lines.lines().to_vec();
+            lines.extend_from_slice(alloc::format!("{{\"lost\":{lost}}}\n").as_bytes());
+            send(&lines)
+        } else {
+            pages.lines.queued() > 0 && send(pages.lines.lines())
+        };
+        if sent {
+            pages.reported = pages.lines.lost();
+            pages.lines.delivered();
         }
     }
 
     /// The lines since last asked, whole ones; none when there are none.
     #[must_use]
     pub fn take(&self) -> Option<Vec<u8>> {
-        let mut pages = self.pages.try_borrow_mut().ok()?;
-        let lost = core::mem::take(&mut pages.lost);
-        let mut lines = core::mem::take(&mut pages.lines);
-        if lost > 0 {
-            let _ = writeln!(lines, r#"{{"lost":{lost}}}"#);
-        }
-        (!lines.is_empty()).then(|| lines.into_bytes())
+        let mut lines = None;
+        self.flush(|batch| {
+            lines = Some(batch.to_vec());
+            true
+        });
+        lines
     }
 }
 

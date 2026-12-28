@@ -29,6 +29,7 @@ bench = false
 ferrix-net = { path = "../../../../../lib/network/net" }
 ferrgate-proto.workspace = true
 ferrgate-ring.workspace = true
+ferrgate-heap.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
@@ -37,7 +38,6 @@ ferrix-blkclient = { path = "../../../../../lib/fs/blkclient" }
 ferrix-native-abi = { path = "../../../../../lib/proto/native-abi" }
 ferrix-netring = { path = "../../../../../lib/proto/netring" }
 ferrix-netswitch = { path = "../../../../../lib/proto/netswitch" }
-ferrgate-heap.workspace = true
 ferrgate-unit.workspace = true
 
 [dev-dependencies]

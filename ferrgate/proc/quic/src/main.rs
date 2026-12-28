@@ -335,17 +335,18 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> Result<(), &'static str> {
                 send(&peer, frames)?;
             }
             if let Some((_, figures)) = source.figures
-                && let Some(message) =
-                    facts.message(&peers.facts(limiter.as_ref().map_or(0, Limiter::refused)))
+                && let Some(message) = facts.message(&peers.facts(
+                    limiter.as_ref().map_or(0, Limiter::refused),
+                    log.as_ref().map_or(0, Logbook::lost),
+                ))
             {
                 let _ = figures.write(&message);
             }
             if let (Some(log), Some((_, figures))) = (&log, source.figures)
                 && now() >= log_at
-                && let Some(lines) = log.take()
             {
                 log_at = now().saturating_add(1_000_000_000);
-                let _ = figures.write(&encode_log(&lines));
+                log.flush(|lines| figures.write(&encode_log(lines)).is_ok());
             }
             if moved {
                 ring(&link);
@@ -531,10 +532,11 @@ impl Peers {
     }
 
     /// `requests` is how many the limiter refused.
-    fn facts(&self, requests: u64) -> Vec<u64> {
+    fn facts(&self, requests: u64, lost: u64) -> Vec<u64> {
         let mut facts = vec![u64::try_from(self.map.len()).unwrap_or(0)];
         facts.extend_from_slice(&self.counts);
         facts.push(requests);
+        facts.push(lost);
         facts
     }
 

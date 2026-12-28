@@ -12,6 +12,7 @@
 
 extern crate alloc;
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
@@ -45,6 +46,13 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "notOurs",
             "cookies",
             "cookiesTaken",
+            "tcpStreams",
+            "tcpPending",
+            "tcpClosing",
+            "tcpUnaccounted",
+            "tcpUnaccountedBytes",
+            "tcpRxQueued",
+            "tcpTxQueued",
         ],
     ),
     (
@@ -72,6 +80,7 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "noPlace",
             "limited",
             "limitedRequests",
+            "logLost",
         ],
     ),
     (
@@ -84,6 +93,7 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "failed",
             "unavailable",
             "limitedRequests",
+            "logLost",
         ],
     ),
     ("files", &["sent", "current", "missing", "bytes"]),
@@ -104,9 +114,11 @@ const COUNTERS: &[(&str, &[&str])] = &[
             "lookFailures",
             "renewals",
             "renewalFailures",
+            "logQueuedBytes",
+            "logLost",
         ],
     ),
-    ("status", &["answers"]),
+    ("status", &["answers", "logLost"]),
 ];
 
 /// A unit, as last heard.
@@ -150,6 +162,8 @@ pub fn figures(units: &[Heard], now: u64, samples: u64) -> String {
 /// How many moments the history keeps, and how far apart at first.
 const MOMENTS: usize = 240;
 const STEP: u64 = 5_000;
+const TCP_EVENTS: usize = 64;
+const EVENT_AGE_MS: u64 = ferrgate_unit::LOG_LIFETIME * 1000;
 
 /// What the history keeps of each moment: the sums a page draws its lines
 /// from. Every one but `memory` only grows while its units run.
@@ -194,6 +208,14 @@ const KEPT: [(&str, &[(&str, &str)]); 8] = [
     ("signMs", &[("keys", "totalMs")]),
 ];
 
+/// A silent unit or an older sender cannot confirm a zero.
+const NET_GAUGES: [(&str, &str); 3] = [
+    ("netMemory", "memory"),
+    ("tcpStreams", "tcpStreams"),
+    ("tcpUnaccounted", "tcpUnaccounted"),
+];
+type Moment = (u64, [u64; KEPT.len()], [Option<u64>; NET_GAUGES.len()]);
+
 /// The figures since the start, in at most [`MOMENTS`] moments: when they are
 /// full every second one goes and the step between them doubles, so the whole
 /// time stays in sight at a fixed cost.
@@ -201,7 +223,11 @@ const KEPT: [(&str, &[(&str, &str)]); 8] = [
 pub struct History {
     step: u64,
     next: u64,
-    moments: Vec<(u64, [u64; KEPT.len()])>,
+    moments: Vec<Moment>,
+    // Keep transitions even when the chart's step grows to hours.
+    tcp_events: VecDeque<(u64, u64)>,
+    tcp_active: bool,
+    overwritten: u64,
 }
 
 impl Default for History {
@@ -210,20 +236,57 @@ impl Default for History {
             step: STEP,
             next: 0,
             moments: Vec::new(),
+            tcp_events: VecDeque::new(),
+            tcp_active: false,
+            overwritten: 0,
         }
     }
 }
 
 impl History {
-    /// Keep `units` as they are at `now`, if a step has passed.
-    pub fn note(&mut self, units: &[Heard], now: u64) {
-        if now < self.next
-            || !units
-                .iter()
-                .any(|unit| unit.name == "net" && !unit.facts.is_empty())
+    fn expire_events(&mut self, now: u64) {
+        while self
+            .tcp_events
+            .front()
+            .is_some_and(|&(at, _)| now.saturating_sub(at) >= EVENT_AGE_MS)
         {
+            self.tcp_events.pop_front();
+        }
+    }
+
+    /// Record the start and end of an episode on fresh reports only. A
+    /// silent unit or an old sender cannot signal recovery.
+    pub fn note_tcp(&mut self, net: &Heard) {
+        if net.name != "net" {
             return;
         }
+        let Some(n) = value(core::slice::from_ref(net), "net", "tcpUnaccounted") else {
+            return;
+        };
+        if self.tcp_active == (n > 0) {
+            return;
+        }
+        self.tcp_active = n > 0;
+        self.expire_events(net.at);
+        if self.tcp_events.len() >= TCP_EVENTS {
+            self.tcp_events.pop_front();
+            self.overwritten = self.overwritten.saturating_add(1);
+        }
+        self.tcp_events.push_back((net.at, n));
+    }
+
+    /// Keep `units` as they are at `now`, if a step has passed.
+    pub fn note(&mut self, units: &[Heard], now: u64) {
+        self.expire_events(now);
+        if now < self.next {
+            return;
+        }
+        let Some(net) = units
+            .iter()
+            .find(|unit| unit.name == "net" && !unit.facts.is_empty())
+        else {
+            return;
+        };
         if self.moments.len() >= MOMENTS {
             let mut keep = false;
             self.moments.retain(|_| {
@@ -238,7 +301,12 @@ impl History {
                 sum.saturating_add(value(units, unit, counter).unwrap_or(0))
             })
         });
-        self.moments.push((now, sums));
+        let gauges = if now.saturating_sub(net.at) < SILENT {
+            NET_GAUGES.map(|(_, name)| value(units, "net", name))
+        } else {
+            [None; NET_GAUGES.len()]
+        };
+        self.moments.push((now, sums, gauges));
     }
 
     /// It as JSON: the columns' names, then a row for each moment, its time
@@ -249,11 +317,29 @@ impl History {
         for (name, _) in KEPT {
             let _ = write!(out, r#","{name}""#);
         }
+        for (name, _) in NET_GAUGES {
+            let _ = write!(out, r#","{name}""#);
+        }
+        let _ = write!(
+            out,
+            r#"],"tcpEventsOverwritten":{},"tcpEvents":["#,
+            self.overwritten
+        );
+        for (i, (time, n)) in self.tcp_events.iter().enumerate() {
+            let _ = write!(out, "{}[{time},{n}]", if i == 0 { "" } else { "," });
+        }
         out.push_str(r#"],"rows":["#);
-        for (at, (time, sums)) in self.moments.iter().enumerate() {
+        for (at, (time, sums, gauges)) in self.moments.iter().enumerate() {
             let _ = write!(out, "{}[{time}", if at == 0 { "" } else { "," });
             for sum in sums {
                 let _ = write!(out, ",{sum}");
+            }
+            for gauge in gauges {
+                if let Some(n) = gauge {
+                    let _ = write!(out, ",{n}");
+                } else {
+                    out.push_str(",null");
+                }
             }
             out.push(']');
         }
@@ -431,6 +517,91 @@ mod tests {
     }
 
     #[test]
+    fn tcp_memory_survives_the_facts_link_and_missing_samples_stay_unknown() {
+        use ferrgate_unit::{MOST_FACTS, decode_facts, encode_facts};
+        let mut history = History::default();
+        let mut net = heard("net", &facts(1234, &[0; 16]), 0);
+        history.note(core::slice::from_ref(&net), 0);
+        assert!(history.json().ends_with(",1234,null,null]]}"));
+
+        net.facts.extend([10, 2, 5, 3, 3072, 80, 120]);
+        assert!(net.facts.len() <= MOST_FACTS);
+        net.facts = decode_facts(&encode_facts(&net.facts)).unwrap();
+        net.at = STEP;
+        let units = [net];
+        let json = figures(&units, STEP, 1);
+        assert!(json.contains(concat!(
+            r#""tcpStreams":10,"tcpPending":2,"tcpClosing":5,"tcpUnaccounted":3,"#,
+            r#""tcpUnaccountedBytes":3072,"tcpRxQueued":80,"tcpTxQueued":120"#
+        )));
+        history.note(&units, STEP);
+        assert!(history.json().ends_with(",1234,10,3]]}"));
+        history.note(&units, STEP + SILENT);
+        assert!(history.json().ends_with(",null,null,null]]}"));
+    }
+
+    #[test]
+    fn log_counters_follow_the_existing_fields_on_each_link() {
+        let units = [
+            heard("http", &facts(0, &[0, 0, 0, 0, 0, 0, 7, 8]), 0),
+            heard(
+                "quic",
+                &facts(0, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 12]),
+                0,
+            ),
+            heard("status", &facts(0, &[1, 2]), 0),
+            heard(
+                "keys",
+                &facts(0, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 524_288, 16]),
+                0,
+            ),
+        ];
+        let json = figures(&units, 0, 0);
+        assert!(json.contains(r#""limitedRequests":7,"logLost":8"#));
+        assert!(json.contains(r#""limitedRequests":11,"logLost":12"#));
+        assert!(json.contains(r#""answers":1,"logLost":2"#));
+        assert!(json.contains(r#""logQueuedBytes":524288,"logLost":16"#));
+    }
+
+    #[test]
+    fn full_charts_and_event_ring_still_fit_one_figures_reply() {
+        let max = u64::MAX;
+        let history = History {
+            moments: vec![(max, [max; KEPT.len()], [Some(max); NET_GAUGES.len()]); MOMENTS],
+            tcp_events: VecDeque::from([(max, max); TCP_EVENTS]),
+            overwritten: max,
+            ..History::default()
+        };
+        assert!(history.json().len() + 8 <= 65_536);
+    }
+
+    #[test]
+    fn tcp_events_survive_between_steps_wrap_and_expire_even_in_silence() {
+        let mut history = History::default();
+        let mut net = heard("net", &facts(0, &[0; 16]), 0);
+        net.facts.extend([3, 0, 0, 3, 3072, 0, 0]);
+        history.note_tcp(&net);
+        history.note_tcp(&net);
+        history.note_tcp(&heard("net", &facts(0, &[]), 1));
+        assert!(history.json().contains(r#""tcpEvents":[[0,3]]"#));
+        for at in 1..=TCP_EVENTS as u64 {
+            net.at = at;
+            net.facts[COMMON.len() + 19] = if at % 2 == 0 { 3 } else { 0 };
+            history.note_tcp(&net);
+        }
+        assert_eq!(history.tcp_events.len(), TCP_EVENTS);
+        assert!(
+            history
+                .json()
+                .contains(r#""tcpEventsOverwritten":1,"tcpEvents":[[1,0],[2,3]"#)
+        );
+        history.note(&[], EVENT_AGE_MS + TCP_EVENTS as u64 - 1);
+        assert_eq!(history.tcp_events.len(), 1);
+        history.note(&[], EVENT_AGE_MS + TCP_EVENTS as u64);
+        assert!(history.tcp_events.is_empty());
+    }
+
+    #[test]
     fn the_history_keeps_the_whole_time_in_a_fixed_room() {
         let mut history = History::default();
         let mut now = 0;
@@ -444,7 +615,7 @@ mod tests {
         assert!(history.moments.is_sorted());
         assert!(history.json().len() < 40_000);
         assert!(history.json().starts_with(
-            r#"{"columns":["uptimeMs","memory","awakeMs","bytesIn","bytesOut","visits","replies","signed","signMs"],"rows":[[0,0,7,"#
+            r#"{"columns":["uptimeMs","memory","awakeMs","bytesIn","bytesOut","visits","replies","signed","signMs","netMemory","tcpStreams","tcpUnaccounted"],"tcpEventsOverwritten":0,"tcpEvents":[],"rows":[[0,0,7,"#
         ));
     }
 

@@ -218,6 +218,12 @@ impl Facts {
         ]
     }
 
+    /// Whether to collect counters that need a walk of the unit's state.
+    #[must_use]
+    pub fn due(&self) -> bool {
+        self.told() && now() >= self.next
+    }
+
     /// Say this unit's `counters`, if a second has passed. A reader that is
     /// gone or behind costs nothing: the message is dropped.
     pub fn tell(&mut self, counters: &[u64]) {

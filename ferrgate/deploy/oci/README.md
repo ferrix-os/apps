@@ -32,7 +32,7 @@ minute, and the units that serve ask it every 15 seconds:
 | `site.fgs` | the site from then on. `publish.py sign` makes it: compressed, bundled, and signed by the publisher, so whoever can write to the bucket still cannot change a page. The image keeps its own site and serves that until the first look; only a site signed later than the image was made replaces it |
 | `chain.pem` | the certificate chain for new connections, if it is for the key in the vault, valid now, and newer |
 | `renew` | a renewal before it is due, once: the object holds the moment of the wish, seconds since the epoch (`date +%s`) |
-| `access-TIME.jsonl` | the access log, written every ten minutes; give the bucket a rule that deletes it after a while |
+| `access-TIME.jsonl` | the access log, normally written every ten minutes. For 30-day archive retention, set a 30-day expiry on the bucket's `access-` prefix. |
 
 With `acme` (`host:port/path` of an authority's directory), `acme-root` (its own
 root, base64 DER), `account` and `account-key` (a second key in the vault, and
@@ -63,3 +63,50 @@ uptime in at most 240 moments: when they are full, every second one goes.
 
 HTTP/3 needs UDP 443 open in the
 cloud's network rules too.
+
+### Reading TCP memory
+
+The demo's **TCP memory** section compares the network unit's memory with
+the number of TCP stream sockets. In `/metrics/now.json`, look under
+`units.net` while `live` is true. Once a second, `fg-net` counts all
+`tcpStreams` and subtracts the following groups.
+
+* `open` counts connections held by the service.
+* `tcpPending` counts handshakes, ready sockets and clients waiting for a place.
+* `tcpClosing` counts sockets the service gave back to TCP, including TIME-WAIT.
+
+The remainder, `tcpUnaccounted`, should be zero. A failed handshake that
+leaves the listener's queue without reaching cleanup increases it by one.
+`fg-net: TCP memory` appears in the log when the count first becomes
+positive and when it returns to zero. The history keeps `netMemory`,
+`tcpStreams` and `tcpUnaccounted` together. A missing reading is `null`.
+
+`tcpUnaccountedBytes` estimates the heap blocks for those socket records
+using the native allocator's size class. It excludes table nodes and
+buffers. `tcpRxQueued` and `tcpTxQueued` count unread and unacknowledged
+payload bytes across all streams. The allocator keeps freed blocks for
+reuse, so unit memory can stay high after the socket count drops.
+
+`/metrics/history.json` also has a separate `tcpEvents` ring. Each pair
+gives uptime in milliseconds and the unaccounted count when it first
+rose above zero or returned to zero. The latest 64 transitions last up
+to 30 days. `tcpEventsOverwritten` counts early evictions. Chart
+compaction and access log traffic leave this ring alone.
+
+### Access log memory
+
+HTTP and HTTP/3 each queue up to 32 KiB or 512 complete lines. The relay
+forwards each batch directly. The upload ring holds up to 512 KiB or
+8,192 lines. Across the three access rings this allows 576 KiB of payload
+and 144 KiB of line metadata on a 64-bit build, excluding temporary
+messages and requests still awaiting an answer.
+
+Each ring discards the oldest whole lines first when either
+limit is reached and expires lines at 30 days of elapsed time. Successful
+writes free the queued space for reuse. Failed sends at the source and
+failed uploads leave the lines queued for retry. A restart clears the rings.
+
+The dashboard reads `logLost` from the HTTP, HTTP/3, status and upload
+units in `/metrics/now.json`. These count discarded lines at each stage,
+including relay writes that failed. The upload unit also reports
+`logQueuedBytes`. Uploaded objects have a separate bucket lifetime.

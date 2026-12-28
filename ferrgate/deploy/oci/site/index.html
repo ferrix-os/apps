@@ -53,6 +53,34 @@
 <h2 class="group">Units of the web server</h2>
 <section class="plot"><div class="scroll"><table><thead><tr><th>Unit</th><th>State</th><th>Uptime</th><th>Start</th><th>Memory</th><th>Peak</th><th>Limit</th><th>Active</th><th>Wake-ups</th><th>Kernel objects</th><th>Refusals</th></tr></thead><tbody id="units"></tbody></table></div>
 <p class="hint">The web server is split into processes that share nothing but the links between them. The one that reads the network has no key, and the one that holds the key's access cannot read a file. “Active” is the time a unit was not asleep; “Start” counts the service's restarts, and a restart sets the counters back to zero.</p></section>
+<h2 class="group">TCP memory</h2>
+<div class="tables charts">
+<section class="plot"><div><h2>Network unit memory</h2><small id="h-net-memory-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="Memory held by the network unit since startup"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-net-memory-area"/><path class="line" id="h-net-memory-line"/></svg>
+<div><small id="h-net-memory-from">—</small><small id="h-net-memory-peak">—</small><small>Now</small></div></section>
+<section class="plot"><div><h2>TCP sockets</h2><small id="h-streams-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="TCP stream sockets held since startup"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-streams-area"/><path class="line" id="h-streams-line"/></svg>
+<div><small id="h-streams-from">—</small><small id="h-streams-peak">—</small><small>Now</small></div></section>
+<section><h2>Socket ownership</h2><dl>
+<dt>Open / waiting / closing</dt><dd id="tcpOwners">—</dd>
+<dt>Unaccounted sockets</dt><dd id="tcpUnaccounted">—</dd>
+<dt>Memory in those records</dt><dd id="tcpUnaccountedBytes">—</dd>
+<dt>Unread / unacknowledged</dt><dd id="tcpQueues">—</dd></dl>
+<p class="hint">Closing includes TIME-WAIT. A growing unaccounted count suggests sockets left behind after cleanup. Record memory excludes buffers.</p></section>
+<section class="plot"><div><h2>Unaccounted sockets</h2><small id="h-unaccounted-now">—</small></div>
+<svg viewBox="0 0 720 112" preserveAspectRatio="none" role="img" aria-label="TCP sockets without a known owner since startup"><path class="grid" d="M0 10H720M0 55H720M0 100H720"/><path class="area" id="h-unaccounted-area"/><path class="line" id="h-unaccounted-line"/></svg>
+<div><small id="h-unaccounted-from">—</small><small id="h-unaccounted-peak">—</small><small>Now</small></div></section>
+<section><h2>TCP memory events</h2><dl>
+<dt>Latest change</dt><dd id="tcpLatest">—</dd>
+<dt>At uptime</dt><dd id="tcpAt">—</dd>
+<dt>Events kept / overwritten</dt><dd id="tcpEventCounts">—</dd></dl>
+<p class="hint">The last 64 starts and recoveries stay visible for up to 30 days. The event list refreshes once a minute.</p></section>
+<section><h2>Access log</h2><dl>
+<dt>Waiting for upload</dt><dd id="logQueued">—</dd>
+<dt>Lost at HTTP / HTTP/3</dt><dd id="logSources">—</dd>
+<dt>Lost at relay / upload</dt><dd id="logDelivery">—</dd></dl>
+<p class="hint">Each queue drops its oldest lines when full or after 30 days. Loss counts reset on restart.</p></section>
+</div>
 <h2 class="group">Traffic</h2>
 <div class="tables">
 <section><h2>Network</h2><dl>

@@ -415,6 +415,7 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
         refused_said: 0,
         refused_at: 0,
     };
+    let mut unaccounted = false;
     loop {
         let millis = now().checked_div(1_000_000).unwrap_or(0);
         let moved = match state.turn(millis) {
@@ -424,7 +425,24 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 return 6;
             }
         };
-        if let Wire::Netd(ring) = &state.wire {
+        if let Wire::Netd(ring) = &state.wire
+            && facts.due()
+        {
+            let tcp = state.net.tcp_memory();
+            if unaccounted != (tcp.unaccounted > 0) {
+                unaccounted = tcp.unaccounted > 0;
+                ferrix_rt::notice!(
+                    "fg-net: TCP memory: {} unaccounted ({} bytes), {} streams, {} open, {} pending, {} closing, {} rx bytes, {} tx bytes",
+                    tcp.unaccounted,
+                    tcp.unaccounted_bytes,
+                    tcp.streams,
+                    state.net.open(),
+                    tcp.pending,
+                    tcp.closing,
+                    tcp.rx_queued,
+                    tcp.tx_queued
+                );
+            }
             let [frames_in, bytes_in, frames_out, bytes_out] = ring.moved;
             let [unmatched, backlog, _, udp, icmp, other] = state.net.unmatched_reasons();
             let [_, malformed, not_ours] = state.net.packet_drops();
@@ -446,6 +464,13 @@ fn main(bootstrap: ferrix_rt::Bootstrap) -> i32 {
                 not_ours,
                 cookies,
                 came_back,
+                tcp.streams,
+                tcp.pending,
+                tcp.closing,
+                tcp.unaccounted,
+                tcp.unaccounted_bytes,
+                tcp.rx_queued,
+                tcp.tx_queued,
             ]);
         }
         if !moved {

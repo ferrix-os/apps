@@ -44,6 +44,13 @@ let history, last, timer, pending, paused = false, polls = 0;
 
 // What the history holds, as what happened between two of its moments.
 function drawHistory() {
+  if (el('tcpLatest') && Array.isArray(history?.tcpEvents)) {
+    const events = history.tcpEvents;
+    const [at, n] = events.at(-1) ?? [];
+    show('tcpLatest', !events.length ? 'None recorded' : n ? num(n) + ' unaccounted' : 'Recovered');
+    show('tcpAt', whole(at) ? age(at) : '—');
+    show('tcpEventCounts', num(events.length) + ' / ' + num(history.tcpEventsOverwritten));
+  }
   if (!history || history.rows.length < 3) return;
   const at = name => history.columns.indexOf(name);
   const from = age(history.rows.at(-1)[0] - history.rows[0][0]) + ' ago';
@@ -55,6 +62,12 @@ function drawHistory() {
     return more === null ? null : more * ms / (row[0] - was[0]);
   };
   line('h-memory', bytes, row => row[at('memory')]);
+  for (const [id, key, format] of [['h-net-memory', 'netMemory', bytes], ['h-streams', 'tcpStreams', num], ['h-unaccounted', 'tcpUnaccounted', num]]) {
+    const column = at(key);
+    if (column < 0 || !el(id + '-line')) continue;
+    line(id, format, row => whole(row[column]) ? row[column] : null);
+    if (!whole(history.rows.at(-1)[column])) show(id + '-now', '—');
+  }
   line('h-awake', percent, per('awakeMs', 100));
   line('h-out', flow, per('bytesOut', 1000));
   line('h-visits', n => few(n) + '/min', per('visits', 60000));
@@ -99,6 +112,21 @@ function render(m, ms) {
   say('bytesOut', net.bytesOut, bytes);
   show('flow', maybe(rate('net', 'bytesIn'), flow) + ' / ' + maybe(rate('net', 'bytesOut'), flow));
   pair('frames', net.framesIn, net.framesOut);
+  if (el('tcpOwners')) {
+    const tcp = net.live ? net : {};
+    const owners = [tcp.open, tcp.tcpPending, tcp.tcpClosing];
+    show('tcpOwners', owners.every(whole) ? owners.map(num).join(' / ') : '—');
+    say('tcpUnaccounted', tcp.tcpUnaccounted);
+    say('tcpUnaccountedBytes', tcp.tcpUnaccountedBytes, bytes);
+    pair('tcpQueues', tcp.tcpRxQueued, tcp.tcpTxQueued, bytes);
+    el('tcpUnaccounted').classList.toggle('retained', tcp.tcpUnaccounted > 0);
+  }
+  if (el('logQueued')) {
+    const lost = unit => unit.live ? unit.logLost : undefined;
+    say('logQueued', keys.live ? keys.logQueuedBytes : undefined, bytes);
+    pair('logSources', lost(http), lost(quic));
+    pair('logDelivery', lost(status), lost(keys));
+  }
   for (const key of ['open', 'accepted', 'refused', 'unmatchedTcp', 'backlogFull', 'unboundUdp', 'icmp', 'otherProtocols', 'malformed', 'notOurs']) say(key, net[key]);
   pair('cookies', net.cookies, net.cookiesTaken);
   for (const key of ['open', 'connections', 'ok', 'errors', 'repeated', 'broken', 'noPlace']) say('q-' + key, quic[key]);

@@ -847,10 +847,22 @@ fn a_request_is_logged_without_its_query_or_its_clients_whole_address() {
     ask(&site, "GET /");
     let line = String::from_utf8(log.take().unwrap()).unwrap();
     assert!(line.contains(r#""2001:db8:5::/48""#), "{line}");
+    ask(&site, "GET /oldest");
     for _ in 0..1_000 {
         ask(&site, "GET /");
     }
+    ask(&site, "GET /newest");
+    let mut attempted = Vec::new();
+    log.flush(|lines| {
+        attempted.extend_from_slice(lines);
+        false
+    });
     let lines = String::from_utf8(log.take().unwrap()).unwrap();
+    assert_eq!(lines.as_bytes(), attempted);
+    assert!(!lines.contains("/oldest"));
+    assert!(lines.contains("/newest"));
+    assert_eq!(log.lost() as usize + lines.lines().count(), 1_003);
+    assert_eq!(log.take(), None);
     assert!(lines.len() < 33_000);
     assert!(lines.lines().last().unwrap().starts_with(r#"{"lost":"#));
 }

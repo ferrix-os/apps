@@ -230,6 +230,44 @@ impl World {
 }
 
 #[test]
+fn tcp_memory_distinguishes_lost_streams_from_queues_and_teardown() {
+    let mut world = World::new();
+    assert_eq!(world.net.tcp_memory(), TcpMemory::default());
+    for _ in 0..3 {
+        world.connect(80);
+    }
+    let id = *world.http.keys().next().unwrap();
+    assert_eq!(world.net.write(id, b"hello", world.now), Some(5));
+    let sample = world.net.tcp_memory();
+    assert_eq!(
+        (sample.streams, sample.pending, sample.tx_queued),
+        (3, 1, 5)
+    );
+    assert_eq!(sample.unaccounted, 0);
+
+    // Recreate the old leak's end state: a closed socket without an owner
+    // or a request for the stack to reap it.
+    let socket = world.net.connections.remove(&id).unwrap().socket;
+    let Some(ferrix_net::Socket::Stream(stream)) = world.net.stack.socket_mut(socket) else {
+        panic!("lost stream");
+    };
+    stream.connection.abort();
+    world.net.on_timer(world.now);
+    let lost = world.net.tcp_memory();
+    assert_eq!(lost.unaccounted, 1);
+    assert!(lost.unaccounted_bytes > 0);
+    world.net.stack.close(socket);
+    let closing = world.net.tcp_memory();
+    assert_eq!((closing.closing, closing.unaccounted), (1, 0));
+    world.net.on_timer(world.now);
+    let clean = world.net.tcp_memory();
+    assert_eq!(
+        (clean.streams, clean.closing, clean.unaccounted_bytes),
+        (2, 0, 0)
+    );
+}
+
+#[test]
 fn response_tail_leaves_without_a_return_ack() {
     let mut world = World::new();
     let socket = world.connect(80);

@@ -33,12 +33,12 @@ ferrgate-pathrules.workspace = true
 ferrgate-proto.workspace = true
 ferrgate-proxy.workspace = true
 ferrgate-ring.workspace = true
+ferrgate-unit.workspace = true
 
 [target.'cfg(target_os = "none")'.dependencies]
 ferrix-rt = { path = "../../../../system/native/rt" }
 ferrgate-heap.workspace = true
 ferrgate-proxy-unit.workspace = true
-ferrgate-unit.workspace = true
 
 [dev-dependencies]
 ferrgate-bundle.workspace = true

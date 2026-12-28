@@ -14,7 +14,7 @@ use ferrgate_latest::What;
 use ferrgate_status_unit::PROOF;
 use ferrgate_tls_unit::certificates;
 use ferrgate_tls_unit::identity::RANDOM;
-use ferrgate_unit::{LOG, wall_seconds};
+use ferrgate_unit::{LOG, LogRing, wall_seconds};
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 use sha2::Digest as _;
@@ -78,7 +78,7 @@ pub struct Errands<'s> {
     /// When to go on with the order, or begin one.
     order_at: u64,
     failures_running: u32,
-    log: Vec<u8>,
+    log: LogRing<MOST_LOG, 8192>,
     log_at: u64,
     looks: u64,
     look_failures: u64,
@@ -123,7 +123,7 @@ impl<'s> Errands<'s> {
             // The bucket may have a renewed chain already: it is looked at first.
             order_at: 2 * LOOK,
             failures_running: 0,
-            log: Vec::new(),
+            log: LogRing::default(),
             log_at: KEEP_LOG,
             looks: 0,
             look_failures: 0,
@@ -143,8 +143,9 @@ impl<'s> Errands<'s> {
 
     /// For the figures: when the certificate ends, when the site was published
     /// (0 for the image's), looks at the bucket and those that failed, and
-    /// certificates renewed and not.
-    pub fn facts(&self) -> [u64; 6] {
+    /// certificates renewed and not, log bytes waiting and lines lost.
+    pub fn facts(&mut self) -> [u64; 8] {
+        self.log.expire(millis() / 1000);
         [
             self.valid.1,
             self.latest(What::Site).map_or(0, |(version, _)| version),
@@ -152,6 +153,8 @@ impl<'s> Errands<'s> {
             self.look_failures,
             self.renewals,
             self.renewal_failures,
+            self.log.queued() as u64,
+            self.log.lost(),
         ]
     }
 
@@ -169,9 +172,9 @@ impl<'s> Errands<'s> {
         } else if self.authority.is_some() && t >= self.wish.look_at {
             self.look_for_wish(vault);
         } else if self.storekeeper.is_some()
-            && !self.log.is_empty()
+            && self.log.queued() != 0
             && (t >= self.log_at
-                || (self.log.len() >= LONG_LOG && self.log_at <= t + KEEP_LOG - LOOK))
+                || (self.log.queued() >= LONG_LOG && self.log_at <= t + KEEP_LOG - LOOK))
         {
             self.keep_log(vault);
         } else if let Some(authority) = &self.settings.authority
@@ -193,9 +196,10 @@ impl<'s> Errands<'s> {
 
     /// Take lines of the access log.
     pub fn log(&mut self, message: &[u8]) {
-        let lines = message.strip_prefix(LOG).unwrap_or(&[]);
-        if self.storekeeper.is_some() && self.log.len() + lines.len() <= MOST_LOG {
-            self.log.extend_from_slice(lines);
+        if self.storekeeper.is_some()
+            && let Some(lines) = message.strip_prefix(LOG)
+        {
+            self.log.push(lines, millis() / 1000);
         }
     }
 
@@ -203,17 +207,20 @@ impl<'s> Errands<'s> {
     fn keep_log(&mut self, vault: &mut Vault<'_>) {
         self.log_at = millis() + KEEP_LOG;
         let name = alloc::format!("access-{}.jsonl", vault.reach.clock());
-        let (settings, log) = (self.settings, core::mem::take(&mut self.log));
+        let (settings, mut log) = (self.settings, core::mem::take(&mut self.log));
         let kept = self.at_store(vault, |session, clock| {
-            session.store(settings, clock, &name, &log)
+            session.store(settings, clock, &name, log.lines())
         });
+        self.log = log;
         let why = match kept {
-            Ok(reply) if reply.status == 200 => return,
+            Ok(reply) if reply.status == 200 => {
+                self.log.delivered();
+                return;
+            }
             Ok(reply) => Error::Status(reply.status),
             Err(why) => why,
         };
         // Kept for the next time.
-        self.log = log;
         self.look_failures += 1;
         if self.look_failures.is_power_of_two() {
             ferrix_rt::notice!("fg-keys-oci: the access log was not kept: {}", said(why));
