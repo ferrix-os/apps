@@ -16,8 +16,9 @@ use zeroize::Zeroizing;
 
 use crate::{Client, Error, Network, Result, Service, Settings, Stream as _, http, what};
 
-/// How long a token is used, seconds: Oracle's last an hour at least.
-const FRESH: u64 = 2400;
+/// How long a token is used, seconds: Oracle's storage takes one for about 20
+/// minutes.
+const FRESH: u64 = 900;
 /// The longest metadata answer.
 const LONGEST: usize = 16_384;
 
