@@ -5,6 +5,7 @@ import Fx.Controls
 
 struct GroupRow {
     key: string
+    shown: string
     what: string
     detail: string
     value: string
@@ -131,6 +132,15 @@ export component MetricsPage : Item {
                 border.color: modelData.selected ? Theme.accent : Theme.line
                 Rectangle { visible: modelData.marked; x: 1; y: 12; width: 4; height: 52; radius: 2; color: Theme.red }
                 Text {
+                    x: 26 + keyText.implicitWidth; y: 10; width: page.listW - 140 - keyText.implicitWidth; height: 22
+                    visible: width > 30
+                    elide: Text.ElideRight
+                    text: modelData.shown
+                    font: Theme.sans(12)
+                    color: Theme.ink3
+                }
+                Text {
+                    id: keyText
                     x: 16; y: 9; width: page.listW - 140; height: 22
                     elide: Text.ElideRight
                     text: modelData.key

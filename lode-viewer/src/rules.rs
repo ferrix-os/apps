@@ -1,5 +1,5 @@
 //! What the viewer adds to records as it reads them: the client's network
-//! (`ferrix_lode_core::client`) and a label (`ferrix_lode_core::label`), by
+//! (`ferrix_lode_core::client`), whose it is ([`crate::networks`]) and a label (`ferrix_lode_core::label`), by
 //! lode's built-in rules and, before them, the person's own, from
 //! `~/.config/ferrix/lode/labels.rules`:
 //!
@@ -65,6 +65,9 @@ pub fn add_to(record: &mut Record) -> usize {
     let before = record.fields.len();
     if let Some(network) = client::of(record) {
         record.push(CLIENT, network.as_bytes());
+    }
+    if let Some(networks) = crate::networks::table() {
+        networks.add_to(record);
     }
     if let Some(label) = label::of(rules(), record) {
         record.push(LABEL, label.as_bytes());

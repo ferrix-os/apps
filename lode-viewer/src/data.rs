@@ -374,6 +374,15 @@ pub fn kind_of(record: &Record) -> Kind {
 }
 
 impl Log {
+    /// Say again what the rules say of every record: they are others now.
+    pub fn say_again(&mut self) {
+        for entry in &mut self.entries {
+            let own = entry.record.fields.len().saturating_sub(entry.row.added);
+            entry.record.fields.truncate(own);
+            entry.row.added = crate::rules::add_to(&mut entry.record);
+        }
+    }
+
     /// A log of `records`.
     #[must_use]
     pub fn new(records: Vec<Record>) -> Self {

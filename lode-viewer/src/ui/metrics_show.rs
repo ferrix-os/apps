@@ -120,6 +120,7 @@ pub(super) fn show(view: &mut View, app: &App) {
                 let (first, last) = extent(app, group);
                 GroupRow {
                     key: s(key(group)),
+                    shown: s(group.shown.join(" · ")),
                     what: s(group
                         .parts
                         .iter()
@@ -149,7 +150,12 @@ pub(super) fn show(view: &mut View, app: &App) {
     page.note.set(
         ui,
         s(format!(
-            "{}{}, {} counted, over {}",
+            "{}{}{}, {} counted, over {}",
+            if group.shown.is_empty() {
+                String::new()
+            } else {
+                format!("{}. ", group.shown.join(" · "))
+            },
             if group.marked > 0 {
                 format!("{} marked. ", many(group.marked, "record"))
             } else {

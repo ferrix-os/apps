@@ -299,6 +299,12 @@ fn shell(view: &mut View, app: &App) {
     shell.running.set(ui, running);
     shell.foot_line.set(ui, s(line));
     shell.foot_tier.set(ui, s(tier));
+    let (line, press) = app.networks.line();
+    shell.networks.set(ui, s(line));
+    shell.networks_press.set(ui, s(press));
+    shell
+        .networks_old
+        .set(ui, app.networks.day_us.is_some_and(crate::networks::is_old));
     let used = match &app.origin {
         Origin::Store(_) => (app.status.used as f32 / BUDGET as f32).clamp(0.0, 1.0),
         Origin::File(_) => 0.0,
@@ -829,6 +835,7 @@ pub(super) fn shell_action(app: &App, signal: ShellSignal) -> Vec<Action> {
             3 => Action::Page(Page::Metrics),
             _ => Action::Page(Page::Machines),
         },
+        ShellSignal::NetworksUpdate => Action::NetworksUpdate,
         ShellSignal::SavedQuery(index) => Action::Saved(usize::try_from(index).unwrap_or(0)),
         ShellSignal::NewSaved => Action::NewSaved,
         ShellSignal::SavedName(name) => Action::SavedName(name.to_string()),

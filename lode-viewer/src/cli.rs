@@ -382,6 +382,14 @@ pub fn receive_root() -> Option<PathBuf> {
 
 /// The state the options ask for, on a viewer whose records are read.
 fn settle(mut app: App, options: &Options) -> App {
+    if let Some(root) = receive_root() {
+        if options.render.is_some() {
+            app.networks.open_now(&root);
+            app.log.say_again();
+        } else {
+            app.networks.open(&root);
+        }
+    }
     if !options.no_remotes
         && let Some(path) = crate::remote::config_path()
     {

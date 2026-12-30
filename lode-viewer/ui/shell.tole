@@ -37,6 +37,10 @@ export component Shell : Rectangle {
     property bool running
     property string footLine
     property string footTier
+    // The table of networks: its day, and what a press does.
+    property string networks
+    property string networksPress
+    property bool networksOld
     property real used
     // The menus, when open, and where the boot menu stands.
     property bool bootMenuOpen
@@ -69,6 +73,7 @@ export component Shell : Rectangle {
     signal boot(int row)
     signal machine(int row)
     signal addMachine()
+    signal networksUpdate()
 
     color: Theme.bg
 
@@ -246,9 +251,9 @@ export component Shell : Rectangle {
         // lode's state at the foot, the problems above it.
         Item {
             id: foot
-            y: sidebar.height - 92
+            y: sidebar.height - 116
             width: 220
-            height: 92
+            height: 116
             Repeater {
                 model: shell.notices
                 Text {
@@ -278,6 +283,15 @@ export component Shell : Rectangle {
                 color: Theme.ink3
             }
             Text { x: 26; y: 56; height: 20; text: shell.footTier; font: Theme.sans(12); color: Theme.ink4 }
+            Text { x: 26; y: 80; height: 20; text: shell.networks; font: Theme.sans(12); color: shell.networksOld ? Theme.amber : Theme.ink4 }
+            Text {
+                id: networksWord
+                x: 194 - implicitWidth; y: 80; height: 20
+                text: shell.networksPress
+                font: Theme.sans(12, 500)
+                color: Theme.accent
+            }
+            MouseArea { x: 130; y: 76; width: 76; height: 28; enabled: shell.networksPress != ""; onClicked: shell.networksUpdate() }
         }
     }
 

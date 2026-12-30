@@ -205,7 +205,7 @@ impl Metrics {
         let mut text = String::from(
             "# lode-viewer's metrics, one a line, in the order shown (docs/LOGGING.md §7.7):\n\
              #   metric \"NAME\" [count | sum FIELD | max FIELD] [where EXPRESSION]\n\
-             #          [by FIELD] [split FIELD] [mark EXPRESSION]\n",
+             #          [by FIELD] [show FIELD, ...] [split FIELD] [mark EXPRESSION]\n",
         );
         for metric in &self.own {
             text.push_str(&format!("metric {}\n", metric.text));
@@ -250,6 +250,11 @@ impl Metrics {
             .iter()
             .find(|group| Some(&group.key) == self.group.as_ref())
             .or(groups.first())
+    }
+
+    /// The records say something else now: make the groups again.
+    pub fn forget(&self) {
+        *self.kept.borrow_mut() = None;
     }
 
     /// How many of `group`'s counted records fell in each part of `extent`.

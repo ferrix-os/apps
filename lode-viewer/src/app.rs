@@ -81,6 +81,8 @@ pub enum Action {
     /// The crash at this record shown on the Crashes page: a crash, or
     /// the crash a tombstone or repeat record names.
     ShowCrash(usize),
+    /// Fetch the table of networks.
+    NetworksUpdate,
     /// Show this metric of all there are.
     MetricPick(usize),
     /// The metric's definition typed into: its text now.
@@ -349,6 +351,8 @@ pub struct App {
     pub crash_all: bool,
     /// The Metrics page.
     pub metrics: crate::metrics::Metrics,
+    /// Whose networks are, and in which country.
+    pub networks: crate::networks::Networks,
     /// The program chosen.
     pub crash_program: Option<String>,
     /// The signal chosen.
@@ -448,6 +452,7 @@ impl App {
             raw_names: false,
             crash_all: false,
             metrics: crate::metrics::Metrics::new(),
+            networks: crate::networks::Networks::default(),
             crash_program: None,
             crash_signal: None,
             crash_group: None,
@@ -1312,6 +1317,7 @@ impl App {
                 }
             }
             Action::ShowCrash(index) => self.show_crash(index),
+            Action::NetworksUpdate => self.networks.update(),
             Action::MetricPick(index) => self.metrics.pick(index),
             Action::MetricText(text) => self.metrics.typed(&text),
             Action::MetricAccept => {
@@ -2184,6 +2190,23 @@ pub fn home_short(path: &std::path::Path) -> String {
 }
 
 impl App {
+    /// Look whether the table of networks came; whether something is to be
+    /// shown again.
+    pub fn poll_networks(&mut self) -> bool {
+        let Some(news) = self.networks.poll() else {
+            return false;
+        };
+        if news.table {
+            self.log.say_again();
+            self.metrics.forget();
+            self.refresh();
+        }
+        if let Some(text) = news.say {
+            self.say(text);
+        }
+        true
+    }
+
     /// Say `text`, with nothing to do about it.
     fn say(&mut self, text: String) {
         self.toast = Some(text);

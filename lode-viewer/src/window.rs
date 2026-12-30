@@ -272,6 +272,12 @@ impl Loop {
         if app.poll_machines(self.ticks) {
             self.dirty = true;
         }
+        if app.poll_networks() {
+            if app.toast.is_some() {
+                self.toast_since = Some(Instant::now());
+            }
+            self.dirty = true;
+        }
         if self.ticks.is_multiple_of(10)
             && let Some(root) = app.machines_root.clone()
             && app.rescan_machines(&root)

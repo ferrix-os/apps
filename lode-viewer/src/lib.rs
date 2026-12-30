@@ -18,6 +18,7 @@ pub mod form;
 pub mod json;
 pub mod lines;
 pub mod metrics;
+pub mod networks;
 pub mod paged;
 pub mod query;
 pub mod remote;
