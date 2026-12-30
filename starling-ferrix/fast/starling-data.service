@@ -1,0 +1,10 @@
+# Starling's directory, made and given to its account at every boot: one from
+# an image that ran Starling as root is root's.
+[Unit]
+Description=Starling's data directory
+Before=starling.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/starling/data

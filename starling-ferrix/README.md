@@ -93,10 +93,11 @@ The Max package uses upstream Starling's own channel implementation.
 ## Beside other services under `fast`
 
 [fast](fast) is the same all-in-one server as a Linux program in an image that
-has more to do, such as Ferrgate's in `ferrgate/deploy/oci`. It starts once the
-network is up and keeps its data in `/var/lib/starling` on the root disk. Build
+has more to do, such as Ferrgate's in `ferrgate/deploy/oci`. It is a service of
+Ferrix's init, so the image is built without `--init`, and runs as an account of
+its own, `starling`. It keeps its data in `/var/lib/starling` on the root disk. Build
 the static executable in a throwaway container, stage the app, and add
-`--app starling` to the image's build:
+`--app starling --account starling=64` to the image's build:
 
 ```bash
 docker run --rm -v "$STARLING_SOURCE:/w" -w /w \
@@ -107,7 +108,8 @@ cp -r fast "$FX/src/user/apps/starling"
 export STARLING_ELF="$STARLING_SOURCE/target/x86_64-unknown-linux-musl/release/starling"
 ```
 
-The first start writes the administrator's password to `/var/lib/starling/log`
-and nowhere else. Read it over SSH, then change it with
+The first start writes the administrator's password to
+`/var/lib/starling/first-password` and nowhere else; the rest of what it says is
+in the machine's log (`svc log starling.service`). Read it as root, then change it with
 `HOME=/var/lib/starling starling set-superuser-password`. Never commit the
 staged `starling` folder. Mumble uses TCP and UDP 64738.

@@ -1,0 +1,22 @@
+# Starling, as an account of its own: it answers the internet, so what it can
+# reach is what it needs. It writes only its data, below /var/lib/starling.
+[Unit]
+Description=Starling, a Mumble server
+Requires=starling-data.service
+After=starling-data.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=starling
+WorkingDirectory=/var/lib/starling
+Environment=HOME=/var/lib/starling NO_COLOR=1
+ExecStart=/usr/lib/starling/run
+Restart=always
+RestartSec=5s
+MemoryMax=256M
+TasksMax=128
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+SystemCallArchitectures=native

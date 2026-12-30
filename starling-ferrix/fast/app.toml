@@ -2,7 +2,7 @@
 [package]
 name = "starling"
 version = "0.2.22"
-description = "Starling, a Mumble server, all in one process, started once the network is up"
+description = "Starling, a Mumble server, all in one process, as a service with an account of its own"
 license = "MIT"
 abi = "linux"
 arches = ["x86_64"]
@@ -13,11 +13,35 @@ from = "starling"
 to = "bin/starling"
 mode = "755"
 
+# The image it is in needs the account: cargo xtask build --account starling=64.
 [[package.files]]
-from = "online.sh"
+from = "starling.service"
 source = "folder"
-to = "etc/ferrix/online.d/starling"
+to = "etc/ferrix/units/starling.service"
+mode = "644"
+
+[[package.files]]
+from = "starling-data.service"
+source = "folder"
+to = "etc/ferrix/units/starling-data.service"
+mode = "644"
+
+[[package.files]]
+from = "data.sh"
+source = "folder"
+to = "usr/lib/starling/data"
 mode = "755"
+
+[[package.files]]
+from = "run.sh"
+source = "folder"
+to = "usr/lib/starling/run"
+mode = "755"
+
+[[package.files]]
+from = "wanted"
+to = "etc/ferrix/units/multi-user.target.wants/starling.service"
+mode = "777"
 
 [build]
 kind = "script"

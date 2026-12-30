@@ -8,3 +8,5 @@ if LC_ALL=C readelf -l "$STARLING_ELF" | grep -q INTERP; then
     exit 1
 fi
 install -m 755 "$STARLING_ELF" "$2/starling"
+# The image starts it: the link `svc enable` would make.
+ln -sfn /etc/ferrix/units/starling.service "$2/wanted"
