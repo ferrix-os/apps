@@ -47,7 +47,9 @@ usage: lode-viewer [FILE.jsonl ...] [-D DIR ...] [options]
   --no-remotes      do not follow the machines of ~/.config/ferrix/lode/machines.conf
   --import FILE.jsonl --into DIR
                     write a JSONL export (a box log) into DIR as lode's store, and exit
-  --page NAME       open on overview, logs or machines
+  --page NAME       open on overview, logs, crashes, metrics or machines
+  --metric METRIC   the Metrics page, on the metric of that name or on a definition:
+                    '\"NAME\" count where EXPR by FIELD split FIELD mark EXPR'
   --form KIND[,KEY[,HOST]]
                     the Add machine form filled so (ssh or tls; agent, file or paste), for --render
   --theme NAME      light or dark
@@ -107,6 +109,8 @@ pub struct Options {
     pub zoom: Option<u64>,
     /// The window's middle, seconds into the day.
     pub at: Option<u64>,
+    /// The metric shown, by its name or its definition.
+    pub metric: Option<String>,
     /// The record selected.
     pub select: Option<u64>,
     /// Follow from the start.
@@ -172,12 +176,12 @@ pub fn parse(arguments: &[String]) -> Asked {
                     let text = value("seconds")?;
                     options.seconds = text.parse().map_err(|_| format!("{text}: not seconds"))?;
                 }
+                "--metric" => options.metric = Some(value("a metric's name or definition")?),
                 "--page" => {
                     let name = value("a page")?;
-                    options.page = Some(
-                        Page::named(&name)
-                            .ok_or(format!("{name} is not a page: overview, logs, machines"))?,
-                    );
+                    options.page = Some(Page::named(&name).ok_or(format!(
+                        "{name} is not a page: overview, logs, crashes, metrics, machines"
+                    ))?);
                 }
                 "--theme" => {
                     options.mode = Some(match value("light or dark")?.as_str() {
@@ -411,6 +415,9 @@ fn settle(mut app: App, options: &Options) -> App {
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     {
         app.load_saved(home.join("ferrix/lode/viewer-queries.conf"));
+        if let Some(problem) = app.metrics.load(home.join("ferrix/lode/metrics.rules")) {
+            eprintln!("lode-viewer: {problem}; your metrics are not used");
+        }
     }
     if let Some(mode) = options.mode {
         app.mode = mode;
@@ -439,6 +446,18 @@ fn settle(mut app: App, options: &Options) -> App {
             app.saved_in_use = Some(index);
         }
         app.refresh();
+    }
+    if let Some(metric) = &options.metric {
+        app.page = Page::Metrics;
+        if !app.metrics.pick_named(metric) {
+            app.metrics.typed(metric);
+            if !app.metrics.accept() {
+                eprintln!(
+                    "lode-viewer: {metric}: no metric of that name, and no definition: {}",
+                    app.metrics.error.unwrap_or("it does not read")
+                );
+            }
+        }
     }
     if let Some(page) = options.page {
         app.page = page;

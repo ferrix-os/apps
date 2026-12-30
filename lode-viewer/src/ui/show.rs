@@ -8,7 +8,7 @@ use super::{
     OverviewPageSignal, SIDEBAR, SavedItem, ShellSignal, SourceShare, Tile, View, WindowLine,
     paint,
 };
-use crate::app::{Action, App, Origin, Page, ZOOMS, clock, clock_ms};
+use crate::app::{Action, App, Origin, Page, ZOOMS, clock};
 use crate::data::{Kind, LEVELS, level_name};
 use crate::lines::group;
 use crate::query::Chip;
@@ -92,14 +92,14 @@ macro_rules! heading_and_track {
         let end = if app.boot + 1 == app.log.boots.len() && app.live {
             "now".to_owned()
         } else {
-            clock(to, app.zone())
+            app.at(to)
         };
         $page
             .boot_label
             .set(ui, s(format!("Boot {}", app.offset_of_boot_label())));
         $page
             .boot_rest
-            .set(ui, s(format!(" · {} → {end}", clock(from, app.zone()))));
+            .set(ui, s(format!(" · {} → {end}", app.at(from))));
         $page.live_state.set(
             ui,
             match (&app.origin, app.live) {
@@ -110,15 +110,14 @@ macro_rules! heading_and_track {
         );
         $page.live.set(ui, app.live);
         let (from, to) = app.window();
-        let zone = app.zone();
         let label = if app.live && app.whole_boot() {
-            format!("live · {}", clock(to, zone))
+            format!("live · {}", app.at(to))
         } else {
             format!(
-                "{} → {} · {} s",
-                clock(from, zone),
-                clock(to, zone),
-                (to - from).div_ceil(1_000_000)
+                "{} → {} · {}",
+                app.at(from),
+                app.at(to),
+                crate::app::duration(to - from)
             )
         };
         $page.track_label.set(ui, s(label));
@@ -172,6 +171,7 @@ pub(super) fn show(view: &mut View, app: &App) {
         (Page::Logs, view.logs.base.common),
         (Page::Machines, view.machines.base.common),
         (Page::Crashes, view.crashes.base.common),
+        (Page::Metrics, view.metrics.base.common),
     ] {
         common.visible.set(ui, app.page == page);
     }
@@ -191,6 +191,7 @@ pub(super) fn show(view: &mut View, app: &App) {
         }
         Page::Machines => super::machines_show::show(view, app),
         Page::Crashes => super::crashes_show::show(view, app),
+        Page::Metrics => super::metrics_show::show(view, app),
     }
     let ui = &mut view.ui;
     let (overview, logs, machines) = view.shown.scrolls;
@@ -241,6 +242,7 @@ fn shell(view: &mut View, app: &App) {
             nav("Overview", app.page == Page::Overview, 0),
             nav("Logs", app.page == Page::Logs, 0),
             nav("Crashes", app.page == Page::Crashes, crashes),
+            nav("Metrics", app.page == Page::Metrics, 0),
             nav("Machines", app.page == Page::Machines, 0),
         ],
     );
@@ -309,6 +311,8 @@ fn shell(view: &mut View, app: &App) {
     );
     if app.boot_menu {
         let zone = app.zone();
+        // The boots are of many days: each says its own.
+        let when = |us: u64| format!("{} {}", crate::app::day(us, zone), clock(us, zone));
         shell.boots.set(
             ui,
             app.log
@@ -321,8 +325,8 @@ fn shell(view: &mut View, app: &App) {
                     title: s(format!("Boot {}", app.log.offset_of(index))),
                     note: s(format!(
                         "{} → {} · {} records · {}",
-                        clock(boot.first_us, zone),
-                        clock(boot.last_us, zone),
+                        when(boot.first_us),
+                        when(boot.last_us),
                         group(boot.range.len() as u64),
                         &boot.hex()[..8]
                     )),
@@ -383,7 +387,6 @@ fn overview(view: &mut View, app: &App) {
     if entries.is_empty() {
         return;
     }
-    let zone = app.zone();
     let (_, span) = app.extent();
     let (_, width) = paint::buckets(app);
     let figures = stats::tiles(entries, span);
@@ -400,7 +403,7 @@ fn overview(view: &mut View, app: &App) {
     let last = |at: Option<u64>| {
         at.map_or_else(
             || "none this boot".to_owned(),
-            |at| format!("last {}", clock(at, zone)),
+            |at| format!("last {}", app.at(at)),
         )
     };
     page.tiles.set(
@@ -424,7 +427,7 @@ fn overview(view: &mut View, app: &App) {
                 foot: s(format!(
                     "peak {} at {}",
                     figures.peak.0,
-                    clock(figures.peak.1, zone)
+                    app.at(figures.peak.1)
                 )),
                 kind: 2,
             },
@@ -474,8 +477,8 @@ fn overview(view: &mut View, app: &App) {
         ui,
         s(format!(
             "In the window · {} → {} · {} lines, warnings and worse first",
-            clock(from, zone),
-            clock(to, zone),
+            app.at(from),
+            app.at(to),
             group(total as u64)
         )),
     );
@@ -488,7 +491,7 @@ fn overview(view: &mut View, app: &App) {
             .map(|entry| WindowLine {
                 level: i32::from(entry.row.level),
                 crash: entry.row.kind == Kind::Crash,
-                time: s(clock_ms(entry.time(), zone)),
+                time: s(app.at_ms(entry.time())),
                 source: s(app.log.sources.name(entry.row.source)),
                 message: s(match entry.row.kind {
                     Kind::Held(count) => {
@@ -539,7 +542,6 @@ fn logs(view: &mut View, app: &App) {
     page.query_error
         .set(ui, s(app.query.error.as_deref().unwrap_or("")));
     // The chips.
-    let zone = app.zone();
     page.boot_chip
         .set(ui, s(format!("boot {}", app.log.offset_of(app.boot))));
     page.window_chip.set(
@@ -548,7 +550,7 @@ fn logs(view: &mut View, app: &App) {
             s("")
         } else {
             let (from, to) = app.window();
-            s(format!("{} → {}", clock(from, zone), clock(to, zone)))
+            s(format!("{} → {}", app.at(from), app.at(to)))
         },
     );
     page.chips.set(
@@ -683,6 +685,7 @@ fn logs(view: &mut View, app: &App) {
         page.minimap.set(ui, paint::minimap(&view.app));
     }
     page.table_height.set(ui, app.table_height);
+    page.dated.set(ui, app.dated());
     page.selected.set(
         ui,
         app.selected
@@ -823,6 +826,7 @@ pub(super) fn shell_action(app: &App, signal: ShellSignal) -> Vec<Action> {
             0 => Action::Page(Page::Overview),
             1 => Action::Page(Page::Logs),
             2 => Action::Crashes,
+            3 => Action::Page(Page::Metrics),
             _ => Action::Page(Page::Machines),
         },
         ShellSignal::SavedQuery(index) => Action::Saved(usize::try_from(index).unwrap_or(0)),

@@ -23,6 +23,8 @@ pub enum Page {
     Machines,
     /// The crashes, grouped.
     Crashes,
+    /// A number for each value of a field.
+    Metrics,
 }
 
 impl Page {
@@ -34,6 +36,7 @@ impl Page {
             "logs" => Some(Page::Logs),
             "machines" => Some(Page::Machines),
             "crashes" => Some(Page::Crashes),
+            "metrics" => Some(Page::Metrics),
             _ => None,
         }
     }
@@ -78,6 +81,24 @@ pub enum Action {
     /// The crash at this record shown on the Crashes page: a crash, or
     /// the crash a tombstone or repeat record names.
     ShowCrash(usize),
+    /// Show this metric of all there are.
+    MetricPick(usize),
+    /// The metric's definition typed into: its text now.
+    MetricText(String),
+    /// Take the definition typed.
+    MetricAccept,
+    /// Put back the one before.
+    MetricCancel,
+    /// Keep the definition under its name.
+    MetricSave,
+    /// Forget the person's metric shown.
+    MetricRemove,
+    /// Begin a metric of what Logs' query finds.
+    MetricNew,
+    /// Show this value of the metric's field.
+    MetricGroup(String),
+    /// The value shown's records in Logs, and one of them selected.
+    MetricInLogs(Option<usize>),
     /// Switch palette.
     Theme(Mode),
     /// Open or close the boot menu.
@@ -326,6 +347,8 @@ pub struct App {
     /// chosen, the group shown (by its program, place and signal) and
     /// the crash of it shown, newest first.
     pub crash_all: bool,
+    /// The Metrics page.
+    pub metrics: crate::metrics::Metrics,
     /// The program chosen.
     pub crash_program: Option<String>,
     /// The signal chosen.
@@ -424,6 +447,7 @@ impl App {
             machines_scroll: 0.0,
             raw_names: false,
             crash_all: false,
+            metrics: crate::metrics::Metrics::new(),
             crash_program: None,
             crash_signal: None,
             crash_group: None,
@@ -1288,6 +1312,26 @@ impl App {
                 }
             }
             Action::ShowCrash(index) => self.show_crash(index),
+            Action::MetricPick(index) => self.metrics.pick(index),
+            Action::MetricText(text) => self.metrics.typed(&text),
+            Action::MetricAccept => {
+                let _ = self.metrics.accept();
+            }
+            Action::MetricCancel => self.metrics.cancel(),
+            Action::MetricSave => {
+                let said = self.metrics.save();
+                self.say(said);
+            }
+            Action::MetricRemove => {
+                let said = self.metrics.remove();
+                self.say(said);
+            }
+            Action::MetricNew => {
+                self.metrics.begin(&self.query.text);
+                self.page = Page::Metrics;
+            }
+            Action::MetricGroup(key) => self.metrics.group = Some(key),
+            Action::MetricInLogs(record) => self.metric_in_logs(record),
             Action::CrashInLogs => {
                 if let Some(index) = self.crash_shown().map(|crash| crash.index) {
                     if let Some(boot) = self
@@ -1761,7 +1805,7 @@ impl App {
             Page::Overview => (&mut self.overview_scroll, self.scroll_most[0]),
             Page::Logs => (&mut self.scroll, self.scroll_most[1]),
             Page::Machines => (&mut self.machines_scroll, self.scroll_most[2]),
-            Page::Crashes => return,
+            Page::Crashes | Page::Metrics => return,
         };
         *scroll = (*scroll + by).clamp(0.0, most);
     }
@@ -1969,6 +2013,37 @@ pub fn clock_hm(us: u64, offset_s: i32) -> String {
     format!("{:02}:{:02}", civil.hour, civil.minute)
 }
 
+/// The day of `us`: `25 Dec`.
+#[must_use]
+pub fn day(us: u64, offset_s: i32) -> String {
+    let civil = ferrix_lode_core::time::Civil::at(us, offset_s);
+    format!(
+        "{} {}",
+        civil.day,
+        ferrix_lode_core::time::month_name(civil.month)
+    )
+}
+
+/// How long `us` microseconds are, in the two units that say it best:
+/// `42 s`, `12 min 5 s`, `3 h 20 min`, `4 d 19 h`.
+#[must_use]
+pub fn duration(us: u64) -> String {
+    let s = us.div_ceil(1_000_000);
+    let two = |many: u64, unit: &str, rest: u64, small: &str| {
+        if rest == 0 {
+            format!("{many} {unit}")
+        } else {
+            format!("{many} {unit} {rest} {small}")
+        }
+    };
+    match s {
+        0..600 => format!("{s} s"),
+        600..3600 => two(s / 60, "min", s % 60, "s"),
+        3600..86_400 => two(s / 3600, "h", s % 3600 / 60, "min"),
+        _ => two(s / 86_400, "d", s % 86_400 / 3600, "h"),
+    }
+}
+
 /// A field's label, for an error that names it.
 #[must_use]
 pub fn field_label(field: FormField) -> &'static str {
@@ -2109,6 +2184,37 @@ pub fn home_short(path: &std::path::Path) -> String {
 }
 
 impl App {
+    /// Say `text`, with nothing to do about it.
+    fn say(&mut self, text: String) {
+        self.toast = Some(text);
+        self.toast_action = None;
+    }
+
+    /// The records of the metric's value shown, in Logs, over the whole boot;
+    /// or the time around `record`.
+    fn metric_in_logs(&mut self, record: Option<usize>) {
+        let groups = self.metrics.groups(&self.log, self.boot);
+        let Some(text) = self
+            .metrics
+            .group_shown(&groups)
+            .map(|group| group.key.clone())
+            .and_then(|key| self.metrics.current().map(|metric| metric.query(&key)))
+        else {
+            return;
+        };
+        self.query.set_text(&text);
+        self.draft = text;
+        self.editing = false;
+        if let Some(index) = record {
+            self.open_in_logs(index);
+        } else {
+            self.span = 0;
+            self.page = Page::Logs;
+            self.refresh();
+            self.scroll = 0.0;
+        }
+    }
+
     /// The UTC offset times are shown at: the boot's own, as lode stored
     /// it.
     #[must_use]
@@ -2117,6 +2223,42 @@ impl App {
             .of_boot(self.boot)
             .first()
             .map_or(0, |entry| entry.record.utc_offset_s)
+    }
+
+    /// Whether the boot shown goes over more than one day: then a time of day
+    /// alone does not say when.
+    #[must_use]
+    pub fn dated(&self) -> bool {
+        self.boot()
+            .is_some_and(|boot| day(boot.first_us, self.zone()) != day(boot.last_us, self.zone()))
+    }
+
+    /// `us` as the pages write it, `time` being its time of day: with its day
+    /// where the boot has several.
+    fn on_its_day(&self, us: u64, time: String) -> String {
+        if self.dated() {
+            format!("{} {time}", day(us, self.zone()))
+        } else {
+            time
+        }
+    }
+
+    /// `17:22:43`, or `25 Dec 17:22:43`.
+    #[must_use]
+    pub fn at(&self, us: u64) -> String {
+        self.on_its_day(us, clock(us, self.zone()))
+    }
+
+    /// `17:21:37.256`, or `25 Dec 17:21:37.256`.
+    #[must_use]
+    pub fn at_ms(&self, us: u64) -> String {
+        self.on_its_day(us, clock_ms(us, self.zone()))
+    }
+
+    /// `17:22`, or `25 Dec 17:22`.
+    #[must_use]
+    pub fn at_hm(&self, us: u64) -> String {
+        self.on_its_day(us, clock_hm(us, self.zone()))
     }
 
     /// The boot's offset as the picker says it.
@@ -2492,6 +2634,22 @@ mod tests {
             super::when("2026-10-23T20:49:24Z"),
             "2026-10-23 20:49:24 UTC"
         );
+    }
+
+    #[test]
+    fn a_span_reads_in_the_units_that_say_it_best() {
+        for (s, said) in [
+            (42, "42 s"),
+            (599, "599 s"),
+            (725, "12 min 5 s"),
+            (3600, "1 h"),
+            (12_010, "3 h 20 min"),
+            (416_364, "4 d 19 h"),
+        ] {
+            assert_eq!(super::duration(s * 1_000_000), said);
+        }
+        assert_eq!(super::day(1_792_776_109_770_158, 0), "23 Oct");
+        assert_eq!(super::day(1_792_776_109_770_158, 7 * 3600), "24 Oct");
     }
 
     #[test]

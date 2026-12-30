@@ -94,6 +94,8 @@ impl Entry {
     pub fn stored(&self) -> Record {
         let mut record = self.record.clone();
         record.priority = self.stored_level();
+        let own = record.fields.len().saturating_sub(self.row.added);
+        record.fields.truncate(own);
         record
     }
 }
@@ -105,6 +107,9 @@ pub struct Row {
     pub level: u8,
     /// Set when a display rule changed the level.
     pub note: Option<Note>,
+    /// How many of the record's last fields are the viewer's, by its rules,
+    /// and not the store's.
+    pub added: usize,
     /// The source's name, in [`Log::sources`].
     pub source: u16,
     /// `_TRANSPORT`, in [`Log::transports`].
@@ -419,6 +424,9 @@ impl Log {
             // with what the table shows; the stored level is the note's.
             let mut record = record;
             record.priority = level;
+            // What the rules say of it too, so `label = "..."` finds what the
+            // table names.
+            let added = crate::rules::add_to(&mut record);
             let source = self.sources.intern(&source_of(&record));
             let transport = self
                 .transports
@@ -432,6 +440,7 @@ impl Log {
                 row: Row {
                     level,
                     note,
+                    added,
                     source,
                     transport,
                     session,

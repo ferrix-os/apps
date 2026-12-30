@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use tole::{CanvasPainter, Painter};
 
-use crate::app::{App, clock, clock_hm};
+use crate::app::App;
 use crate::lines::Line;
 use crate::stats::{self, Bucket, CHATTER_LIMIT_PER_S, Lane};
 use crate::theme::{self, Color, Theme};
@@ -218,7 +218,6 @@ fn track_lanes(app: &App, c: &mut Pen<'_, '_>, t: &Theme, card: Rect) {
     let width = right - left;
     let (start, span) = app.extent();
     let (from, to) = app.window();
-    let zone = app.zone();
     let entries = app.log.of_boot(app.boot);
     let columns = (width / 3.0).max(1.0) as usize;
     let lanes = stats::lanes(entries, &app.log.sources, start, span, columns);
@@ -242,9 +241,9 @@ fn track_lanes(app: &App, c: &mut Pen<'_, '_>, t: &Theme, card: Rect) {
         let text = if step == 4 && app.live {
             "now".to_owned()
         } else if span < 600_000_000 {
-            clock(at, zone)
+            app.at(at)
         } else {
-            clock_hm(at, zone)
+            app.at_hm(at)
         };
         let ink = if step == 4 && app.live {
             theme::GREEN
@@ -565,12 +564,11 @@ pub fn activity(app: &Shared) -> CanvasPainter {
             }
         }
         let (start, _) = app.extent();
-        let zone = app.zone();
         let font = mono(10.5, 400);
         for step in 0..4 {
             let i = (n.saturating_sub(1)) * step / 3;
             let at = start + width * i as u64;
-            let text = clock(at, zone);
+            let text = app.at(at);
             let x = chart.x + slot * i as f32;
             let tx = if step == 3 {
                 x + slot - c.width(&font, &text)

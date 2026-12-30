@@ -7,7 +7,7 @@ use tole::{Model, ModelTracker};
 
 use super::paint::Shared;
 use super::{LineKind, LogLine};
-use crate::app::{App, clock, clock_ms};
+use crate::app::App;
 use crate::data::{Kind, Mark, level_name};
 use crate::lines::{Line, group, held_since};
 
@@ -149,7 +149,6 @@ fn gap(app: &App, older: bool) -> LogLine {
 /// One line of the table, as its delegate shows it.
 #[must_use]
 pub fn row(app: &App, line: &Line) -> LogLine {
-    let zone = app.zone();
     let Some(index) = line.record() else {
         return LogLine::default();
     };
@@ -176,9 +175,9 @@ pub fn row(app: &App, line: &Line) -> LogLine {
                 record,
                 level,
                 crash: entry.row.kind == Kind::Crash,
-                time: clock_ms(entry.time(), zone).into(),
+                time: app.at_ms(entry.time()).into(),
                 source: app.log.sources.name(entry.row.source).into(),
-                text: message.replace('\n', " \\n ").into(),
+                text: labelled(entry, message.replace('\n', " \\n ")).into(),
                 quiet: matches!(entry.row.kind, Kind::Folded(_)),
                 action: "".into(),
             }
@@ -217,8 +216,8 @@ pub fn row(app: &App, line: &Line) -> LogLine {
                 text: format!(
                     "… {} lines held from {source} · {} → {}",
                     group(count),
-                    clock(held_since(entry), zone),
-                    clock(entry.time(), zone)
+                    app.at(held_since(entry)),
+                    app.at(entry.time())
                 )
                 .into(),
                 action: if *open { "Fold" } else { "Expand" }.into(),
@@ -255,8 +254,8 @@ pub fn row(app: &App, line: &Line) -> LogLine {
                 format!(
                     "… {} more like it from {source}{folded} · {} → {}",
                     group(*more as u64),
-                    clock(entry.time(), zone),
-                    clock(b.time(), zone)
+                    app.at(entry.time()),
+                    app.at(b.time())
                 )
             };
             LogLine {
@@ -279,14 +278,17 @@ pub fn row(app: &App, line: &Line) -> LogLine {
                 kind: LineKind::Mark,
                 record,
                 level,
-                text: format!(
-                    "— {what} {} · {}",
-                    clock(entry.time(), zone),
-                    entry.message()
-                )
-                .into(),
+                text: format!("— {what} {} · {}", app.at(entry.time()), entry.message()).into(),
                 ..LogLine::default()
             }
         }
+    }
+}
+
+/// `text`, a record's, with its label after it.
+pub(super) fn labelled(entry: &crate::data::Entry, text: String) -> String {
+    match entry.record.get_str(ferrix_lode_core::label::LABEL) {
+        Some(label) => format!("{text}  [{label}]"),
+        None => text,
     }
 }

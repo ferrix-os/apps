@@ -132,6 +132,8 @@ export component LogsPage : Item {
     // The table.
     property model<LogLine> lines
     property int selected: -1
+    // The boot has several days: a line's time has its day.
+    property bool dated
     property alias scroll: table.contentY
     // Whether the table keeps its newest row in view as records come.
     property alias follow: table.followEnd
@@ -429,8 +431,8 @@ export component LogsPage : Item {
             border.width: 1
             border.color: Theme.line
             Text { x: 42; height: 30; text: "TIME"; font: Theme.sans(11, 600); color: Theme.ink4 }
-            Text { x: 146; height: 30; text: "SOURCE"; font: Theme.sans(11, 600); color: Theme.ink4 }
-            Text { x: 246; height: 30; text: "MESSAGE"; font: Theme.sans(11, 600); color: Theme.ink4 }
+            Text { x: page.dated ? 206 : 146; height: 30; text: "SOURCE"; font: Theme.sans(11, 600); color: Theme.ink4 }
+            Text { x: page.dated ? 306 : 246; height: 30; text: "MESSAGE"; font: Theme.sans(11, 600); color: Theme.ink4 }
             Rectangle { x: 1; y: 30; width: frame.width - 2; height: 1; color: Theme.line }
             ListView {
                 id: table
@@ -461,14 +463,14 @@ export component LogsPage : Item {
                             Badge { x: 12; y: 6; level: modelData.level; crash: modelData.crash }
                             Text { x: 42; height: 28; text: modelData.time; font: Theme.mono(12.5); color: Theme.ink4 }
                             Text {
-                                x: 146; width: 92; height: 28
+                                x: page.dated ? 206 : 146; width: 92; height: 28
                                 elide: Text.ElideRight
                                 text: modelData.source
                                 font: Theme.mono(12.5)
                                 color: Theme.ink
                             }
                             Text {
-                                x: 246; width: parent.width - 256; height: 28
+                                x: page.dated ? 306 : 246; width: parent.width - (page.dated ? 316 : 256); height: 28
                                 elide: Text.ElideRight
                                 text: modelData.text
                                 font: Theme.mono(12.5)

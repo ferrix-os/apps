@@ -1057,3 +1057,78 @@ fn the_header_leaves_the_window_buttons_to_the_compositor() {
     }
     assert!(!click(&mut view, "Dark").is_empty(), "the switch answers");
 }
+
+#[test]
+fn a_metric_is_made_from_the_query_typed_at_saved_and_followed_into_logs() {
+    let dir = std::env::temp_dir().join(format!("lode-metrics-page-{}", std::process::id()));
+    let path = dir.join("metrics.rules");
+    let mut app = App::new(
+        log(),
+        Origin::File("sample.jsonl".into()),
+        "sample".to_owned(),
+    );
+    let total = app.log.entries.len();
+    assert_eq!(app.metrics.load(path.clone()), None);
+    app.query.set_text("id = \"*intel*\"");
+    app.page = Page::Logs;
+    let mut view = view_of(app, (1440, 1000));
+    let _ = click(&mut view, "Metrics");
+    assert!(text_at(&mut view, "Attackers").is_some());
+    // The sample has no attack: the page says so and asks nothing of a press.
+    assert!(text_at(&mut view, "No record of this boot is counted by it.").is_some());
+    // New counts what Logs shows, and is not kept until it is saved.
+    let _ = click(&mut view, "New");
+    assert_eq!(
+        view.app.borrow().metrics.draft,
+        "\"New metric\" count where id = \"*intel*\" by id"
+    );
+    assert!(text_at(&mut view, "New metric (not saved)").is_some());
+    // Its definition is replaced by typing, a letter at a time.
+    let _ = click(&mut view, "metric");
+    let field = text_at(&mut view, "metric").unwrap();
+    view.ui
+        .pointer_move(field.x + field.w + 40.0, field.y + field.h / 2.0);
+    view.ui.pointer_press();
+    view.ui.pointer_release();
+    assert!(view.typing());
+    key(&mut view, "a", "", true);
+    for c in "\"Levels\" by le".chars() {
+        key(&mut view, &c.to_string(), &c.to_string(), false);
+        let _ = view.step();
+    }
+    assert_eq!(view.app.borrow().metrics.draft, "\"Levels\" by le");
+    for c in "vel split id".chars() {
+        key(&mut view, &c.to_string(), &c.to_string(), false);
+    }
+    key(&mut view, "Return", "", false);
+    let _ = view.step();
+    assert!(!view.typing(), "taken: the keys go back");
+    let groups = {
+        let app = view.app.borrow();
+        app.metrics.groups(&app.log, app.boot)
+    };
+    let counted: usize = groups.iter().map(|group| group.counted).sum();
+    assert_eq!(counted, total, "every record has a level");
+    let _ = click(&mut view, "Save");
+    let kept = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        kept.contains("metric \"Levels\" by level split id\n"),
+        "{kept}"
+    );
+    // A value pressed is shown, and its records are Logs' then.
+    let second = &groups[1];
+    let _ = click(&mut view, &second.key);
+    let _ = click(&mut view, "Open in Logs");
+    let app = view.app.borrow();
+    assert_eq!(app.page, Page::Logs);
+    assert_eq!(app.query.text, format!("priority = {}", second.key));
+    let found = app
+        .log
+        .entries
+        .iter()
+        .filter(|entry| app.query.base(entry))
+        .count();
+    assert_eq!(found, second.records.len());
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

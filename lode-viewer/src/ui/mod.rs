@@ -7,6 +7,7 @@
 
 mod crashes_show;
 mod machines_show;
+mod metrics_show;
 pub mod paint;
 pub mod rows;
 mod show;
@@ -119,6 +120,8 @@ pub struct View {
     pub machines: MachinesPage,
     /// Crashes.
     pub crashes: CrashesPage,
+    /// Metrics.
+    pub metrics: MetricsPage,
     /// The crash screenshot last read.
     capture: crashes_show::Capture,
     /// The table's lines.
@@ -152,11 +155,13 @@ impl View {
         let logs = LogsPage::new(&mut ui, Some(content))?;
         let machines = MachinesPage::new(&mut ui, Some(content))?;
         let crashes = CrashesPage::new(&mut ui, Some(content))?;
+        let metrics = MetricsPage::new(&mut ui, Some(content))?;
         for page in [
             overview.common(),
             logs.common(),
             machines.common(),
             crashes.common(),
+            metrics.common(),
         ] {
             let parent = shell.content();
             page.width.bind(&mut ui, move |ui| {
@@ -182,6 +187,7 @@ impl View {
             logs,
             machines,
             crashes,
+            metrics,
             capture: crashes_show::Capture::default(),
             lines,
             app,
@@ -284,6 +290,8 @@ impl View {
                 out.extend(show::machines_action(&self.app.borrow(), signal));
             } else if let Some(signal) = self.crashes.signal(each) {
                 out.extend(crashes_show::action(&self.app.borrow(), signal));
+            } else if let Some(signal) = self.metrics.signal(each) {
+                out.extend(metrics_show::action(&self.app.borrow(), signal));
             }
         }
         out
@@ -320,6 +328,13 @@ impl View {
                     // window, so `/` starts it again.
                     if matches!(action, Action::QueryAccept | Action::QueryCancel) {
                         self.blur_query();
+                    }
+                    // A metric's definition taken or left, the same.
+                    if matches!(action, Action::MetricAccept | Action::MetricCancel)
+                        && self.app.borrow().metrics.error.is_none()
+                        && let Some(item) = self.ui.active_focus_item()
+                    {
+                        self.ui.set_focus(item, false);
                     }
                     // A name taken or left: the keys go back too.
                     if matches!(action, Action::SavedName(_) | Action::SavedEditCancel)

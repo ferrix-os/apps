@@ -1,0 +1,261 @@
+// Metrics: a number for each value of a field, by a definition that is typed
+// here and kept under its name; a value's parts, its course and its records.
+import Fx
+import Fx.Controls
+
+struct GroupRow {
+    key: string
+    what: string
+    detail: string
+    value: string
+    marked: bool
+    selected: bool
+}
+
+struct PartRow {
+    name: string
+    value: string
+    fraction: real
+}
+
+export component MetricsPage : Item {
+    id: page
+    property list<string> names
+    property int nameOn
+    property alias definition: definitionInput.text
+    property string error
+    property bool unsaved
+    property bool own
+    property string summary
+    property string empty
+    property list<GroupRow> groups
+    property string title
+    property string note
+    property bool marked
+    property list<PartRow> parts
+    property list<real> course
+    property string courseFrom
+    property string courseTo
+    property list<AroundRow> records
+    property string more
+
+    signal pick(int index)
+    signal typed(string text)
+    signal accepted()
+    signal cancelled()
+    signal save()
+    signal remove()
+    signal fresh()
+    signal group(int index)
+    signal record(int index)
+    signal openInLogs()
+
+    property real listW: 420
+    property real top: 134
+    property real rightX: 36 + listW + 20
+    property real rightW: page.width - rightX - 36
+
+    Text { x: 36; y: 28; height: 30; text: "Metrics"; font: Theme.sans(18, 600); color: Theme.ink }
+    ComboBox {
+        x: 136; y: 28; width: 250
+        model: page.names
+        currentIndex: page.nameOn
+        onActivated: page.pick(index)
+    }
+    PushButton { x: 398; y: 28; width: 70; height: 30; text: "New"; onClicked: page.fresh() }
+    PushButton { visible: page.unsaved; x: 476; y: 28; width: 70; height: 30; text: "Save"; onClicked: page.save() }
+    PushButton { visible: page.own && !page.unsaved; x: 476; y: 28; width: 84; height: 30; text: "Remove"; onClicked: page.remove() }
+    Text {
+        x: page.width - 36 - implicitWidth; y: 28; height: 30
+        text: page.summary
+        font: Theme.sans(12)
+        color: Theme.ink4
+    }
+
+    // The definition.
+    Rectangle {
+        x: 36; y: 70
+        width: page.width - 72; height: 38
+        radius: 6
+        color: Theme.bg
+        border.width: 1
+        border.color: page.error != "" ? Theme.red : Theme.line
+        clip: true
+        Text { id: metricWord; x: 12; height: 38; text: "metric"; font: Theme.mono(12.5); color: Theme.ink5 }
+        TextInput {
+            id: definitionInput
+            x: 21 + metricWord.implicitWidth
+            width: parent.width - x - 12
+            height: 38
+            font: Theme.mono(12.5)
+            color: Theme.ink
+            cursorColor: Theme.ink
+            selectionColor: alpha(Theme.accent, 0.3)
+            onTextEdited: page.typed(text)
+            onAccepted: page.accepted()
+            Keys.onEscapePressed: page.cancelled()
+        }
+    }
+    Text {
+        visible: page.error != ""
+        x: 48; y: 111; width: page.width - 96; height: 16
+        elide: Text.ElideRight
+        text: page.error
+        font: Theme.sans(11.5)
+        color: Theme.redInk
+    }
+    Text {
+        visible: page.groups.length == 0
+        x: 36; y: page.top + 4; height: 24
+        text: page.empty
+        font: Theme.sans(14)
+        color: Theme.ink3
+    }
+
+    // The values.
+    Flickable {
+        visible: page.groups.length > 0
+        x: 36; y: page.top
+        width: page.listW
+        height: page.height - page.top - 24
+        clip: true
+        contentHeight: 82 * page.groups.length
+        Repeater {
+            model: page.groups
+            Rectangle {
+                y: 82 * index
+                width: page.listW; height: 76
+                radius: 8
+                color: modelData.selected ? Theme.accentBg : rowArea.containsMouse ? Theme.hover : Theme.bg
+                border.width: 1
+                border.color: modelData.selected ? Theme.accent : Theme.line
+                Rectangle { visible: modelData.marked; x: 1; y: 12; width: 4; height: 52; radius: 2; color: Theme.red }
+                Text {
+                    x: 16; y: 9; width: page.listW - 140; height: 22
+                    elide: Text.ElideRight
+                    text: modelData.key
+                    font: Theme.mono(13, 600)
+                    color: Theme.ink
+                }
+                Text {
+                    x: page.listW - 14 - 116; y: 9; width: 116; height: 22
+                    horizontalAlignment: Text.AlignRight
+                    text: modelData.value
+                    font: Theme.mono(13, 600)
+                    color: modelData.marked ? Theme.redInk : Theme.ink
+                }
+                Text {
+                    x: 16; y: 30; width: page.listW - 30; height: 18
+                    elide: Text.ElideRight
+                    text: modelData.what
+                    font: Theme.sans(12)
+                    color: Theme.ink2
+                }
+                Text {
+                    x: 16; y: 50; width: page.listW - 30; height: 18
+                    elide: Text.ElideRight
+                    text: modelData.detail
+                    font: Theme.mono(11)
+                    color: Theme.ink4
+                }
+                MouseArea { id: rowArea; anchors.fill: parent; hoverEnabled: true; onClicked: page.group(index) }
+            }
+        }
+    }
+
+    // The one shown.
+    Item {
+        visible: page.groups.length > 0
+        x: page.rightX; y: page.top
+        width: page.rightW
+        height: page.height - page.top - 24
+        Text {
+            width: parent.width - 140; height: 24
+            elide: Text.ElideRight
+            text: page.title
+            font: Theme.mono(14, 600)
+            color: Theme.ink
+        }
+        PushButton {
+            x: parent.width - 130; y: -2; width: 130; height: 28
+            text: "Open in Logs"
+            onClicked: page.openInLogs()
+        }
+        Text {
+            y: 26; width: parent.width; height: 20
+            elide: Text.ElideRight
+            text: page.note
+            font: Theme.sans(12.5)
+            color: page.marked ? Theme.redInk : Theme.ink3
+        }
+        // Its course over the boot.
+        Item {
+            id: courseBox
+            y: 56; width: parent.width; height: 40
+            Rectangle { y: 39; width: parent.width; height: 1; color: Theme.line }
+            Repeater {
+                model: page.course
+                Rectangle {
+                    x: courseBox.width / page.course.length * index
+                    y: 39 - height
+                    width: courseBox.width / page.course.length - 1.5
+                    height: modelData > 0 ? 3 + 35 * modelData : 0
+                    color: Theme.accent
+                }
+            }
+        }
+        Text { y: 97; height: 16; text: page.courseFrom; font: Theme.mono(10.5); color: Theme.ink5 }
+        Text { x: parent.width - implicitWidth; y: 97; height: 16; text: page.courseTo; font: Theme.mono(10.5); color: Theme.ink5 }
+        Repeater {
+            model: page.parts
+            Item {
+                y: 122 + 24 * index
+                width: parent.width; height: 24
+                Text { width: 190; height: 24; elide: Text.ElideRight; text: modelData.name; font: Theme.sans(12.5); color: Theme.ink2 }
+                Rectangle { x: 196; y: 8; width: (parent.width - 310) * modelData.fraction; height: 8; radius: 2; color: Theme.amber }
+                Text {
+                    x: parent.width - 106; width: 106; height: 24
+                    horizontalAlignment: Text.AlignRight
+                    text: modelData.value
+                    font: Theme.mono(12)
+                    color: Theme.ink3
+                }
+            }
+        }
+        Rectangle {
+            y: 132 + 24 * page.parts.length
+            width: parent.width
+            height: parent.height - y
+            radius: 8
+            color: Theme.bg
+            border.width: 1
+            border.color: Theme.line
+            clip: true
+            Flickable {
+                x: 1; y: 1
+                width: parent.width - 2
+                height: parent.height - 2
+                contentHeight: 26 * page.records.length + (page.more != "" ? 28 : 0)
+                Repeater {
+                    model: page.records
+                    Rectangle {
+                        y: 26 * index
+                        width: parent.width; height: 26
+                        color: lineArea.containsMouse ? Theme.hover : modelData.level <= 3 ? Theme.redBg : "transparent"
+                        Text { x: 12; width: 142; height: 26; text: modelData.time; font: Theme.mono(11.5); color: Theme.ink4 }
+                        Text { x: 160; width: 60; height: 26; elide: Text.ElideRight; text: modelData.source; font: Theme.mono(11.5); color: Theme.ink3 }
+                        Text { x: 226; width: parent.width - 236; height: 26; elide: Text.ElideRight; text: modelData.text; font: Theme.mono(11.5); color: modelData.here ? Theme.ink : Theme.ink4 }
+                        MouseArea { id: lineArea; anchors.fill: parent; hoverEnabled: true; onClicked: page.record(index) }
+                    }
+                }
+                Text {
+                    visible: page.more != ""
+                    x: 12; y: 26 * page.records.length; height: 28
+                    text: page.more
+                    font: Theme.sans(12)
+                    color: Theme.ink4
+                }
+            }
+        }
+    }
+}

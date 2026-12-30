@@ -196,7 +196,11 @@ impl Query {
                 self.error = None;
             }
             Err(error) => {
-                self.error = Some(format!("{error:?}"));
+                self.error = Some(if error.at < trimmed.len() {
+                    format!("{}, at character {}", error.why, error.at + 1)
+                } else {
+                    error.why.to_owned()
+                });
             }
         }
     }
