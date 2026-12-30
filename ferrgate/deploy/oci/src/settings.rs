@@ -39,6 +39,9 @@ pub struct Store {
     /// When the image's own site was made, seconds since the epoch: a
     /// published one must be newer.
     pub since: u64,
+    /// `log-prompt`, if it is set: a line of the machine's log that holds it
+    /// is stored at once, with what came before it.
+    pub prompt: Option<String>,
 }
 
 /// An ACME authority and the account there.
@@ -88,6 +91,7 @@ impl Settings {
                 "bucket",
                 "publisher",
                 "since",
+                "log-prompt",
                 "acme",
                 "acme-root",
                 "account",
@@ -120,6 +124,7 @@ impl Settings {
                 bucket: bucket.into(),
                 publisher: point(of("publisher")?).ok_or_else(|| wrong("publisher"))?,
                 since: of("since")?.parse().map_err(|_| wrong("since"))?,
+                prompt: of("log-prompt").ok().map(Into::into),
             })
         } else {
             None
@@ -237,6 +242,10 @@ mod tests {
         let read = Settings::parse(&whole).unwrap().authority.unwrap();
         assert_eq!(read.directory, "/directory");
         assert_eq!(read.names, ["a.example.com", "b.example.com"]);
+        assert_eq!(Settings::parse(&store).unwrap().store.unwrap().prompt, None);
+        let prompted = Settings::parse(&alloc::format!("{whole}log-prompt = login accepted\n"));
+        let store = prompted.unwrap().store.unwrap();
+        assert_eq!(store.prompt.as_deref(), Some("login accepted"));
         for name in [
             "bucket",
             "publisher",

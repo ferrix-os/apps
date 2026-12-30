@@ -26,6 +26,7 @@ ferrgate-crypto = { path = "../../crypto/crypto" }
 ferrgate-http1 = { path = "../../lib/http1" }
 ferrgate-provider-a = { path = "../../crypto/provider-a" }
 ferrgate-tlsglue = { path = "../../crypto/tlsglue" }
+ferrgate-unit = { path = "../../proc/unit" }
 rustls = { version = "=0.23.48", default-features = false }
 base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 # The exchange with services that have no hybrid one, and ACME's signatures.
@@ -46,7 +47,7 @@ ferrgate-net = { path = "../../proc/net" }
 ferrgate-proto = { path = "../../lib/proto" }
 ferrgate-status-unit = { path = "../../proc/status-unit" }
 ferrgate-tls-unit = { path = "../../proc/tls-unit" }
-ferrgate-unit = { path = "../../proc/unit" }
+ferrix-native-abi = { path = "../../../../../lib/proto/native-abi" }
 ferrix-rt = { path = "../../../../system/native/rt" }
 
 [profile.dev]

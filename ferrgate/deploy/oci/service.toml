@@ -4,6 +4,9 @@
 
 [service]
 restart = "up-to 16"
+# The key holder stores what the machine prints in the bucket: the Linux side
+# prints too, and cannot reach what this unit holds.
+reads-log = "keys"
 
 [[service.unit]]
 name = "files"

@@ -97,7 +97,7 @@ def prepare():
         f"metadata = 10.0.2.2:36081\nresolver = 10.0.2.2:36053\n"
         f"identity = {IDENTITY}:36082\nvault = {VAULT}:36083\nkey = {KEY}\n"
         f"root = {b64(root.public_bytes(ser.Encoding.DER))}\n"
-        f"store = {STORE}:36084\nbucket = space/site\npublisher = {point(publisher)}\n"
+        f"store = {STORE}:36084\nbucket = space/site\nlog-prompt = login accepted\npublisher = {point(publisher)}\n"
         + (f"acme = localhost:14000/dir\naccount = {ACCOUNT}\naccount-key = {point(account)}\n"
            f"acme-root = {b64(ssl.PEM_cert_to_DER_cert(pathlib.Path(due).read_text()))}\nnames = {NAME}\n"
            if due else "")

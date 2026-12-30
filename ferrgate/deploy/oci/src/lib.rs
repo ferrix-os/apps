@@ -9,6 +9,7 @@
 //!   They are not trusted: TLS holds each service to its name.
 //! * [`Client`] and [`Link`]: TLS 1.3 to a service, one request at a time.
 //! * [`Session`]: the token, and [`Session::sign_digest`].
+//! * [`journal`]: the machine's own log, on its way to the bucket.
 //!
 //! It holds no platform code: a [`Network`] opens streams. No redirects, no
 //! URL from outside, and nothing secret is ever put in an [`Error`].
@@ -21,6 +22,7 @@ extern crate alloc;
 pub mod acme;
 pub mod dns;
 mod http;
+pub mod journal;
 mod kx;
 #[cfg(test)]
 mod live;

@@ -631,6 +631,7 @@ fn run(bootstrap: ferrix_rt::Bootstrap) -> core::result::Result<core::convert::I
             }
         }
         let vault = &mut holder.vault;
+        errands.read_journal(vault.reach.clock());
         let errand = errands.facts();
         let mut own = vec![
             vault.signed,

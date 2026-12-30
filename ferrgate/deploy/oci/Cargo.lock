@@ -441,6 +441,7 @@ dependencies = [
  "ferrgate-tls-unit",
  "ferrgate-tlsglue",
  "ferrgate-unit",
+ "ferrix-native-abi",
  "ferrix-rt",
  "p384",
  "rand_chacha",

@@ -33,6 +33,7 @@ minute, and the units that serve ask it every 15 seconds:
 | `chain.pem` | the certificate chain for new connections, if it is for the key in the vault, valid now, and newer |
 | `renew` | a renewal before it is due, once: the object holds the moment of the wish, seconds since the epoch (`date +%s`) |
 | `access-TIME.jsonl` | the access log, normally written every ten minutes. For 30-day archive retention, set a 30-day expiry on the bucket's `access-` prefix. |
+| `system-TIME.jsonl` | what the machine itself printed, from the kernel's log: the kernel, every unit and the Linux side with its logins. Written every five minutes, and five seconds after a line that holds `log-prompt` if the settings have it. Each line has its number, `lost` when numbers before it are missing, and `kernel` when the kernel vouches for who wrote it; Linux can add lines and take none back. The unit reads the log by its service's `reads-log`; without that, or on a kernel without the call, there is none |
 
 With `acme` (`host:port/path` of an authority's directory), `acme-root` (its own
 root, base64 DER), `account` and `account-key` (a second key in the vault, and

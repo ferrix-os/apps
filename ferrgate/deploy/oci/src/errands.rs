@@ -9,12 +9,14 @@ use ferrgate_crypto::Random;
 use ferrgate_keys::backend::{BackendError, KeyBackend};
 use ferrgate_keys::csr;
 use ferrgate_keys_oci::acme::{self, Hands, Next, Order, Plan};
+use ferrgate_keys_oci::journal::{self, Journal};
 use ferrgate_keys_oci::{Client, Error, Network as _, Reply, Result, Service, Settings, store};
 use ferrgate_latest::What;
 use ferrgate_status_unit::PROOF;
 use ferrgate_tls_unit::certificates;
 use ferrgate_tls_unit::identity::RANDOM;
 use ferrgate_unit::{LOG, LogRing, wall_seconds};
+use ferrix_native_abi::types::LogLine;
 use ferrix_rt::Kernel;
 use ferrix_rt::native::channel::Channel;
 use sha2::Digest as _;
@@ -80,6 +82,8 @@ pub struct Errands<'s> {
     failures_running: u32,
     log: LogRing<MOST_LOG, 8192>,
     log_at: u64,
+    /// The machine's log, where this unit may read it.
+    journal: Option<Journal>,
     looks: u64,
     look_failures: u64,
     renewals: u64,
@@ -125,6 +129,10 @@ impl<'s> Errands<'s> {
             failures_running: 0,
             log: LogRing::default(),
             log_at: KEEP_LOG,
+            journal: settings
+                .store
+                .as_ref()
+                .map(|store| Journal::new(store.prompt.clone(), millis())),
             looks: 0,
             look_failures: 0,
             renewals: 0,
@@ -177,6 +185,8 @@ impl<'s> Errands<'s> {
                 || (self.log.queued() >= LONG_LOG && self.log_at <= t + KEEP_LOG - LOOK))
         {
             self.keep_log(vault);
+        } else if self.journal.as_ref().is_some_and(|journal| journal.due(t)) {
+            self.keep_journal(vault);
         } else if let Some(authority) = &self.settings.authority
             && t >= self.order_at
             && self.renewal_due(vault.reach.clock())
@@ -200,6 +210,55 @@ impl<'s> Errands<'s> {
             && let Some(lines) = message.strip_prefix(LOG)
         {
             self.log.push(lines, millis() / 1000);
+        }
+    }
+
+    /// Take what is new in the machine's log, a little at a time: a flood of it
+    /// is no visitor's business.
+    pub fn read_journal(&mut self, clock: u64) {
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        let mut bytes = [0_u8; LogLine::BYTES + journal::MOST_LINE + 1];
+        for _ in 0..64 {
+            let read = ferrix_rt::log::debug_log()
+                .ok_or(ferrix_rt::native::Error::BadHandle)
+                .and_then(|log| {
+                    ferrix_rt::native::lift_calls::debug_read(Kernel, log, journal.next, &mut bytes)
+                });
+            let line = match read {
+                Ok(length) => bytes.get(..length).and_then(LogLine::decode),
+                Err(ferrix_rt::native::Error::ShouldWait) => return,
+                // A service without `reads-log`, or a kernel without the call.
+                Err(_) => None,
+            };
+            let Some((line, text)) = line else {
+                self.journal = None;
+                return;
+            };
+            let age = (ferrgate_unit::now() / 1000).saturating_sub(line.usec);
+            journal.take(line.seq, (clock, age), line.is_kernels(), text, millis());
+        }
+    }
+
+    /// Store the machine's log there is as an object of its own.
+    fn keep_journal(&mut self, vault: &mut Vault<'_>) {
+        let Some(mut journal) = self.journal.take() else {
+            return;
+        };
+        let name = alloc::format!("system-{}.jsonl", vault.reach.clock());
+        let settings = self.settings;
+        let kept = self.at_store(vault, |session, clock| {
+            session.store(settings, clock, &name, journal.lines())
+        });
+        let stored = matches!(&kept, Ok(reply) if reply.status == 200);
+        journal.stored(stored, millis());
+        self.journal = Some(journal);
+        if !stored {
+            self.look_failures += 1;
+            if self.look_failures.is_power_of_two() {
+                ferrix_rt::notice!("fg-keys-oci: the machine's log was not kept");
+            }
         }
     }
 
