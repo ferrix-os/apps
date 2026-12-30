@@ -98,6 +98,26 @@ impl Logbook {
         self.end(line, status, bytes);
     }
 
+    /// A request that could not be read, or not be taken, was refused: there is
+    /// no head to say more of, and what was sent may be secret.
+    pub(crate) fn refused(
+        &self,
+        peer: Option<&Endpoint>,
+        reason: Option<&str>,
+        status: u16,
+        bytes: usize,
+    ) {
+        let mut line = String::new();
+        let time = (self.clock)().unwrap_or(0);
+        let _ = write!(line, r#"{{"t":{time},"from":""#);
+        network(peer, &mut line);
+        let _ = write!(line, r#"","via":"{}""#, self.via);
+        if let Some(reason) = reason {
+            let _ = write!(line, r#","refused":"{reason}""#);
+        }
+        self.end(line, status, bytes);
+    }
+
     /// `head`'s request waits for the file with this ticket.
     pub(crate) fn waits(&self, ticket: u64, head: &RequestHead, peer: Option<&Endpoint>) {
         let line = self.begin(head, peer);

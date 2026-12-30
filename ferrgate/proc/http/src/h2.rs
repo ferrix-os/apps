@@ -425,7 +425,7 @@ impl H2 {
                 {
                     self.answer(
                         id,
-                        exchange::refusal(413, site, req.head.method == Method::Head),
+                        exchange::unread(413, None, site, req.head.method == Method::Head),
                         date,
                         out,
                     )?;
@@ -531,7 +531,7 @@ impl H2 {
         date: &HttpDate,
         out: &mut Vec<u8>,
     ) -> Result<()> {
-        self.answer(id, exchange::refusal(status, site, false), date, out)?;
+        self.answer(id, exchange::unread(status, None, site, false), date, out)?;
         if !end {
             return Err(stream(id, Code::NO_ERROR));
         }

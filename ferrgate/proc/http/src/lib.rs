@@ -326,7 +326,8 @@ impl Connection {
                 Event::Data(data) => self.body(data, site, date, out),
                 Event::End => self.ended(site, date, out),
                 Event::Refused(refusal) => {
-                    let answer = exchange::refusal(refusal.status(), site, false);
+                    let reason = Some(refusal.code());
+                    let answer = exchange::unread(refusal.status(), reason, site, false);
                     self.write(answer, Persist::Close, date, out);
                 }
             }

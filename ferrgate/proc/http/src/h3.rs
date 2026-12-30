@@ -264,7 +264,7 @@ impl Request {
             body,
         } = self.message;
         let mut answer = if let Some(status) = refused {
-            exchange::refusal(status, site, head_only)
+            exchange::unread(status, None, site, head_only)
         } else {
             let mut head = head.ok_or(Error::Peer(ProtocolError::Incomplete))?;
             head.expect_continue = false;

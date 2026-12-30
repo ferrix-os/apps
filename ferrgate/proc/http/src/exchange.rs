@@ -197,6 +197,21 @@ pub fn refusal(status: u16, site: &Site<'_>, head_only: bool) -> Answer {
     }
 }
 
+/// [`refusal`] of a request that never reaches [`begin`], which logs the
+/// others. `reason` is a closed list's code, if the codec has one.
+pub(crate) fn unread(
+    status: u16,
+    reason: Option<&str>,
+    site: &Site<'_>,
+    head_only: bool,
+) -> Answer {
+    let answer = refusal(status, site, head_only);
+    if let (Some(log), Answer::Ready(ready)) = (site.log, &answer) {
+        log.refused(site.peer.as_ref(), reason, status, sent(ready));
+    }
+    answer
+}
+
 /// The router for `head`, or the answer when there is none: 421 when the
 /// Host is not the name the TLS handshake asked for, 404 when no router
 /// matches, 308 to https on a redirecting listener. A site with no routers

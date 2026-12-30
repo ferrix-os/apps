@@ -866,3 +866,35 @@ fn a_request_is_logged_without_its_query_or_its_clients_whole_address() {
     assert!(lines.len() < 33_000);
     assert!(lines.lines().last().unwrap().starts_with(r#"{"lost":"#));
 }
+
+#[test]
+fn a_malformed_request_is_logged_once_with_the_reason_but_not_what_it_was() {
+    let bytes = bundle_bytes();
+    let log = Logbook::new("tcp", None, || Some(7));
+    let mut site = site(&bytes, true);
+    site.log = Some(&log);
+    let refused = |sent: &[u8]| {
+        let mut out = Vec::new();
+        let date = HttpDate::from_unix(0);
+        Connection::new(Options::default()).receive(sent, &site, &date, &mut out);
+        let line = String::from_utf8(log.take().unwrap_or_default()).unwrap();
+        assert_eq!(line.lines().count(), 1, "{line}");
+        (String::from_utf8(out).unwrap(), line)
+    };
+    let (answer, line) =
+        refused(b"GET /../../etc/passwd?k=hunter2 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 400 "));
+    let start = r#"{"t":7,"from":"","via":"tcp","refused":""#;
+    assert!(
+        line.starts_with(start) && line.contains(r#"","status":400,"bytes":"#),
+        "{line}"
+    );
+    assert!(!line.contains("passwd") && !line.contains("hunter2"));
+    let (_, line) = refused(b"NOT A REQUEST\r\n\r\n");
+    assert!(line.contains(r#""status":400"#), "{line}");
+    // One too large by its head alone is a refusal of the same kind.
+    let (answer, line) =
+        refused(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 99999999\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 413 "), "{answer}");
+    assert!(line.contains(r#""status":413"#), "{line}");
+}
