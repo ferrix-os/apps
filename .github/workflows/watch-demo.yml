@@ -21,14 +21,17 @@ jobs:
       - name: Ask for the page, up to five times in four minutes
         run: |
           for try in 1 2 3 4 5; do
-            if said=$(docker run --rm curlimages/curl -sSv -m 20 -o /dev/null -w '%{http_code}\n' https://demo.ferrix-os.org/ 2>&1); then
-              echo "$said" | grep -E '^200|SSL connection|expire date'
-              ends=$(date -d "$(echo "$said" | sed -n 's/.*expire date: //p')" +%s)
-              [ "$(echo "$said" | tail -1)" = 200 ] || { echo "::error::the page was not answered with 200"; exit 1; }
+            # The status and curl's account of the connection are kept apart: docker
+            # passes them on in either order, and the status was then not last.
+            if status=$(docker run --rm curlimages/curl -sSv -m 20 -o /dev/null -w '%{http_code}' https://demo.ferrix-os.org/ 2>account); then
+              echo "$status"
+              grep -E 'SSL connection|expire date' account
+              ends=$(date -d "$(sed -n 's/.*expire date: //p' account)" +%s)
+              [ "$status" = 200 ] || { echo "::error::the page was answered with $status, not 200"; exit 1; }
               [ "$ends" -gt "$(date -d '14 days' +%s)" ] || { echo "::error::the certificate ends within two weeks"; exit 1; }
               exit 0
             fi
-            echo "$said" | tail -1
+            tail -1 account
             sleep 60
           done
           echo "::error::the site did not answer"
