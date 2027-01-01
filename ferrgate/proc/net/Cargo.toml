@@ -41,6 +41,9 @@ ferrix-netswitch = { path = "../../../../../lib/proto/netswitch" }
 ferrgate-unit.workspace = true
 
 [dev-dependencies]
+# The keys both ring the unit's one port with.
+ferrgate-unit.workspace = true
+ferrix-netring = { path = "../../../../../lib/proto/netring" }
 ferrix-netwire = { path = "../../../../../lib/network/netwire" }
 ferrix-netswitch = { path = "../../../../../lib/proto/netswitch" }
 ferrgate-bundle.workspace = true

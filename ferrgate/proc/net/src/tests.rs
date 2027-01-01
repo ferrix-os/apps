@@ -992,3 +992,11 @@ mod quic {
         );
     }
 }
+
+/// netd's doorbells come to the port the unit's links ring.
+#[test]
+fn a_doorbell_of_netds_is_no_links() {
+    for key in [ferrix_netring::BELL_SUBMIT, ferrix_netring::BELL_COMPLETE] {
+        assert_eq!(ferrgate_unit::link_of(key), None);
+    }
+}

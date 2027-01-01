@@ -27,9 +27,11 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+mod bell;
 pub mod config;
 mod facts;
 mod log_ring;
+pub use bell::{link_key, link_of};
 pub use facts::{
     COMMON, FACTS_BYTES, FACTS_LINK, LOG, MOST_FACTS, decode_facts, decode_for, encode_facts,
     encode_for, encode_log,

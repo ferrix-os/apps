@@ -283,7 +283,7 @@ impl Bell {
     }
 
     /// Its port: for netd's ring's doorbells too (NS-6a's READY gives netd
-    /// a duplicate).
+    /// a duplicate), whose keys are no link's ([`crate::link_of`]).
     #[must_use]
     pub const fn port(&self) -> &ferrix_rt::native::port::Port<Kernel> {
         &self.port
@@ -300,9 +300,9 @@ impl Bell {
             if let Some(armed) = self.armed.get_mut(at)
                 && !*armed
             {
-                let key = u64::try_from(at).unwrap_or(u64::MAX);
+                let wake = Signals::READABLE | Signals::PEER_CLOSED;
                 *armed = link
-                    .wait_async(&self.port, Signals::READABLE | Signals::PEER_CLOSED, key)
+                    .wait_async(&self.port, wake, crate::link_key(at))
                     .is_ok();
             }
         }
@@ -316,9 +316,7 @@ impl Bell {
             return;
         }
         if let Ok(packet) = asleep(|| self.port.wait(Deadline::At(deadline)))
-            && let Some(armed) = usize::try_from(packet.key)
-                .ok()
-                .and_then(|at| self.armed.get_mut(at))
+            && let Some(armed) = crate::link_of(packet.key).and_then(|at| self.armed.get_mut(at))
         {
             *armed = false;
         }
