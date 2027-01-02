@@ -208,6 +208,14 @@ pub const SETTLE: Millis = 2_000;
 /// How long a new client waits for a place before it is refused.
 pub const WAIT: Millis = 5_000;
 
+/// The most connections that wait out their last minute: two and a half
+/// kilobytes each. Unbounded, twenty thousand short requests from one client
+/// took the unit past its memory limit and the service with it.
+const RESTING: usize = 2_048;
+/// The most closed here that their clients have not closed, each with up to
+/// 256 KiB its client has not taken. The plan's caps count open ones alone.
+const CLOSING: usize = 64;
+
 /// A connection the stack made that has no place yet.
 #[derive(Debug, Clone, Copy)]
 struct Waiting {
@@ -347,7 +355,11 @@ impl Net {
             let offset = some.checked_rem(ports).unwrap_or(0);
             first.saturating_add(u16::try_from(offset).unwrap_or(0))
         });
-        let mut stack = Stack::new(Config::default());
+        let mut stack = Stack::new(Config {
+            most_resting: RESTING,
+            most_closing: CLOSING,
+            ..Config::default()
+        });
         stack.seed_secret(secret);
         let interface = stack.add_interface(Interface::ethernet(0, NAME, plan.mac, plan.mtu));
         let _ = stack.set_up(interface, true);
